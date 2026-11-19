@@ -37,6 +37,7 @@
 #include <pack/sparse_pack/sparse_pack.hpp>
 #include <parthenon/package.hpp>
 
+#include "ct.hpp"
 #include "hydro.hpp"
 #include "riot_utils/riot_loops.hpp"
 #include "variables.hpp"
@@ -46,25 +47,11 @@ using namespace parthenon::package::prelude;
 namespace Hydro {
 
 namespace {
+using CT::Dir;
+using CT::EdgeTE;
+using CT::FaceTE;
+using CT::Measure;
 using TE = parthenon::TopologicalElement;
-
-KOKKOS_INLINE_FUNCTION constexpr TE FaceTE(const int d) {
-  return (d == 0) ? TE::F1 : (d == 1 ? TE::F2 : TE::F3);
-}
-KOKKOS_INLINE_FUNCTION constexpr TE EdgeTE(const int d) {
-  return (d == 0) ? TE::E1 : (d == 1 ? TE::E2 : TE::E3);
-}
-constexpr parthenon::CoordinateDirection Dir(const int d) {
-  return static_cast<parthenon::CoordinateDirection>(d + 1);
-}
-
-//! Edge length, face area or cell volume of element el at cell (k, j, i), shifted by one
-//! cell along direction s (no shift for s < 0)
-template <TE el, int s = -1, typename Coords_t>
-KOKKOS_FORCEINLINE_FUNCTION Real Measure(const Coords_t &coords, const int k, const int j,
-                                         const int i) {
-  return coords.template Volume<el>(k + (s == 2), j + (s == 1), i + (s == 0));
-}
 
 //----------------------------------------------------------------------------------------
 //! Sharpness of the CT upwind switch (Athena++ GetWeightForCT). Athena++ uses

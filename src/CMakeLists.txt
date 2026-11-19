@@ -31,6 +31,7 @@ set (SRC_LIST
   hydro/calculate_fluxes.cpp
   hydro/ct.cpp
   hydro/hydro.cpp
+  hydro/resistivity.cpp
   hydro/hydro.hpp
   hydro/riemann.hpp
 

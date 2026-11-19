@@ -335,6 +335,8 @@ void FaceToCellB(MeshData<Real> *md, IndexDomain domain);
 void CalculateDivB(MeshData<Real> *md);
 Real total_magnetic_energy(MeshData<Real> *md);
 Real max_divb(MeshData<Real> *md);
+// Resistivity (resistivity.cpp)
+TaskStatus AddResistiveEMF(MeshData<Real> *md);
 void CalculateStrainRate(MeshData<Real> *state);
 } // namespace Hydro
 #endif // HYDRO_HYDRO_HPP_

@@ -60,6 +60,20 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin,
   const bool do_mhd = pin->GetOrAddBoolean(
       "hydro", "mhd", false, "Evolve the ideal MHD equations with constrained transport");
   params.Add("do_mhd", do_mhd);
+  const Real resistivity =
+      do_mhd ? pin->GetOrAddReal("hydro", "resistivity", 0.0,
+                                 "Magnetic diffusivity eta (Ohmic resistivity), in "
+                                 "length^2/time")
+             : 0.0;
+  PARTHENON_REQUIRE_THROWS(resistivity >= 0.0, "hydro/resistivity must be >= 0");
+  params.Add("resistivity", resistivity);
+  const std::string resistivity_mode =
+      do_mhd ? pin->GetOrAddString("hydro", "resistivity_mode", "explicit",
+                                   std::vector<std::string>{"explicit"},
+                                   "Time integration of the resistive term")
+             : "explicit";
+  params.Add("do_explicit_resistivity",
+             (resistivity > 0.0) && (resistivity_mode == "explicit"));
   bool do_plasma_viscosity = false;
   if (do_ionization) {
     do_plasma_viscosity = pin->GetOrAddBoolean("ionization", "plasma_viscosity", false);
@@ -812,6 +826,8 @@ Real EstimateTimestepMesh(MeshData<Real> *md) {
   // strength params
   const bool do_strength = pm->packages.Get("riot")->Param<bool>("do_strength");
   const bool do_mhd = params.Get<bool>("do_mhd");
+  const Real eta =
+      params.Get<bool>("do_explicit_resistivity") ? params.Get<Real>("resistivity") : 0.0;
   auto v = riot::MakePack<ccbulk::bulk_modulus, ccbulk::shear_modulus, ccbulk::rho,
                           ccbulk::velocity, ccbulk::max_signal, ccbulk::bcc>(md);
   const int ndim = pm->ndim;
@@ -837,6 +853,7 @@ Real EstimateTimestepMesh(MeshData<Real> *md) {
                  SQR(pv(ccbulk::bcc(2), idx));
           }
           Real denom = 0.0;
+          Real denom_eta = 0.0;
           for (int d = 0; d < ndim; d++) {
             const Real vphys =
                 pv(ccbulk::velocity(d), idx) * coords.Scale<TE::CC>(d + 1, k, j, i);
@@ -852,8 +869,9 @@ Real EstimateTimestepMesh(MeshData<Real> *md) {
             }
             const Real max_sig = std::max(csig, pv(ccbulk::max_signal(d), idx));
             denom += max_sig / coords.CellWidth(d + 1, k, j, i);
+            denom_eta += 2.0 * eta / SQR(coords.CellWidth(d + 1, k, j, i));
           }
-          ldt = std::min(ldt, 1.0 / denom);
+          ldt = std::min(ldt, 1.0 / std::max(denom, denom_eta));
         });
       });
 

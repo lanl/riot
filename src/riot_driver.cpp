@@ -112,6 +112,8 @@ RiotDriver::RiotDriver(ParameterInput *pin, ApplicationInput *app_in, Mesh *pm)
   sparse_dealloc = riot_pkg->Param<bool>("sparse_dealloc");
   use_general_pte = (do_hydro) ? mat_pkg->Param<bool>("use_general_pte") : false;
   do_mhd = (do_hydro) ? hydro_pkg->Param<bool>("do_mhd") : false;
+  do_explicit_resistivity =
+      (do_hydro) ? hydro_pkg->Param<bool>("do_explicit_resistivity") : false;
 }
 
 //----------------------------------------------------------------------------------------
@@ -246,6 +248,10 @@ TaskCollection RiotDriver::RiotStepTasks() {
       auto ct_emf = none;
       if (do_mhd) {
         ct_emf = tl.AddTask(hydro_flx, Hydro::CalculateCornerEMF, mu0.get(), dt);
+        // add the resistive EMF eta J to the ideal one
+        if (do_explicit_resistivity) {
+          ct_emf = tl.AddTask(ct_emf, Hydro::AddResistiveEMF, mu0.get());
+        }
       }
 
       // send flux corrections
