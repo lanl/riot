@@ -48,7 +48,9 @@ namespace Hydro {
 
 namespace {
 using CT::Dir;
+using CT::Divergence;
 using CT::EdgeTE;
+using CT::FaceCirculation;
 using CT::FaceTE;
 using CT::Measure;
 using TE = parthenon::TopologicalElement;
@@ -202,17 +204,8 @@ void UpdateFaceField(MeshData<Real> *umd, const Pack_t &v, const Pack0_t &v0,
         auto fq = RiotLoop::make_flux_pack_view(idx_range, v, eq_dir);
         RiotLoop::inner(idx_range, [&](const auto f) {
           const auto [k, j, i] = idx_range.GetKJI(f);
-          Real circ = 0.0;
-          if constexpr (p < NDIM) {
-            circ +=
-                Measure<EdgeTE(q), p>(coords, k, j, i) * fq(ccbulk::bfield(), f + dp) -
-                Measure<EdgeTE(q)>(coords, k, j, i) * fq(ccbulk::bfield(), f);
-          }
-          if constexpr (q < NDIM) {
-            circ -=
-                Measure<EdgeTE(p), q>(coords, k, j, i) * fp(ccbulk::bfield(), f + dq) -
-                Measure<EdgeTE(p)>(coords, k, j, i) * fp(ccbulk::bfield(), f);
-          }
+          const Real circ = FaceCirculation<d, NDIM, ccbulk::bfield>(coords, k, j, i, fp,
+                                                                     fq, f, dp, dq);
           // Radial faces on the axis have zero area (and circulation); leave them be
           const Real area = Measure<te>(coords, k, j, i);
           const Real curl = (area > 0.0) ? circ / area : 0.0;
@@ -268,31 +261,6 @@ KOKKOS_FORCEINLINE_FUNCTION Real CellBComponent(const Coords_t &coords, const in
   } else {
     return pv(te, ccbulk::bfield(), c);
   }
-}
-
-//----------------------------------------------------------------------------------------
-//! \brief Net magnetic flux out of cell c through its two F_d faces
-template <int d, typename Coords_t, typename View_t, typename Idx_t, typename Off_t>
-KOKKOS_FORCEINLINE_FUNCTION Real NetFlux(const Coords_t &coords, const int k, const int j,
-                                         const int i, const View_t &pv, const Idx_t c,
-                                         const Off_t dd) {
-  namespace ccbulk = cell_variables::cell_averaged::bulk;
-  constexpr TE te = FaceTE(d);
-  return Measure<te, d>(coords, k, j, i) * pv(te, ccbulk::bfield(), c + dd) -
-         Measure<te>(coords, k, j, i) * pv(te, ccbulk::bfield(), c);
-}
-
-//----------------------------------------------------------------------------------------
-//! \brief Discrete divergence of the face field in cell c, the net flux through the cell
-//!        faces divided by the volume of cell c = (k, j, i); d1..d3 are the unit offsets.
-template <int NDIM, typename Coords_t, typename View_t, typename Idx_t, typename Off_t>
-KOKKOS_FORCEINLINE_FUNCTION Real DivB(const Coords_t &coords, const int k, const int j,
-                                      const int i, const View_t &pv, const Idx_t c,
-                                      const Off_t d1, const Off_t d2, const Off_t d3) {
-  Real flux = NetFlux<0>(coords, k, j, i, pv, c, d1);
-  if constexpr (NDIM > 1) flux += NetFlux<1>(coords, k, j, i, pv, c, d2);
-  if constexpr (NDIM > 2) flux += NetFlux<2>(coords, k, j, i, pv, c, d3);
-  return flux / Measure<TE::CC>(coords, k, j, i);
 }
 
 template <int NDIM>
@@ -357,7 +325,8 @@ void CalculateDivBImpl(MeshData<Real> *md) {
         auto pv = RiotLoop::make_pack_view(idx_range, v);
         RiotLoop::inner(idx_range, [&](const auto c) {
           const auto [k, j, i] = idx_range.GetKJI(c);
-          pv(ccbulk::divb(), c) = DivB<NDIM>(coords, k, j, i, pv, c, d1, d2, d3);
+          pv(ccbulk::divb(), c) =
+              Divergence<NDIM, ccbulk::bfield>(coords, k, j, i, pv, c, d1, d2, d3);
         });
       });
 }
@@ -387,7 +356,8 @@ Real MaxDivBImpl(MeshData<Real> *md) {
           if constexpr (NDIM > 2) {
             dxmin = std::min(dxmin, coords.template CellWidth<X3DIR>(k, j, i));
           }
-          lmax = std::max(lmax, std::abs(DivB<NDIM>(coords, k, j, i, pv, c, d1, d2, d3)) *
+          lmax = std::max(lmax, std::abs(Divergence<NDIM, ccbulk::bfield>(
+                                    coords, k, j, i, pv, c, d1, d2, d3)) *
                                     dxmin);
         });
       });

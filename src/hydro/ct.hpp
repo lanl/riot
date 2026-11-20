@@ -131,6 +131,60 @@ KOKKOS_FORCEINLINE_FUNCTION Real EdgeCurrent(const Coords_t &coords, const int k
   return (vol > 0.0) ? circ * Measure<EdgeTE(n)>(coords, k, j, i) / vol : 0.0;
 }
 
+//----------------------------------------------------------------------------------------
+//! \brief Circulation of the edge field E around the F_d face f of cell (k, j, i),
+//!          [(L E_q)|_{+p} - (L E_q)|_{0} - (L E_p)|_{+q} + (L E_p)|_{0}],
+//!        so that (curl E)_d is the circulation over the face area. fp and fq view the
+//!        E_p and E_q edge fields, dp and dq are the unit offsets.
+template <int d, int NDIM, typename var_t, typename Coords_t, typename View_t,
+          typename Idx_t, typename Off_t>
+KOKKOS_FORCEINLINE_FUNCTION Real FaceCirculation(const Coords_t &coords, const int k,
+                                                 const int j, const int i,
+                                                 const View_t &fp, const View_t &fq,
+                                                 const Idx_t f, const Off_t dp,
+                                                 const Off_t dq) {
+  constexpr int p = (d + 1) % 3;
+  constexpr int q = (d + 2) % 3;
+  Real circ = 0.0;
+  if constexpr (p < NDIM) {
+    circ += Measure<EdgeTE(q), p>(coords, k, j, i) * fq(var_t(), f + dp) -
+            Measure<EdgeTE(q)>(coords, k, j, i) * fq(var_t(), f);
+  }
+  if constexpr (q < NDIM) {
+    circ -= Measure<EdgeTE(p), q>(coords, k, j, i) * fp(var_t(), f + dq) -
+            Measure<EdgeTE(p)>(coords, k, j, i) * fp(var_t(), f);
+  }
+  return circ;
+}
+
+//----------------------------------------------------------------------------------------
+//! \brief Net flux of the face field var_t out of cell c through its two F_d faces
+template <int d, typename var_t, typename Coords_t, typename View_t, typename Idx_t,
+          typename Off_t>
+KOKKOS_FORCEINLINE_FUNCTION Real NetFlux(const Coords_t &coords, const int k, const int j,
+                                         const int i, const View_t &pv, const Idx_t c,
+                                         const Off_t dd) {
+  constexpr TE te = FaceTE(d);
+  return Measure<te, d>(coords, k, j, i) * pv(te, var_t(), c + dd) -
+         Measure<te>(coords, k, j, i) * pv(te, var_t(), c);
+}
+
+//----------------------------------------------------------------------------------------
+//! \brief Discrete divergence of the face field var_t in cell c, the net flux through
+//!        the cell faces divided by the volume of cell c = (k, j, i); d1..d3 are the unit
+//!        offsets.
+template <int NDIM, typename var_t, typename Coords_t, typename View_t, typename Idx_t,
+          typename Off_t>
+KOKKOS_FORCEINLINE_FUNCTION Real Divergence(const Coords_t &coords, const int k,
+                                            const int j, const int i, const View_t &pv,
+                                            const Idx_t c, const Off_t d1, const Off_t d2,
+                                            const Off_t d3) {
+  Real flux = NetFlux<0, var_t>(coords, k, j, i, pv, c, d1);
+  if constexpr (NDIM > 1) flux += NetFlux<1, var_t>(coords, k, j, i, pv, c, d2);
+  if constexpr (NDIM > 2) flux += NetFlux<2, var_t>(coords, k, j, i, pv, c, d3);
+  return flux / Measure<TE::CC>(coords, k, j, i);
+}
+
 } // namespace CT
 } // namespace Hydro
 

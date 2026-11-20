@@ -32,6 +32,7 @@
 #include "microphysics/pte_closure.hpp"
 #include "microphysics/strength_models.hpp"
 #include "reconstruction/reconstruction.hpp"
+#include "resistivity_equation.hpp"
 #include "riemann.hpp"
 #include "riot_driver.hpp"
 #include "riot_utils/riot_loops.hpp"
@@ -69,11 +70,15 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin,
   params.Add("resistivity", resistivity);
   const std::string resistivity_mode =
       do_mhd ? pin->GetOrAddString("hydro", "resistivity_mode", "explicit",
-                                   std::vector<std::string>{"explicit"},
-                                   "Time integration of the resistive term")
+                                   std::vector<std::string>{"explicit", "implicit"},
+                                   "Time integration of the resistive term: explicit "
+                                   "EMF, or an operator split backward Euler step")
              : "explicit";
   params.Add("do_explicit_resistivity",
              (resistivity > 0.0) && (resistivity_mode == "explicit"));
+  const bool do_implicit_resistivity =
+      (resistivity > 0.0) && (resistivity_mode == "implicit");
+  params.Add("do_implicit_resistivity", do_implicit_resistivity);
   bool do_plasma_viscosity = false;
   if (do_ionization) {
     do_plasma_viscosity = pin->GetOrAddBoolean("ionization", "plasma_viscosity", false);
@@ -297,6 +302,29 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin,
                             parthenon::refinement_ops::RestrictAverage,
                             parthenon::refinement_ops::ProlongateInternalTothAndRoe>();
     hydro->AddField<ccbulk::bfield>(m);
+
+    if (do_implicit_resistivity) {
+      PARTHENON_REQUIRE_THROWS(
+          pin->GetOrAddBoolean("parthenon/mesh", "multigrid", false),
+          "Implicit resistivity requires parthenon/mesh/multigrid = true");
+      // Unknown of the implicit resistive solve, out of the RK containers. The edge
+      // fluxes hold eta curl B.
+      static const parthenon::MetadataFlag OperatorSplit =
+          Metadata::GetOrAddFlag(riot::metadata::OperatorSplit);
+      m = Metadata({Metadata::Face, Metadata::Derived, Metadata::WithFluxes,
+                    Metadata::FillGhost, Metadata::GMGRestrict, Metadata::GMGProlongate,
+                    OperatorSplit});
+      m.RegisterRefinementOps<parthenon::refinement_ops::ProlongateSharedLinear,
+                              parthenon::refinement_ops::RestrictAverage,
+                              parthenon::refinement_ops::ProlongateInternalTothAndRoe>();
+      hydro->AddField<Resistivity::bfield>(m);
+
+      params.Add("resistivity_dt", 0.0, Params::Mutability::Mutable);
+      params.Add("resistivity_solver",
+                 std::make_shared<ResistiveSolver>(
+                     "resistivity_base", "resistivity_u", "resistivity_rhs", pin,
+                     "hydro/resistivity_solver_params", ResistiveEquation()));
+    }
 
     // Cell-centered magnetic field (average of the face fields)
     m = Metadata({Metadata::Cell, Metadata::Intensive, Metadata::Vector,

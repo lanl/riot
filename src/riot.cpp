@@ -199,7 +199,11 @@ Packages_t RiotDriver::ProcessPackages(std::unique_ptr<ParameterInput> &pin) {
     auto mat_pkg = Materials::Initialize(pin.get());
     packages.Add(mat_pkg);
     if (do_thinc) packages.Add(THINC::Initialize(pin.get()));
-    packages.Add(Hydro::Initialize(pin.get(), mat_pkg.get()));
+    auto hydro_pkg = Hydro::Initialize(pin.get(), mat_pkg.get());
+    packages.Add(hydro_pkg);
+    if (hydro_pkg->Param<bool>("do_implicit_resistivity")) {
+      OperatorSplitTasks.push_back(Hydro::ResistiveStep);
+    }
   }
   if (do_strength)
     packages.Add(Strength::Initialize(pin.get(), packages.Get("materials").get()));

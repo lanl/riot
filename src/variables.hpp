@@ -297,6 +297,13 @@ VARIABLE_SCALAR(ion, temperature_old, false);
 VARIABLE_SCALAR(ion, temp_tstep_criterion, false);
 } // namespace Ionization
 
+namespace Hydro {
+namespace Resistivity {
+// Face-centered magnetic field solved for in the implicit resistive step
+VARIABLE_FACE(res, bfield, false);
+} // namespace Resistivity
+} // namespace Hydro
+
 namespace Levelsets {
 VARIABLE_SCALAR(levelset, levelset, false);
 VARIABLE_SCALAR(levelset, levelset0, false);
