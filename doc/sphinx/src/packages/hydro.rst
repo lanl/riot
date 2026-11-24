@@ -192,8 +192,8 @@ automatically.
 
 .. _`sec:hydro-mhd`:
 
-Ideal Magnetohydrodynamics
---------------------------
+Magnetohydrodynamics
+--------------------
 
 Setting ``mhd = true`` in the ``<hydro>`` block extends the solver to
 ideal MHD. The magnetic field :math:`\vec{B}` is in Heaviside–Lorentz
@@ -260,6 +260,52 @@ coarse faces are restricted by area averaging. MHD cannot be combined
 with material strength, ionization, radiation transport or the BHR mix
 model. Sparse physics is turned off automatically when MHD is enabled.
 
+**Resistivity.** A magnetic diffusivity ``resistivity`` :math:`\eta > 0`
+(length\ :sup:`2`/time, constant) adds Ohmic resistivity,
+
+.. math::
+
+     \frac{\partial \vec{B}}{\partial t} + \nabla\!\times\!\left(\vec{\mathcal{E}}
+       + \eta\vec{J}\right) = \vec{0}, \qquad \vec{J} = \nabla\!\times\!\vec{B}.
+
+The current :math:`\vec{J}` lives on the cell edges, as the circulation of the
+face field around each edge divided by the area it encloses, so the resistive
+EMF :math:`\eta\vec{J}` goes through the same constrained transport update
+and flux correction as the ideal EMF, and :math:`\nabla\!\cdot\!\vec{B}` stays at
+round-off. No energy source is needed: the total energy includes
+:math:`\tfrac{1}{2}B^2`, so the magnetic energy lost becomes internal energy
+and the total energy is conserved. ``resistivity_mode`` chooses the time
+integration:
+
+- ``explicit`` (default) adds :math:`\eta\vec{J}` to the edge EMFs in each
+  stage of the integrator. The time step is limited to
+  :math:`\mathrm{cfl}/\sum_d 2\eta/\Delta x_d^2` as well as by the fast speed.
+- ``implicit`` takes an operator-split backward Euler step after each
+  hydro step, with no resistive time step limit. It solves
+
+  .. math::
+
+       \left[\mathsf{I} + \Delta t\left(\nabla\!\times\eta\nabla\!\times
+         - \nabla\eta\nabla\!\cdot\right)\right]\vec{B}^* = \vec{B}^n
+
+  for the face field :math:`\vec{B}^*` (``Resistivity::bfield``), then sets the
+  edge EMF to :math:`\eta\nabla\!\times\!\vec{B}^*` and updates
+  :math:`\vec{B}^{n+1} = \vec{B}^n - \Delta t\,\nabla\!\times\!(\eta\nabla\!\times\!\vec{B}^*)`
+  by constrained transport. The grad-div term vanishes for a divergence-free
+  field and makes the operator :math:`\mathsf{I} - \eta\Delta t\nabla^2` for
+  constant :math:`\eta`, which multigrid handles well. Because the final update
+  is constrained transport, :math:`\nabla\!\cdot\!\vec{B}` stays at round-off
+  whatever the solver tolerance. The solver is BiCGSTAB preconditioned by
+  geometric multigrid, so ``parthenon/mesh/multigrid = true`` is required. Its
+  options (``max_iterations``, ``residual_tolerance``, the multigrid
+  smoother, ...) go in the ``<hydro/resistivity_solver_params>`` block. With
+  mesh refinement, ``parthenon/mesh/base_block_coarsenings = 1`` lets
+  multigrid coarsen below the root grid and reduces the iteration count.
+
+Both modes work in cylindrical coordinates, where the faces on the axis have
+zero area and are left unchanged. The solve uses the mesh boundary conditions
+of ``bfield``.
+
 **Initial conditions.** The field is set from one of two optional
 methods of the Python class named in the ``<regions>`` block
 (Chapter :ref:`chap:python`). Both fill an :math:`(N,3)` output array
@@ -284,7 +330,9 @@ the initial field is added to the total energy automatically.
 **Diagnostics.** The history file gains the total magnetic energy
 ``ME`` and the maximum of :math:`|\nabla\!\cdot\!\vec{B}|\,\Delta x`
 (``max_divB_dx``, with :math:`\Delta x` the smallest width of each
-cell), which should stay at round-off. The cell-centered
+cell), which should stay at round-off. With implicit resistivity it also
+records ``resistivity_iterations``, the BiCGSTAB iterations of the latest
+resistive solve. The cell-centered
 field ``ccbulk::bcc`` and the divergence ``ccbulk::divb`` can be added
 to the HDF5 outputs.
 
@@ -294,7 +342,10 @@ loop advection in 2D and 3D (``field_loop.py``, ``--3d`` for the loop
 inclined to the grid of Gardiner & Stone 2008), and two cylindrical
 problems: field loop advection in :math:`r`–:math:`z`
 (``field_loop_rz.py``) and a rotating magnetized pinch equilibrium
-(``rotating_pinch.py``). Each deck takes ``--help``.
+(``rotating_pinch.py``). The resistive decay of a force-free field
+(``resistive_decay.py``) and of toroidal or poloidal modes in
+:math:`r`–:math:`z` (``resistive_rz.py``) take ``--eta`` and ``--implicit``.
+Each deck takes ``--help``.
 
 Input Parameters
 ----------------
@@ -343,6 +394,16 @@ All parameters below reside in the ``<hydro>`` block unless otherwise noted.
      - ``false``
      - Evolve the ideal MHD equations with constrained transport
        (Section :ref:`sec:hydro-mhd`).
+   * - resistivity
+     - Real
+     - ``0``
+     - Magnetic diffusivity :math:`\eta` (Ohmic resistivity), in length\ :sup:`2`/time.
+       MHD only.
+   * - resistivity_mode
+     - string
+     - ``explicit``
+     - ``explicit`` resistive EMF, or an operator-split ``implicit`` backward
+       Euler step, which needs ``parthenon/mesh/multigrid = true``.
    * - cfl
      - Real
      - ``0.8``
@@ -444,6 +505,10 @@ registered by the materials package (Chapter :ref:`chap:materials`).
      - :math:`\vec{B}\!\cdot\!\hat{n}`
      - —
      - Face, Independent, WithFluxes, FillGhost, Vector; face-normal magnetic field (MHD only). The edge fluxes hold the EMFs.
+   * - Resistivity::bfield
+     - :math:`\vec{B}^*\!\cdot\!\hat{n}`
+     - —
+     - Face, Derived, WithFluxes, FillGhost, Vector, GMGRestrict, GMGProlongate, OperatorSplit; unknown of the implicit resistive solve (implicit resistivity only). The edge fluxes hold :math:`\eta\nabla\!\times\!\vec{B}^*`.
    * - ccbulk::bcc
      - :math:`\vec{B}`
      - 3

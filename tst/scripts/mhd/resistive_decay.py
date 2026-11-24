@@ -18,6 +18,12 @@
 # the decay against the exact rate, its convergence under refinement, a run with mesh
 # refinement (resistive EMF flux correction at fine/coarse boundaries), and that div B
 # stays at round-off. Only meaningful in a UniformCartesian build; skipped otherwise.
+#
+# The implicit (backward Euler) step is checked at the same eta against the explicit
+# run, and at eta dt / dx^2 ~ 20 against the backward Euler decay of the discrete
+# field, prod_n (1 + eta lam dt_n)^-2 with lam = (sin(dx / 2) / (dx / 2))^2 the
+# eigenvalue of the discrete curl curl. Those runs also bound the iterations of the
+# solver, uniform and with mesh refinement, with and without base block coarsening.
 
 # Modules
 import logging
@@ -43,23 +49,56 @@ RUNS = [
 # Measured order between 32^2 and 64^2 is 3.9
 MIN_ORDER = 2.0
 
+# The implicit run at ETA differs from the explicit one by the backward Euler error
+# t eta^2 dt, measured 4.4e-5
+IMPLICIT = ("resistive_decay_implicit_32", ["--nx", "32", "--implicit"])
+MAX_IMPLICIT_DIFF = 1.0e-4
+STIFF_ETA = 50.0
+STIFF_TLIM = 0.05
+# (problem_id, generator arguments, max solver iterations). Measured maxima are 4, 6 and
+# 9. The history is written every cycle to get each dt.
+STIFF_RUNS = [
+    ("resistive_decay_stiff_64", ["--nx", "64"], 6),
+    (
+        "resistive_decay_stiff_amr",
+        ["--nx", "32", "--nblock", "8", "--amr", "--base_block_coarsenings", "1"],
+        8,
+    ),
+    ("resistive_decay_stiff_amr_bbc0", ["--nx", "32", "--nblock", "8", "--amr"], 12),
+]
+# Measured |ME/ME0 / backward Euler - 1| on the uniform grid is 3.3e-6. With mesh
+# refinement the decay lies between the predictions for dx of the coarse and fine cells.
+MAX_STIFF_ERR = 1.0e-4
+
+
+def run_one(problem_id, generator_args, arguments=[]):
+    logger.debug("Generating input " + __name__ + " " + problem_id)
+    riot.generate("mhd/resistive_decay.py", generator_args)
+    # Parthenon appends to an existing history file, so remove one left by a previous
+    # run in a reused build directory
+    hst = "build/src/" + problem_id + ".out0.hst"
+    if os.path.exists(hst):
+        os.remove(hst)
+    logger.debug("Runnning test " + __name__ + " " + problem_id)
+    arguments = ["parthenon/job/problem_id=" + problem_id] + arguments
+    riot.mpirun(nranks, "mhd/resistive_decay.rin", arguments)
+
 
 # Run riot
 def run(**kwargs):
-    for problem_id, generator_args, _ in RUNS:
-        logger.debug("Generating input " + __name__ + " " + problem_id)
-        riot.generate(
-            "mhd/resistive_decay.py",
-            generator_args + ["--eta", str(ETA), "--tlim", str(TLIM)],
-        )
-        # Parthenon appends to an existing history file, so remove one left by a
-        # previous run in a reused build directory
-        hst = "build/src/" + problem_id + ".out0.hst"
-        if os.path.exists(hst):
-            os.remove(hst)
-        logger.debug("Runnning test " + __name__ + " " + problem_id)
-        arguments = ["parthenon/job/problem_id=" + problem_id]
-        riot.mpirun(nranks, "mhd/resistive_decay.rin", arguments)
+    decay = ["--eta", str(ETA), "--tlim", str(TLIM)]
+    for problem_id, generator_args, _ in RUNS + [IMPLICIT + (None,)]:
+        run_one(problem_id, generator_args + decay)
+    stiff = ["--implicit", "--eta", str(STIFF_ETA), "--tlim", str(STIFF_TLIM)]
+    every_cycle = ["parthenon/output0/dt=-1", "parthenon/output0/dn=1"]
+    for problem_id, generator_args, _ in STIFF_RUNS:
+        run_one(problem_id, generator_args + stiff, every_cycle)
+
+
+def backward_euler_decay(time, eta, nx):
+    dx = 2.0 * np.pi / nx
+    lam = (np.sin(0.5 * dx) / (0.5 * dx)) ** 2
+    return np.prod((1.0 + eta * lam * np.diff(time)) ** -2.0)
 
 
 # Analyze outputs
@@ -112,5 +151,59 @@ def analyze():
         order = np.log2(errors[RUNS[0][0]] / errors[RUNS[1][0]])
         if order < MIN_ORDER:
             logger.warning("Convergence order {0:g} < {1:g}".format(order, MIN_ORDER))
+            analyze_status = False
+
+    # time, dt, cycle, nbtotal, ME, max_divB_dx, resistivity_iterations
+    hst_exp = np.loadtxt("build/src/" + RUNS[0][0] + ".out0.hst", ndmin=2)
+    hst_imp = np.loadtxt("build/src/" + IMPLICIT[0] + ".out0.hst", ndmin=2)
+    diff = abs(
+        (hst_imp[-1, 4] / hst_imp[0, 4]) / (hst_exp[-1, 4] / hst_exp[0, 4]) - 1.0
+    )
+    if not diff <= MAX_IMPLICIT_DIFF:
+        logger.warning(
+            "Implicit and explicit decay differ by {0:g} > {1:g}".format(
+                diff, MAX_IMPLICIT_DIFF
+            )
+        )
+        analyze_status = False
+
+    for problem_id, _, max_iters in STIFF_RUNS:
+        hst = np.loadtxt("build/src/" + problem_id + ".out0.hst", ndmin=2)
+        time, nblocks, me, divb, iters = (hst[:, c] for c in (0, 3, 4, 5, 6))
+        ratio = me[-1] / me[0]
+        if abs(time[-1] - STIFF_TLIM) > 1.0e-6 or np.isnan(ratio):
+            logger.warning(problem_id + ": did not reach the final time")
+            analyze_status = False
+            continue
+        if divb.max() > 1.0e-12:
+            logger.warning(
+                "{0}: max div B dx too large: {1:g}".format(problem_id, divb.max())
+            )
+            analyze_status = False
+        if "amr" in problem_id:
+            lo = backward_euler_decay(time, STIFF_ETA, 64) * (1.0 - MAX_STIFF_ERR)
+            hi = backward_euler_decay(time, STIFF_ETA, 32) * (1.0 + MAX_STIFF_ERR)
+            if not (16 < nblocks.max() < 64 and lo <= ratio <= hi):
+                logger.warning(
+                    "{0}: {1:g} blocks, ME/ME0 = {2:g} not in [{3:g}, {4:g}]".format(
+                        problem_id, nblocks.max(), ratio, lo, hi
+                    )
+                )
+                analyze_status = False
+        else:
+            err = abs(ratio / backward_euler_decay(time, STIFF_ETA, 64) - 1.0)
+            if not err <= MAX_STIFF_ERR:
+                logger.warning(
+                    "{0}: backward Euler decay error {1:g} > {2:g}".format(
+                        problem_id, err, MAX_STIFF_ERR
+                    )
+                )
+                analyze_status = False
+        if iters[1:].max() > max_iters:
+            logger.warning(
+                "{0}: {1:g} solver iterations > {2:d}".format(
+                    problem_id, iters[1:].max(), max_iters
+                )
+            )
             analyze_status = False
     return analyze_status

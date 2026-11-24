@@ -33,6 +33,15 @@ def make_input():
     parser.add_argument("--tlim", type=float, default=2.0, help="Final time")
     parser.add_argument("--3d", dest="three_d", action="store_true", help="3D field")
     parser.add_argument("--amr", action="store_true", help="Refine where B_z > 1")
+    parser.add_argument(
+        "--implicit", action="store_true", help="Backward Euler resistive step"
+    )
+    parser.add_argument(
+        "--base_block_coarsenings",
+        type=int,
+        default=0,
+        help="Multigrid coarsenings of the root blocks (implicit)",
+    )
     args = parser.parse_args()
 
     nx3 = args.nx if args.three_d else 1
@@ -40,7 +49,7 @@ def make_input():
 
     riot.input("parthenon/job", problem_id="resistive_decay")
 
-    riot.input("parthenon/output0", file_type="hst", dt=0.02)
+    riot.input("parthenon/output0", file_type="hst", dt=args.tlim / 100)
 
     riot.input(
         "parthenon/output1",
@@ -67,6 +76,8 @@ def make_input():
         mesh[x + "max"] = 2.0 * np.pi if n > 1 else 1.0
         mesh["i" + x + "_bc"] = "periodic"
         mesh["o" + x + "_bc"] = "periodic"
+    if args.implicit:
+        mesh.update(multigrid=True, base_block_coarsenings=args.base_block_coarsenings)
     riot.input("parthenon/mesh", **mesh)
     if args.amr:
         riot.input("parthenon/mesh", refinement="adaptive", numlevel=2)
@@ -90,7 +101,14 @@ def make_input():
 
     riot.input("physics", hydro=True)
 
-    riot.input("hydro", recon="plm", cfl=0.4, mhd=True, resistivity=args.eta)
+    riot.input(
+        "hydro",
+        recon="plm",
+        cfl=0.4,
+        mhd=True,
+        resistivity=args.eta,
+        resistivity_mode="implicit" if args.implicit else "explicit",
+    )
 
     riot.input("regions", file=__file__, name="resistive_decay")
 

@@ -20,6 +20,11 @@
 # place as exp(-eta k^2 t), right up to the axis. The outer boundary (outflow) is not
 # consistent with this solution, so compare only for r <= 1 at times where its influence
 # has not diffused that far. The field is weak, so the pinch force is negligible.
+#
+# With --poloidal the field is instead the curl of A_phi = B0 r sin(k z),
+#   B_r = -k B0 r cos(k z),  B_z = 2 B0 sin(k z),
+# which decays at the same rate, since curl commutes with the vector Laplacian. B_r is
+# odd and B_z is nonzero on the axis.
 
 import argparse
 import numpy as np
@@ -33,6 +38,10 @@ def make_input():
     parser.add_argument("--nr", type=int, default=64, help="Number of cells in r")
     parser.add_argument("--eta", type=float, default=0.02, help="Magnetic diffusivity")
     parser.add_argument("--tlim", type=float, default=1.0, help="Final time")
+    parser.add_argument("--poloidal", action="store_true", help="Poloidal field")
+    parser.add_argument(
+        "--implicit", action="store_true", help="Backward Euler resistive step"
+    )
     args = parser.parse_args()
 
     riot.input("riot", problem="region_pgen")
@@ -70,6 +79,7 @@ def make_input():
         x3max=2.0 * np.pi,
         ix3_bc="periodic",
         ox3_bc="periodic",
+        multigrid=args.implicit,
     )
 
     riot.input("parthenon/meshblock", nx1=16, nx2=16, nx3=1)
@@ -78,20 +88,28 @@ def make_input():
 
     riot.input("physics", hydro=True)
 
-    riot.input("hydro", recon="plm", cfl=0.4, mhd=True, resistivity=args.eta)
+    riot.input(
+        "hydro",
+        recon="plm",
+        cfl=0.4,
+        mhd=True,
+        resistivity=args.eta,
+        resistivity_mode="implicit" if args.implicit else "explicit",
+    )
 
-    riot.input("regions", file=__file__, name="resistive_rz")
+    name = "resistive_rz_poloidal" if args.poloidal else "resistive_rz"
+    riot.input("regions", file=__file__, name=name)
 
     riot.input(
         "region0",
-        name="resistive_rz",
+        name=name,
         mask_type="background",
         matid=0,
         file=__file__,
     )
 
 
-class resistive_rz:
+class resistive_rz_gas:
     # Cartesian convention in the x-z plane: pos = (r, 0, z) and vector components
     # (B_r, B_phi, B_z), indexed by self.x, self.y, self.z
     def c_m_rho_0(self, pos, rho):
@@ -103,9 +121,17 @@ class resistive_rz:
     def c_c_bulk_velocity(self, pos, vel):
         vel[:] = 0.0
 
+
+class resistive_rz(resistive_rz_gas):
     def f_b_bfield(self, pos, b):
         b[:, :] = 0.0
         b[:, self.y] = B0 * pos[:, self.x] * np.sin(2.0 * np.pi * pos[:, self.z])
+
+
+class resistive_rz_poloidal(resistive_rz_gas):
+    def f_b_vector_potential(self, pos, a):
+        a[:, :] = 0.0
+        a[:, self.y] = B0 * pos[:, self.x] * np.sin(2.0 * np.pi * pos[:, self.z])
 
 
 if __name__ == "__main__":

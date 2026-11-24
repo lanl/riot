@@ -312,14 +312,16 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin,
       static const parthenon::MetadataFlag OperatorSplit =
           Metadata::GetOrAddFlag(riot::metadata::OperatorSplit);
       m = Metadata({Metadata::Face, Metadata::Derived, Metadata::WithFluxes,
-                    Metadata::FillGhost, Metadata::GMGRestrict, Metadata::GMGProlongate,
-                    OperatorSplit});
+                    Metadata::FillGhost, Metadata::Vector, Metadata::GMGRestrict,
+                    Metadata::GMGProlongate, OperatorSplit});
       m.RegisterRefinementOps<parthenon::refinement_ops::ProlongateSharedLinear,
                               parthenon::refinement_ops::RestrictAverage,
                               parthenon::refinement_ops::ProlongateInternalTothAndRoe>();
       hydro->AddField<Resistivity::bfield>(m);
 
       params.Add("resistivity_dt", 0.0, Params::Mutability::Mutable);
+      // Iterations of the most recent implicit solve, for the history output
+      params.Add("resistivity_iterations", 0, Params::Mutability::Mutable);
       params.Add("resistivity_solver",
                  std::make_shared<ResistiveSolver>(
                      "resistivity_base", "resistivity_u", "resistivity_rhs", pin,
@@ -384,6 +386,10 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin,
                                   total_magnetic_energy, "ME");
     scalar_histories.emplace_back(parthenon::UserHistoryOperation::max, max_divb,
                                   "max_divB_dx");
+    if (do_implicit_resistivity) {
+      scalar_histories.emplace_back(parthenon::UserHistoryOperation::max,
+                                    resistivity_iterations, "resistivity_iterations");
+    }
   }
   if (!scalar_histories.empty()) {
     hydro->AddParam<>(parthenon::hist_param_key, scalar_histories, true);

@@ -299,6 +299,14 @@ TaskStatus AddResistiveEMF(MeshData<Real> *md) {
 }
 
 //----------------------------------------------------------------------------------------
+//! \fn  Real Hydro::resistivity_iterations
+//! \brief Iterations of the most recent implicit resistive solve (history output)
+Real resistivity_iterations(MeshData<Real> *md) {
+  return md->GetMeshPointer()->packages.Get("hydro")->Param<int>(
+      "resistivity_iterations");
+}
+
+//----------------------------------------------------------------------------------------
 //! \fn  TaskID Hydro::ResistiveEquation::Ax
 //! \brief The edge EMF eta curl md_in, corrected at fine-coarse boundaries on the leaf
 //!        grid, then the face update. Multigrid levels skip the flux correction, as in
@@ -368,6 +376,12 @@ parthenon::TaskCollection ResistiveStep(Mesh *pmesh, parthenon::SimTime &tm,
         tl.AddTask(none, CopyBToResistiveSolve, md_base.get(), md_u.get(), md_rhs.get());
     auto setup = solver->AddSetupTasks(tl, copy, i, pmesh);
     auto solve = solver->AddTasks(tl, setup, i, pmesh);
+    if (i == 0) {
+      tl.AddTask(solve, [pkg, solver]() {
+        pkg->UpdateParam("resistivity_iterations", solver->GetFinalIterations());
+        return TaskStatus::complete;
+      });
+    }
 
     // CT update of B^n with E = eta curl B*
     auto comm = parthenon::AddBoundaryExchangeTasks<parthenon::BoundaryType::any>(

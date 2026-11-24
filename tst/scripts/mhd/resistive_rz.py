@@ -20,6 +20,10 @@
 # round-off, which exercises the cylindrical edge lengths and dual volumes of the
 # resistive EMF including the axis. Only meaningful in a
 # PARTHENON_COORDINATES=UniformCylindrical build; skipped otherwise.
+#
+# A stiff implicit (backward Euler) run of the poloidal mode, with B_r odd and B_z
+# nonzero on the axis, checks that B(t) = B(0) prod_n (1 + eta lam dt_n)^-1 with
+# lam = (sin(k dz / 2) / (dz / 2))^2, comparing with the initial discrete field.
 
 # Modules
 import logging
@@ -44,22 +48,33 @@ RUNS = [
 # Measured order between nr = 64 and 128 is 1.8
 MIN_ORDER = 1.5
 
+# eta dt / dr^2 ~ 5. Measured L1 error of B / B0 is 1.3e-5 in 4 solver iterations. The
+# history is written every cycle to get each dt.
+STIFF = "resistive_rz_poloidal_stiff_64"
+STIFF_ETA = 1.0
+STIFF_TLIM = 0.05
+MAX_STIFF_ERR = 1.0e-4
+MAX_STIFF_ITERS = 6
+
 
 # Run riot
 def run(**kwargs):
-    for problem_id, nr, _ in RUNS:
+    stiff = ["--poloidal", "--implicit", "--eta", str(STIFF_ETA)]
+    stiff += ["--tlim", str(STIFF_TLIM)]
+    every_cycle = ["parthenon/output0/dt=-1", "parthenon/output0/dn=1"]
+    for problem_id, generator_args, arguments in [
+        (problem_id, ["--nr", str(nr), "--eta", str(ETA), "--tlim", str(TLIM)], [])
+        for problem_id, nr, _ in RUNS
+    ] + [(STIFF, ["--nr", "64"] + stiff, every_cycle)]:
         logger.debug("Generating input " + __name__ + " " + problem_id)
-        riot.generate(
-            "mhd/resistive_rz.py",
-            ["--nr", str(nr), "--eta", str(ETA), "--tlim", str(TLIM)],
-        )
+        riot.generate("mhd/resistive_rz.py", generator_args)
         # Parthenon appends to an existing history file, so remove one left by a
         # previous run in a reused build directory
         hst = "build/src/" + problem_id + ".out0.hst"
         if os.path.exists(hst):
             os.remove(hst)
         logger.debug("Runnning test " + __name__ + " " + problem_id)
-        arguments = ["parthenon/job/problem_id=" + problem_id]
+        arguments = ["parthenon/job/problem_id=" + problem_id] + arguments
         riot.mpirun(nranks, "mhd/resistive_rz.rin", arguments)
 
 
@@ -76,6 +91,19 @@ def bphi_error(data):
         )
         mask = r <= R_MAX
         err += np.abs(b[blk, 2, 0] - exact)[mask].sum()
+        n += mask.sum()
+    return err / n / B0
+
+
+# L1 error of B / B0 against fac B(0) over r <= R_MAX
+def decay_error(data0, data, fac):
+    b0 = data0.Get("c.c.bulk.bcc", flatten=False)
+    b = data.Get("c.c.bulk.bcc", flatten=False)
+    err, n = 0.0, 0
+    for blk, xf in enumerate(data.xf):
+        rc = 0.5 * (xf[1:] + xf[:-1])
+        mask = np.broadcast_to(rc <= R_MAX, b[blk, 0, 0].shape)
+        err += np.abs(b[blk, :, 0] - fac * b0[blk, :, 0])[:, mask].sum()
         n += mask.sum()
     return err / n / B0
 
@@ -119,4 +147,35 @@ def analyze():
         if order < MIN_ORDER:
             logger.warning("Convergence order {0:g} < {1:g}".format(order, MIN_ORDER))
             analyze_status = False
+
+    # time, dt, cycle, nbtotal, ME, max_divB_dx, resistivity_iterations
+    hst = np.loadtxt("build/src/" + STIFF + ".out0.hst", ndmin=2)
+    data0 = phdf("build/src/" + STIFF + ".out1.00000.phdf")
+    data = phdf("build/src/" + STIFF + ".out1.final.phdf")
+    if abs(data.Time - STIFF_TLIM) > 1.0e-6 or abs(hst[-1, 0] - STIFF_TLIM) > 1.0e-6:
+        logger.warning(STIFF + ": did not reach the final time")
+        return False
+    dz = data.yf[0][1] - data.yf[0][0]
+    lam = (np.sin(np.pi * dz) / (0.5 * dz)) ** 2
+    fac = np.prod(1.0 / (1.0 + STIFF_ETA * lam * np.diff(hst[:, 0])))
+    err = decay_error(data0, data, fac)
+    if not err <= MAX_STIFF_ERR:
+        logger.warning(
+            "{0}: backward Euler decay error {1:g} > {2:g}".format(
+                STIFF, err, MAX_STIFF_ERR
+            )
+        )
+        analyze_status = False
+    if hst[:, 5].max() > 1.0e-12:
+        logger.warning(
+            "{0}: max div B dx too large: {1:g}".format(STIFF, hst[:, 5].max())
+        )
+        analyze_status = False
+    if hst[1:, 6].max() > MAX_STIFF_ITERS:
+        logger.warning(
+            "{0}: {1:g} solver iterations > {2:d}".format(
+                STIFF, hst[1:, 6].max(), MAX_STIFF_ITERS
+            )
+        )
+        analyze_status = False
     return analyze_status
