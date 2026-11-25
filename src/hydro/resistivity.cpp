@@ -43,7 +43,7 @@ using CT::EdgeTE;
 using CT::FaceTE;
 using CT::Measure;
 using TE = parthenon::TopologicalElement;
-namespace ccbulk = cell_variables::cell_averaged::bulk;
+namespace ffbulk = face_variables::face_averaged::bulk;
 using rbfield = Resistivity::bfield;
 
 template <typename F>
@@ -112,6 +112,25 @@ Real Eta(MeshData<Real> *md) {
   return md->GetMeshPointer()->packages.Get("hydro")->Param<Real>("resistivity");
 }
 
+//! grad(div rbfield) on the F_d face of cell (k, j, i), zero for an inactive d. The
+//! branching lives here rather than in the kernel, since a device lambda cannot first
+//! capture a variable inside a constexpr-if.
+template <int d, int NDIM, typename Coords_t, typename View_t, typename Idx_t,
+          typename Off_t>
+KOKKOS_FORCEINLINE_FUNCTION Real GradDiv(const Coords_t &coords, const int k, const int j,
+                                         const int i, const View_t &pv, const Idx_t f,
+                                         const Off_t d1, const Off_t d2, const Off_t d3,
+                                         const Off_t dd) {
+  if constexpr (d < NDIM) {
+    const Real div_hi = CT::Divergence<NDIM, rbfield>(coords, k, j, i, pv, f, d1, d2, d3);
+    const Real div_lo = CT::Divergence<NDIM, rbfield>(
+        coords, k - (d == 2), j - (d == 1), i - (d == 0), pv, f - dd, d1, d2, d3);
+    return (div_hi - div_lo) / CT::FaceDualLength<d, NDIM>(coords, k, j, i);
+  } else {
+    return 0.0;
+  }
+}
+
 //----------------------------------------------------------------------------------------
 //! \brief out = in + dt [curl E - grad(eta div in)] on the F_d faces, where E is the
 //!        edge flux of in. The grad-div term acts on the active directions only. Radial
@@ -149,15 +168,7 @@ void ApplyResistiveDir(MeshData<Real> *md, const Pack_t &vin, const Pack_t &vout
             Real rate = CT::FaceCirculation<d, NDIM, rbfield>(coords, k, j, i, fp, fq, f,
                                                               dp, dq) /
                         area;
-            if constexpr (d < NDIM) {
-              const Real div_hi =
-                  CT::Divergence<NDIM, rbfield>(coords, k, j, i, pv, f, d1, d2, d3);
-              const Real div_lo =
-                  CT::Divergence<NDIM, rbfield>(coords, k - (d == 2), j - (d == 1),
-                                                i - (d == 0), pv, f - dd, d1, d2, d3);
-              rate -=
-                  eta * (div_hi - div_lo) / CT::FaceDualLength<d, NDIM>(coords, k, j, i);
-            }
+            rate -= eta * GradDiv<d, NDIM>(coords, k, j, i, pv, f, d1, d2, d3, dd);
             val += dt * rate;
           }
           pout(te, rbfield(), f) = val;
@@ -270,20 +281,20 @@ void CopyFaceFieldDir(MeshData<Real> *md, const PackFrom_t &vfrom, const PackTo_
 //! Set the initial guess and right hand side of the resistive solve to B^n
 TaskStatus CopyBToResistiveSolve(MeshData<Real> *md_base, MeshData<Real> *md_u,
                                  MeshData<Real> *md_rhs) {
-  auto vb = riot::MakePack<ccbulk::bfield>(md_base);
+  auto vb = riot::MakePack<ffbulk::bfield>(md_base);
   if (vb.GetNBlocks() == 0) return TaskStatus::complete;
   for (auto *md : {md_u, md_rhs}) {
     auto v = riot::MakePack<rbfield>(md);
-    CopyFaceFieldDir<0, ccbulk::bfield, rbfield>(md_base, vb, v);
-    CopyFaceFieldDir<1, ccbulk::bfield, rbfield>(md_base, vb, v);
-    CopyFaceFieldDir<2, ccbulk::bfield, rbfield>(md_base, vb, v);
+    CopyFaceFieldDir<0, ffbulk::bfield, rbfield>(md_base, vb, v);
+    CopyFaceFieldDir<1, ffbulk::bfield, rbfield>(md_base, vb, v);
+    CopyFaceFieldDir<2, ffbulk::bfield, rbfield>(md_base, vb, v);
   }
   return TaskStatus::complete;
 }
 
 //! Set the bfield edge fluxes to the resistive EMF of the solution of the implicit solve
 TaskStatus SetImplicitResistiveEMF(MeshData<Real> *md_u, MeshData<Real> *md_base) {
-  SetResistiveEMF<false, rbfield, ccbulk::bfield>(md_u, md_base, Eta(md_base));
+  SetResistiveEMF<false, rbfield, ffbulk::bfield>(md_u, md_base, Eta(md_base));
   return TaskStatus::complete;
 }
 } // namespace
@@ -294,7 +305,7 @@ TaskStatus SetImplicitResistiveEMF(MeshData<Real> *md_u, MeshData<Real> *md_base
 //!        CalculateCornerEMF has filled them with the ideal EMF.
 TaskStatus AddResistiveEMF(MeshData<Real> *md) {
   if (md->NumBlocks() == 0) return TaskStatus::complete;
-  SetResistiveEMF<true, ccbulk::bfield, ccbulk::bfield>(md, md, Eta(md));
+  SetResistiveEMF<true, ffbulk::bfield, ffbulk::bfield>(md, md, Eta(md));
   return TaskStatus::complete;
 }
 
@@ -370,7 +381,7 @@ parthenon::TaskCollection ResistiveStep(Mesh *pmesh, parthenon::SimTime &tm,
     auto &md_u = pmesh->mesh_data.Add("resistivity_u", md, {rbfield::name()});
     auto &md_rhs = pmesh->mesh_data.Add("resistivity_rhs", md, {rbfield::name()});
     auto &md_b = pmesh->mesh_data.AddShallow("resistivity_bfield", md_base,
-                                             {ccbulk::bfield::name()});
+                                             {ffbulk::bfield::name()});
 
     auto copy =
         tl.AddTask(none, CopyBToResistiveSolve, md_base.get(), md_u.get(), md_rhs.get());

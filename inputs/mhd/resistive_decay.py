@@ -57,7 +57,7 @@ def make_input():
             "c.c.bulk.rho",
             "c.c.bulk.velocity",
             "c.c.bulk.pressure",
-            "c.c.bulk.bcc",
+            "c.c.bulk.bfield",
             "c.c.bulk.divb",
         ],
         file_type="hdf5",
@@ -83,7 +83,7 @@ def make_input():
         riot.input("parthenon/mesh", refinement="adaptive", numlevel=2)
         riot.input(
             "parthenon/refinement0",
-            field="c.c.bulk.bcc",
+            field="c.c.bulk.bfield",
             vector_i=2,
             method="magnitude",
             refine_tol=1.0,
@@ -99,13 +99,12 @@ def make_input():
 
     riot.input("material0", eos_type="IdealGas", Gamma=5.0 / 3.0, Cv=1.0)
 
-    riot.input("physics", hydro=True)
+    riot.input("physics", hydro=True, mhd=True)
 
     riot.input(
         "hydro",
         recon="plm",
         cfl=0.4,
-        mhd=True,
         resistivity=args.eta,
         resistivity_mode="implicit" if args.implicit else "explicit",
     )

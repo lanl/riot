@@ -80,7 +80,7 @@ def run(**kwargs):
 
 # L1 error of B_phi / B0 against the exact mode over r <= R_MAX
 def bphi_error(data):
-    b = data.Get("c.c.bulk.bcc", flatten=False)
+    b = data.Get("c.c.bulk.bfield", flatten=False)
     err, n = 0.0, 0
     for blk, (xf, yf) in enumerate(zip(data.xf, data.yf)):
         rc = 0.5 * (xf[1:] + xf[:-1])
@@ -97,8 +97,8 @@ def bphi_error(data):
 
 # L1 error of B / B0 against fac B(0) over r <= R_MAX
 def decay_error(data0, data, fac):
-    b0 = data0.Get("c.c.bulk.bcc", flatten=False)
-    b = data.Get("c.c.bulk.bcc", flatten=False)
+    b0 = data0.Get("c.c.bulk.bfield", flatten=False)
+    b = data.Get("c.c.bulk.bfield", flatten=False)
     err, n = 0.0, 0
     for blk, xf in enumerate(data.xf):
         rc = 0.5 * (xf[1:] + xf[:-1])
