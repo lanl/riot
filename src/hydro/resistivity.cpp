@@ -214,6 +214,26 @@ KOKKOS_FORCEINLINE_FUNCTION Real EdgeStiffness(const Coords_t &coords, const int
   return (vol > 0.0) ? len * len / vol : 0.0;
 }
 
+//! Sum of L^2 / V_e over the four edges bounding the F_d face of cell (k, j, i). A
+//! separate function, since a device lambda cannot first capture p and q inside a
+//! constexpr-if.
+template <int d, int NDIM, typename Coords_t>
+KOKKOS_FORCEINLINE_FUNCTION Real FaceEdgeStiffness(const Coords_t &coords, const int k,
+                                                   const int j, const int i) {
+  constexpr int p = (d + 1) % 3;
+  constexpr int q = (d + 2) % 3;
+  Real curl = 0.0;
+  if constexpr (p < NDIM) {
+    curl += EdgeStiffness<q, NDIM, -1>(coords, k, j, i) +
+            EdgeStiffness<q, NDIM, p>(coords, k, j, i);
+  }
+  if constexpr (q < NDIM) {
+    curl += EdgeStiffness<p, NDIM, -1>(coords, k, j, i) +
+            EdgeStiffness<p, NDIM, q>(coords, k, j, i);
+  }
+  return curl;
+}
+
 //----------------------------------------------------------------------------------------
 //! \brief Diagonal of A on the F_d faces. The curl curl part couples the face to the two
 //!        E_q edges offset along p and the two E_p edges offset along q, each with weight
@@ -222,8 +242,6 @@ KOKKOS_FORCEINLINE_FUNCTION Real EdgeStiffness(const Coords_t &coords, const int
 template <int d, int NDIM, typename Pack_t>
 void SetResistiveDiagonalDir(MeshData<Real> *md, const Pack_t &v, const Real dt,
                              const Real eta) {
-  constexpr int p = (d + 1) % 3;
-  constexpr int q = (d + 2) % 3;
   constexpr TE te = FaceTE(d);
 
   using lt = RiotUtils::LoopType<LoopConstraint::NoGhost>;
@@ -239,16 +257,7 @@ void SetResistiveDiagonalDir(MeshData<Real> *md, const Pack_t &v, const Real dt,
           const Real area = Measure<te>(coords, k, j, i);
           if (area > 0.0) {
             const Real h = CT::FaceDualLength<d, NDIM>(coords, k, j, i);
-            Real curl = 0.0;
-            if constexpr (p < NDIM) {
-              curl += EdgeStiffness<q, NDIM, -1>(coords, k, j, i) +
-                      EdgeStiffness<q, NDIM, p>(coords, k, j, i);
-            }
-            if constexpr (q < NDIM) {
-              curl += EdgeStiffness<p, NDIM, -1>(coords, k, j, i) +
-                      EdgeStiffness<p, NDIM, q>(coords, k, j, i);
-            }
-            Real stiffness = h / area * curl;
+            Real stiffness = h / area * FaceEdgeStiffness<d, NDIM>(coords, k, j, i);
             if constexpr (d < NDIM) {
               stiffness += area / h *
                            (1.0 / Measure<TE::CC>(coords, k, j, i) +
