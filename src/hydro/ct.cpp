@@ -23,8 +23,9 @@
 // bfield and its edge fluxes have node memory layout (required for FillGhost on face
 // fields). Kernels touching only those use flat views over an NN-layout index space;
 // kernels that mix them with cell-layout fields use LoopConstraint::DifferentMemSpaces.
-// All direction and dimensionality choices are template parameters, so the kernels carry
-// no runtime branches on them; the public entry points dispatch on ndim once.
+// All direction and dimensionality choices are template parameters or zero unit offsets
+// along collapsed directions (see ct.hpp), so the kernels carry no runtime branches on
+// them; the public entry points that need ndim dispatch on it once.
 
 #include <algorithm>
 #include <memory>
@@ -47,12 +48,12 @@ using namespace parthenon::package::prelude;
 namespace Hydro {
 
 namespace {
+using CT::Curl;
 using CT::Dir;
 using CT::Divergence;
 using CT::EdgeTE;
-using CT::FaceCirculation;
 using CT::FaceTE;
-using CT::Measure;
+using CT::Index3;
 using TE = parthenon::TopologicalElement;
 
 //----------------------------------------------------------------------------------------
@@ -194,13 +195,10 @@ void CalculateCornerEMFImpl(MeshData<Real> *md, const Real dt) {
 }
 
 //----------------------------------------------------------------------------------------
-//! \brief Stage update of the F_d face field, u = gam0 u + gam1 u0 - beta_dt curl(E).
-//!        By Stokes, (curl E)_d is the circulation of E around the face divided by its
-//!        area, [(L E_q)|_{+p} - (L E_q)|_{0} - (L E_p)|_{+q} + (L E_p)|_{0}] / A_d, with
-//!        p = (d+1)%3, q = (d+2)%3 and L the edge lengths; the E_q edges are offset from
-//!        the F_d face along p, the E_p edges along q. Every field touched is node
-//!        layout, so this uses flat views over NN memory.
-template <int d, int NDIM, typename Pack_t, typename Pack0_t>
+//! \brief Stage update of the F_d face field, u = gam0 u + gam1 u0 - beta_dt curl(E)
+//!        (see CT::Curl). Every field touched is node layout, so this uses flat views
+//!        over NN memory.
+template <int d, typename Pack_t, typename Pack0_t>
 void UpdateFaceField(MeshData<Real> *umd, const Pack_t &v, const Pack0_t &v0,
                      const Real gam0, const Real gam1, const Real beta_dt) {
   namespace ccbulk = cell_variables::cell_averaged::bulk;
@@ -224,12 +222,9 @@ void UpdateFaceField(MeshData<Real> *umd, const Pack_t &v, const Pack0_t &v0,
         auto fp = RiotLoop::make_flux_pack_view(idx_range, v, ep_dir);
         auto fq = RiotLoop::make_flux_pack_view(idx_range, v, eq_dir);
         RiotLoop::inner(idx_range, [&](const auto f) {
-          const auto [k, j, i] = idx_range.GetKJI(f);
-          const Real circ = FaceCirculation<d, NDIM, ffbulk::bfield>(coords, k, j, i, fp,
-                                                                     fq, f, dp, dq);
-          // Radial faces on the axis have zero area (and circulation); leave them be
-          const Real area = Measure<te>(coords, k, j, i);
-          const Real curl = (area > 0.0) ? circ / area : 0.0;
+          // Radial faces on the axis have zero area and curl, and are left be
+          const Real curl = Curl<d, ffbulk::bfield>(coords, Index3(idx_range.GetKJI(f)),
+                                                    fp, fq, f, dp, dq);
           pv(te, ffbulk::bfield(), f) = gam0 * pv(te, ffbulk::bfield(), f) +
                                         gam1 * pv0(te, ffbulk::bfield(), f) -
                                         beta_dt * curl;
@@ -237,7 +232,6 @@ void UpdateFaceField(MeshData<Real> *umd, const Pack_t &v, const Pack0_t &v0,
       });
 }
 
-template <int NDIM>
 void UpdateFaceFieldsImpl(MeshData<Real> *umd, MeshData<Real> *u0md, const Real gam0,
                           const Real gam1, const Real beta_dt) {
   namespace ccbulk = cell_variables::cell_averaged::bulk;
@@ -247,9 +241,9 @@ void UpdateFaceFieldsImpl(MeshData<Real> *umd, MeshData<Real> *u0md, const Real 
                                           std::set<PDOpt>{PDOpt::WithFluxes});
   auto v0 = riot::MakePack<ffbulk::bfield>(u0md);
   if (v.GetNBlocks() == 0) return;
-  UpdateFaceField<0, NDIM>(umd, v, v0, gam0, gam1, beta_dt);
-  UpdateFaceField<1, NDIM>(umd, v, v0, gam0, gam1, beta_dt);
-  UpdateFaceField<2, NDIM>(umd, v, v0, gam0, gam1, beta_dt);
+  UpdateFaceField<0>(umd, v, v0, gam0, gam1, beta_dt);
+  UpdateFaceField<1>(umd, v, v0, gam0, gam1, beta_dt);
+  UpdateFaceField<2>(umd, v, v0, gam0, gam1, beta_dt);
 }
 
 //----------------------------------------------------------------------------------------
@@ -333,7 +327,6 @@ void FaceToCellBImpl(MeshData<Real> *md, IndexDomain domain) {
       });
 }
 
-template <int NDIM>
 void CalculateDivBImpl(MeshData<Real> *md) {
   namespace ccbulk = cell_variables::cell_averaged::bulk;
   namespace ffbulk = face_variables::face_averaged::bulk;
@@ -350,9 +343,8 @@ void CalculateDivBImpl(MeshData<Real> *md) {
         auto &coords = v.GetCoordinates(b);
         auto pv = RiotLoop::make_pack_view(idx_range, v);
         RiotLoop::inner(idx_range, [&](const auto c) {
-          const auto [k, j, i] = idx_range.GetKJI(c);
-          pv(ccbulk::divb(), c) =
-              Divergence<NDIM, ffbulk::bfield>(coords, k, j, i, pv, c, d1, d2, d3);
+          pv(ccbulk::divb(), c) = Divergence<ffbulk::bfield>(
+              coords, Index3(idx_range.GetKJI(c)), pv, c, d1, d2, d3);
         });
       });
 }
@@ -383,8 +375,8 @@ Real MaxDivBImpl(MeshData<Real> *md) {
           if constexpr (NDIM > 2) {
             dxmin = std::min(dxmin, coords.template CellWidth<X3DIR>(k, j, i));
           }
-          lmax = std::max(lmax, std::abs(Divergence<NDIM, ffbulk::bfield>(
-                                    coords, k, j, i, pv, c, d1, d2, d3)) *
+          lmax = std::max(lmax, std::abs(Divergence<ffbulk::bfield>(
+                                    coords, Index3{k, j, i}, pv, c, d1, d2, d3)) *
                                     dxmin);
         });
       });
@@ -434,16 +426,7 @@ TaskStatus CalculateCornerEMF(MeshData<Real> *md, const Real dt) {
 TaskStatus UpdateFaceFields(MeshData<Real> *umd, MeshData<Real> *u0md, const Real gam0,
                             const Real gam1, const Real beta_dt) {
   if (umd->NumBlocks() == 0) return TaskStatus::complete;
-  switch (umd->GetParentPointer()->ndim) {
-  case 1:
-    UpdateFaceFieldsImpl<1>(umd, u0md, gam0, gam1, beta_dt);
-    break;
-  case 2:
-    UpdateFaceFieldsImpl<2>(umd, u0md, gam0, gam1, beta_dt);
-    break;
-  default:
-    UpdateFaceFieldsImpl<3>(umd, u0md, gam0, gam1, beta_dt);
-  }
+  UpdateFaceFieldsImpl(umd, u0md, gam0, gam1, beta_dt);
   return TaskStatus::complete;
 }
 
@@ -466,16 +449,7 @@ void FaceToCellB(MeshData<Real> *md, IndexDomain domain) {
 //----------------------------------------------------------------------------------------
 //! \fn  void Hydro::CalculateDivB
 //! \brief Discrete divergence of the face field in interior cells (ccbulk::divb).
-void CalculateDivB(MeshData<Real> *md) {
-  switch (md->GetParentPointer()->ndim) {
-  case 1:
-    return CalculateDivBImpl<1>(md);
-  case 2:
-    return CalculateDivBImpl<2>(md);
-  default:
-    return CalculateDivBImpl<3>(md);
-  }
-}
+void CalculateDivB(MeshData<Real> *md) { CalculateDivBImpl(md); }
 
 //----------------------------------------------------------------------------------------
 //! \fn  void Hydro::CalculateDivBMesh

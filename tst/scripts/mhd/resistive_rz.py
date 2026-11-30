@@ -17,7 +17,7 @@
 # B_phi = B0 r sin(2 pi z) in cylindrical (r, z) coordinates, an exact mode that decays
 # as exp(-4 pi^2 eta t). Checks B_phi against the exact solution away from the outer
 # (outflow) boundary, its convergence under refinement, and that div B stays at
-# round-off, which exercises the cylindrical edge lengths and dual volumes of the
+# round-off, which exercises the cylindrical edge lengths and control volumes of the
 # resistive EMF including the axis. Only meaningful in a
 # PARTHENON_COORDINATES=UniformCylindrical build; skipped otherwise.
 #

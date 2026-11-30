@@ -12,177 +12,178 @@
 //========================================================================================
 // This file was made in part with generative AI.
 //
-// Geometry helpers for the constrained-transport kernels (ct.cpp) and resistivity
+// Discrete operators for the constrained-transport kernels (ct.cpp) and resistivity
 // (resistivity.cpp). Directions d, n, p, q are 0-based; for an edge or face along n,
-// p = (n+1)%3 and q = (n+2)%3 are the transverse directions.
+// p = (n+1)%3 and q = (n+2)%3 are the transverse directions. The unit offsets dp, dq, ...
+// come from IndexSpace::GetDelta and are zero along collapsed directions, so differences
+// along those directions vanish without any dimensionality branching. The same offsets
+// shift the cell indices used for the geometry.
 //
-// The discrete curl C of UpdateFaceField maps edge EMFs to faces by Stokes. Its
-// adjoint, the edge current J = V_e^-1 C^T V_f B, is the circulation of B around the
-// dual loop of an edge (through the centers of the cells sharing it) divided by the dual
-// area, with V_f and V_e the dual volumes of faces and edges (the share of the adjacent
-// cell volumes). Then curl(eta curl) = C eta J is symmetric in the V_f-weighted inner
+// Curl maps edge EMFs to faces by Stokes. Its adjoint, DualCurl, is
+// J = V_e^-1 C^T V_f B, the circulation of B around the dual face of an edge (the loop
+// through the centers of the cells sharing it) divided by the dual face area, where V_f
+// and V_e are the control volumes of faces and edges (their share of the adjacent cell
+// volumes). Then curl(eta curl) = C eta J is symmetric in the V_f-weighted inner
 // product on faces, in any orthogonal geometry.
 
 #ifndef HYDRO_CT_HPP_
 #define HYDRO_CT_HPP_
 
+#include <basic_types.hpp>
 #include <coordinates/coordinates.hpp>
 #include <kokkos_abstraction.hpp>
+#include <loop_abstraction/types.hpp>
 #include <mesh/domain.hpp>
 
 namespace Hydro {
 namespace CT {
 using parthenon::Real;
 using TE = parthenon::TopologicalElement;
+using Index3 = parthenon::loop_abstraction::Index3;
 
 KOKKOS_INLINE_FUNCTION constexpr TE FaceTE(const int d) {
-  return (d == 0) ? TE::F1 : (d == 1 ? TE::F2 : TE::F3);
+  return parthenon::GetTopologicalElementInDir(parthenon::TopologicalType::Face, d);
 }
 KOKKOS_INLINE_FUNCTION constexpr TE EdgeTE(const int d) {
-  return (d == 0) ? TE::E1 : (d == 1 ? TE::E2 : TE::E3);
+  return parthenon::GetTopologicalElementInDir(parthenon::TopologicalType::Edge, d);
 }
 constexpr parthenon::CoordinateDirection Dir(const int d) {
   return static_cast<parthenon::CoordinateDirection>(d + 1);
 }
 
-//! Edge length, face area or cell volume of element el at cell (k, j, i), shifted by o
-//! cells along direction s (no shift for s < 0)
-template <TE el, int s = -1, int o = 1, typename Coords_t>
-KOKKOS_FORCEINLINE_FUNCTION Real Measure(const Coords_t &coords, const int k, const int j,
-                                         const int i) {
-  return coords.template Volume<el>(k + o * (s == 2), j + o * (s == 1), i + o * (s == 0));
+//! (k, j, i) components of a unit offset
+KOKKOS_FORCEINLINE_FUNCTION Index3
+KJI(const parthenon::loop_abstraction::MemoryOffset &o) {
+  return {o.dk, o.dj, o.di};
 }
+KOKKOS_FORCEINLINE_FUNCTION Index3 KJI(const Index3 &o) { return o; }
 
-//! Physical volume of cell (k, j, i). Ghost cells across the cylindrical axis (r < 0)
-//! are not part of the domain and get zero.
-template <typename Coords_t>
-KOKKOS_FORCEINLINE_FUNCTION Real CellMeasure(const Coords_t &coords, const int k,
-                                             const int j, const int i) {
-  const Real vol = Measure<TE::CC>(coords, k, j, i);
+//! Edge length, face area or cell volume of element el of cell c. The elements of ghost
+//! cells across the cylindrical axis (r < 0) are not part of the domain and get zero.
+template <TE el, typename Coords_t>
+KOKKOS_FORCEINLINE_FUNCTION Real Measure(const Coords_t &coords, const Index3 &c) {
+  const Real vol = coords.template Volume<el>(c.k, c.j, c.i);
   if constexpr (parthenon::IsCoord<parthenon::UniformCylindrical>()) {
-    return (coords.template Xf<parthenon::X1DIR>(i + 1) > 0.0) ? vol : 0.0;
+    return (coords.template Xf<parthenon::X1DIR>(c.i + 1) > 0.0) ? vol : 0.0;
   } else {
     return vol;
   }
 }
 
-//! Dual length of the F_d face of cell (k, j, i): the face's dual volume (half of each
-//! adjacent cell, or the whole cell if d is collapsed) over its area. Zero on faces of
-//! zero area (the cylindrical axis), whose field is never used.
-template <int d, int NDIM, typename Coords_t>
-KOKKOS_FORCEINLINE_FUNCTION Real FaceDualLength(const Coords_t &coords, const int k,
-                                                const int j, const int i) {
-  const Real area = Measure<FaceTE(d)>(coords, k, j, i);
+//! Dual length h_d = V_f / A_d of the F_d face of cell c, with V_f the face control
+//! volume (half of each adjacent cell, or the whole cell if d is collapsed) and dd the
+//! unit offset along d. This is the length that makes Curl and DualCurl adjoint. It is
+//! not coords.Dxc, which is a coordinate difference (dphi along phi) and, along r, the
+//! distance between the cell centroids rather than dr. Zero on faces of zero area (the
+//! cylindrical axis), whose field is never used.
+template <int d, typename Coords_t, typename Off_t>
+KOKKOS_FORCEINLINE_FUNCTION Real FaceDualLength(const Coords_t &coords, const Index3 &c,
+                                                const Off_t dd) {
+  const Real area = Measure<FaceTE(d)>(coords, c);
   if (area <= 0.0) return 0.0;
-  Real vol = CellMeasure(coords, k, j, i);
-  if constexpr (d < NDIM) {
-    vol = 0.5 * (vol + CellMeasure(coords, k - (d == 2), j - (d == 1), i - (d == 0)));
-  }
+  const Real vol =
+      0.5 * (Measure<TE::CC>(coords, c) + Measure<TE::CC>(coords, c - KJI(dd)));
   return vol / area;
 }
 
-//! Dual volume of the E_n edge of cell (k, j, i): the mean volume of the cells sharing
-//! the edge (one, two or four, depending on how many transverse directions are active)
-template <int n, int NDIM, typename Coords_t>
-KOKKOS_FORCEINLINE_FUNCTION Real EdgeDualVolume(const Coords_t &coords, const int k,
-                                                const int j, const int i) {
-  constexpr int p = (n + 1) % 3;
-  constexpr int q = (n + 2) % 3;
-  constexpr bool p_active = (p < NDIM);
-  constexpr bool q_active = (q < NDIM);
-  // Cell shifted down by a along p and b along q
-  auto cell = [&](const int a, const int b) {
-    return CellMeasure(coords, k - a * (p == 2) - b * (q == 2),
-                       j - a * (p == 1) - b * (q == 1), i - a * (p == 0) - b * (q == 0));
-  };
-  Real vol = cell(0, 0);
-  if constexpr (p_active) vol += cell(1, 0);
-  if constexpr (q_active) vol += cell(0, 1);
-  if constexpr (p_active && q_active) vol += cell(1, 1);
-  return vol / ((1 + p_active) * (1 + q_active));
+//! Control volume V_e of an edge of cell c, with transverse unit offsets dp and dq: the
+//! mean volume of the four cells sharing it (fewer distinct ones along collapsed
+//! directions)
+template <typename Coords_t, typename Off_t>
+KOKKOS_FORCEINLINE_FUNCTION Real EdgeControlVolume(const Coords_t &coords,
+                                                   const Index3 &c, const Off_t dp,
+                                                   const Off_t dq) {
+  const Index3 op = KJI(dp);
+  const Index3 oq = KJI(dq);
+  return 0.25 * (Measure<TE::CC>(coords, c) + Measure<TE::CC>(coords, c - op) +
+                 Measure<TE::CC>(coords, c - oq) + Measure<TE::CC>(coords, c - op - oq));
 }
 
 //----------------------------------------------------------------------------------------
-//! \brief Current J_n = (curl B)_n on the E_n edge of cell (k, j, i), flat index e, from
-//!        the face field var_t,
-//!          J_n = L_n / V_e { [h_q B_q]_{e-dp}^{e} - [h_p B_p]_{e-dq}^{e} },
+//! \brief Dual curl (curl B)_n on the E_n edge e of cell c, from the face field var_t,
+//!          L_n / V_e { [h_q B_q]_{e-dp}^{e} - [h_p B_p]_{e-dq}^{e} },
 //!        with h the face dual lengths, L_n the edge length and dp, dq the unit offsets.
-//!        Collapsed transverse directions contribute no derivative.
-template <int n, int NDIM, typename var_t, typename Coords_t, typename View_t,
-          typename Idx_t, typename Off_t>
-KOKKOS_FORCEINLINE_FUNCTION Real EdgeCurrent(const Coords_t &coords, const int k,
-                                             const int j, const int i, const View_t &pv,
-                                             const Idx_t e, const Off_t dp,
-                                             const Off_t dq) {
+template <int n, typename var_t, typename Coords_t, typename View_t, typename Idx_t,
+          typename Off_t>
+KOKKOS_FORCEINLINE_FUNCTION Real DualCurl(const Coords_t &coords, const Index3 &c,
+                                          const View_t &pv, const Idx_t e, const Off_t dp,
+                                          const Off_t dq) {
   constexpr int p = (n + 1) % 3;
   constexpr int q = (n + 2) % 3;
-  Real circ = 0.0;
-  if constexpr (p < NDIM) {
-    circ += FaceDualLength<q, NDIM>(coords, k, j, i) * pv(FaceTE(q), var_t(), e) -
-            FaceDualLength<q, NDIM>(coords, k - (p == 2), j - (p == 1), i - (p == 0)) *
-                pv(FaceTE(q), var_t(), e - dp);
-  }
-  if constexpr (q < NDIM) {
-    circ -= FaceDualLength<p, NDIM>(coords, k, j, i) * pv(FaceTE(p), var_t(), e) -
-            FaceDualLength<p, NDIM>(coords, k - (q == 2), j - (q == 1), i - (q == 0)) *
-                pv(FaceTE(p), var_t(), e - dq);
-  }
-  const Real vol = EdgeDualVolume<n, NDIM>(coords, k, j, i);
-  return (vol > 0.0) ? circ * Measure<EdgeTE(n)>(coords, k, j, i) / vol : 0.0;
+  const Real circ_p =
+      FaceDualLength<q>(coords, c, dq) * pv(FaceTE(q), var_t(), e) -
+      FaceDualLength<q>(coords, c - KJI(dp), dq) * pv(FaceTE(q), var_t(), e - dp);
+  const Real circ_q =
+      FaceDualLength<p>(coords, c, dp) * pv(FaceTE(p), var_t(), e) -
+      FaceDualLength<p>(coords, c - KJI(dq), dp) * pv(FaceTE(p), var_t(), e - dq);
+  const Real vol = EdgeControlVolume(coords, c, dp, dq);
+  return (vol > 0.0) ? (circ_p - circ_q) * Measure<EdgeTE(n)>(coords, c) / vol : 0.0;
 }
 
 //----------------------------------------------------------------------------------------
-//! \brief Circulation of the edge field E around the F_d face f of cell (k, j, i),
-//!          [(L E_q)|_{+p} - (L E_q)|_{0} - (L E_p)|_{+q} + (L E_p)|_{0}],
-//!        so that (curl E)_d is the circulation over the face area. fp and fq view the
-//!        E_p and E_q edge fields, dp and dq are the unit offsets.
-template <int d, int NDIM, typename var_t, typename Coords_t, typename View_t,
-          typename Idx_t, typename Off_t>
-KOKKOS_FORCEINLINE_FUNCTION Real FaceCirculation(const Coords_t &coords, const int k,
-                                                 const int j, const int i,
-                                                 const View_t &fp, const View_t &fq,
-                                                 const Idx_t f, const Off_t dp,
-                                                 const Off_t dq) {
-  constexpr int p = (d + 1) % 3;
-  constexpr int q = (d + 2) % 3;
-  Real circ = 0.0;
-  if constexpr (p < NDIM) {
-    circ += Measure<EdgeTE(q), p>(coords, k, j, i) * fq(var_t(), f + dp) -
-            Measure<EdgeTE(q)>(coords, k, j, i) * fq(var_t(), f);
-  }
-  if constexpr (q < NDIM) {
-    circ -= Measure<EdgeTE(p), q>(coords, k, j, i) * fp(var_t(), f + dq) -
-            Measure<EdgeTE(p)>(coords, k, j, i) * fp(var_t(), f);
-  }
-  return circ;
-}
-
-//----------------------------------------------------------------------------------------
-//! \brief Net flux of the face field var_t out of cell c through its two F_d faces
+//! \brief Curl (curl E)_d on the F_d face f of cell c, the circulation of the edge field
+//!        E around the face over its area,
+//!          [(L E_q)|_{+p} - (L E_q)|_{0} - (L E_p)|_{+q} + (L E_p)|_{0}] / A_d.
+//!        fp and fq view the E_p and E_q edge fields, dp and dq are the unit offsets.
+//!        Zero on faces of zero area (the cylindrical axis).
 template <int d, typename var_t, typename Coords_t, typename View_t, typename Idx_t,
           typename Off_t>
-KOKKOS_FORCEINLINE_FUNCTION Real NetFlux(const Coords_t &coords, const int k, const int j,
-                                         const int i, const View_t &pv, const Idx_t c,
+KOKKOS_FORCEINLINE_FUNCTION Real Curl(const Coords_t &coords, const Index3 &c,
+                                      const View_t &fp, const View_t &fq, const Idx_t f,
+                                      const Off_t dp, const Off_t dq) {
+  constexpr TE ep = EdgeTE((d + 1) % 3);
+  constexpr TE eq = EdgeTE((d + 2) % 3);
+  const Real area = Measure<FaceTE(d)>(coords, c);
+  if (area <= 0.0) return 0.0;
+  const Real circ_p = Measure<eq>(coords, c + KJI(dp)) * fq(var_t(), f + dp) -
+                      Measure<eq>(coords, c) * fq(var_t(), f);
+  const Real circ_q = Measure<ep>(coords, c + KJI(dq)) * fp(var_t(), f + dq) -
+                      Measure<ep>(coords, c) * fp(var_t(), f);
+  return (circ_p - circ_q) / area;
+}
+
+//----------------------------------------------------------------------------------------
+//! \brief Net flux of the face field var_t out of cell c through its two F_d faces,
+//!        with ci the cell's index into pv
+template <int d, typename var_t, typename Coords_t, typename View_t, typename Idx_t,
+          typename Off_t>
+KOKKOS_FORCEINLINE_FUNCTION Real NetFlux(const Coords_t &coords, const Index3 &c,
+                                         const View_t &pv, const Idx_t ci,
                                          const Off_t dd) {
   constexpr TE te = FaceTE(d);
-  return Measure<te, d>(coords, k, j, i) * pv(te, var_t(), c + dd) -
-         Measure<te>(coords, k, j, i) * pv(te, var_t(), c);
+  return Measure<te>(coords, c + KJI(dd)) * pv(te, var_t(), ci + dd) -
+         Measure<te>(coords, c) * pv(te, var_t(), ci);
 }
 
 //----------------------------------------------------------------------------------------
 //! \brief Discrete divergence of the face field var_t in cell c, the net flux through
-//!        the cell faces divided by the volume of cell c = (k, j, i); d1..d3 are the unit
-//!        offsets.
-template <int NDIM, typename var_t, typename Coords_t, typename View_t, typename Idx_t,
+//!        the cell faces divided by the cell volume; d1..d3 are the unit offsets.
+template <typename var_t, typename Coords_t, typename View_t, typename Idx_t,
           typename Off_t>
-KOKKOS_FORCEINLINE_FUNCTION Real Divergence(const Coords_t &coords, const int k,
-                                            const int j, const int i, const View_t &pv,
-                                            const Idx_t c, const Off_t d1, const Off_t d2,
+KOKKOS_FORCEINLINE_FUNCTION Real Divergence(const Coords_t &coords, const Index3 &c,
+                                            const View_t &pv, const Idx_t ci,
+                                            const Off_t d1, const Off_t d2,
                                             const Off_t d3) {
-  Real flux = NetFlux<0, var_t>(coords, k, j, i, pv, c, d1);
-  if constexpr (NDIM > 1) flux += NetFlux<1, var_t>(coords, k, j, i, pv, c, d2);
-  if constexpr (NDIM > 2) flux += NetFlux<2, var_t>(coords, k, j, i, pv, c, d3);
-  return flux / Measure<TE::CC>(coords, k, j, i);
+  const Real flux = NetFlux<0, var_t>(coords, c, pv, ci, d1) +
+                    NetFlux<1, var_t>(coords, c, pv, ci, d2) +
+                    NetFlux<2, var_t>(coords, c, pv, ci, d3);
+  return flux / Measure<TE::CC>(coords, c);
+}
+
+//----------------------------------------------------------------------------------------
+//! \brief (grad div var_t)_d on the F_d face f of cell c, the difference of the
+//!        divergences of the cells on either side over the dual length; dd is the unit
+//!        offset along d. Zero on faces of zero area.
+template <int d, typename var_t, typename Coords_t, typename View_t, typename Idx_t,
+          typename Off_t>
+KOKKOS_FORCEINLINE_FUNCTION Real GradDiv(const Coords_t &coords, const Index3 &c,
+                                         const View_t &pv, const Idx_t f, const Off_t d1,
+                                         const Off_t d2, const Off_t d3, const Off_t dd) {
+  const Real h = FaceDualLength<d>(coords, c, dd);
+  if (h <= 0.0) return 0.0;
+  const Real div_hi = Divergence<var_t>(coords, c, pv, f, d1, d2, d3);
+  const Real div_lo = Divergence<var_t>(coords, c - KJI(dd), pv, f - dd, d1, d2, d3);
+  return (div_hi - div_lo) / h;
 }
 
 } // namespace CT
