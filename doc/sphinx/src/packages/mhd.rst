@@ -113,7 +113,8 @@ integration:
   :math:`\vec{B}^{n+1} = \vec{B}^n - \Delta t\,\nabla\!\times\!(\eta\nabla\!\times\!\vec{B}^*)`
   by constrained transport. The grad-div term vanishes for a divergence-free
   field and makes the operator :math:`\mathsf{I} - \eta\Delta t\nabla^2` for
-  constant :math:`\eta`, which multigrid handles well. Because the final update
+  constant :math:`\eta`, which multigrid handles well (this regularized
+  system follows Graves et al., *J. Comput. Phys.* **227**, 4797, 2008). Because the final update
   is constrained transport, :math:`\nabla\!\cdot\!\vec{B}` stays at round-off
   whatever the solver tolerance. The solver is BiCGSTAB preconditioned by
   geometric multigrid, so ``parthenon/mesh/multigrid = true`` is required. Its
