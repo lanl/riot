@@ -93,6 +93,18 @@ constexpr char block_active_flag[] = CELL_DELTA_NAME;
     static constexpr bool is_sparse() { return sparse; }                                 \
   }
 
+#define VARIABLE_EDGE(ns, varname, sparse)                                               \
+  struct varname : public parthenon::variable_names::base_w_tt_t<                        \
+                       false, parthenon::TopologicalType::Edge> {                        \
+    template <class... Ts>                                                               \
+    KOKKOS_INLINE_FUNCTION varname(Ts &&...args)                                         \
+        : parthenon::variable_names::base_w_tt_t<false,                                  \
+                                                 parthenon::TopologicalType::Edge>(      \
+              std::forward<Ts>(args)...) {}                                              \
+    static std::string name() { return #ns "." #varname; }                               \
+    static constexpr bool is_sparse() { return sparse; }                                 \
+  }
+
 #define PARTICLE_VARIABLE(type, ns, varname)                                             \
   struct varname : public parthenon::swarm_variable_names::base_t<type> {                \
     template <class... Ts>                                                               \
@@ -324,6 +336,12 @@ namespace Hydro {
 namespace Resistivity {
 // Face-centered magnetic field solved for in the implicit resistive step
 VARIABLE_FACE(res, bfield, false);
+// Magnetic diffusivity in the cells, on the edges (the harmonic mean of the cells sharing
+// the edge, for the curl curl term) and on the faces (the mean of the two cells, for the
+// grad div term)
+VARIABLE_SCALAR(res, eta, false);
+VARIABLE_EDGE(res, eta_edge, false);
+VARIABLE_FACE(res, eta_face, false);
 } // namespace Resistivity
 } // namespace Hydro
 

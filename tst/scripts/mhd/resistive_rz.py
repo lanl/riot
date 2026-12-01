@@ -24,13 +24,22 @@
 # A stiff implicit (backward Euler) run of the poloidal mode, with B_r odd and B_z
 # nonzero on the axis, checks that B(t) = B(0) prod_n (1 + eta lam dt_n)^-1 with
 # lam = (sin(k dz / 2) / (dz / 2))^2, comparing with the initial discrete field.
+#
+# A field soaking into a conductor whose power law resistivity is 1e3 times below that
+# of the surrounding near vacuum checks B_z in the core against the Bessel series of the
+# deck, with the backward Euler decay of each mode, and that B_phi stays at round-off.
 
 # Modules
 import logging
 import os
+import sys
 import numpy as np
 import scripts.utils.riot as riot
 from phdf import phdf
+
+# The soak solution comes from the deck, which imports the riot input module
+sys.path[:0] = [riot.riot_input_path, riot.singularity_path, "../inputs/mhd"]
+from resistive_rz import soak_field, A_CORE
 
 logger = logging.getLogger("riot" + __name__[7:])  # set logger name
 
@@ -56,6 +65,13 @@ STIFF_TLIM = 0.05
 MAX_STIFF_ERR = 1.0e-4
 MAX_STIFF_ITERS = 6
 
+# 50 steps to t = 1.25. Measured max error of B_z / B0 in the core is 1.2e-3 (1.1e-3 at
+# contrast 1e4, 2.4e-4 at contrast 1e4 and nr = 128) in 7 solver iterations.
+SOAK = "resistive_rz_soak_64"
+SOAK_TLIM = 1.25
+MAX_SOAK_ERR = 2.0e-3
+MAX_SOAK_ITERS = 10
+
 
 # Run riot
 def run(**kwargs):
@@ -65,7 +81,10 @@ def run(**kwargs):
     for problem_id, generator_args, arguments in [
         (problem_id, ["--nr", str(nr), "--eta", str(ETA), "--tlim", str(TLIM)], [])
         for problem_id, nr, _ in RUNS
-    ] + [(STIFF, ["--nr", "64"] + stiff, every_cycle)]:
+    ] + [
+        (STIFF, ["--nr", "64"] + stiff, every_cycle),
+        (SOAK, ["--nr", "64", "--soak", "--tlim", str(SOAK_TLIM)], every_cycle),
+    ]:
         logger.debug("Generating input " + __name__ + " " + problem_id)
         riot.generate("mhd/resistive_rz.py", generator_args)
         # Parthenon appends to an existing history file, so remove one left by a
@@ -175,6 +194,38 @@ def analyze():
         logger.warning(
             "{0}: {1:g} solver iterations > {2:d}".format(
                 STIFF, hst[1:, 6].max(), MAX_STIFF_ITERS
+            )
+        )
+        analyze_status = False
+
+    hst = np.loadtxt("build/src/" + SOAK + ".out0.hst", ndmin=2)
+    data = phdf("build/src/" + SOAK + ".out1.final.phdf")
+    if abs(data.Time - SOAK_TLIM) > 1.0e-6 or np.isnan(hst).any():
+        logger.warning(SOAK + ": NaN or did not reach the final time")
+        return False
+    b = data.Get("c.c.bulk.bfield", flatten=False)
+    err = 0.0
+    for blk, xf in enumerate(data.xf):
+        rc = 0.5 * (xf[1:] + xf[:-1])
+        core = rc < A_CORE
+        if not core.any():
+            continue
+        exact = soak_field(rc[core], data.Time, ETA, nsteps=len(hst) - 1)
+        err = max(err, np.abs(b[blk, 1, 0][:, core] - exact).max() / B0)
+    if not err <= MAX_SOAK_ERR:
+        logger.warning("{0}: B_z error {1:g} > {2:g}".format(SOAK, err, MAX_SOAK_ERR))
+        analyze_status = False
+    if np.abs(b[:, 2]).max() > 1.0e-12 * B0 or hst[:, 5].max() > 1.0e-12:
+        logger.warning(
+            "{0}: max |B_phi| {1:g}, max div B dx {2:g}".format(
+                SOAK, np.abs(b[:, 2]).max(), hst[:, 5].max()
+            )
+        )
+        analyze_status = False
+    if hst[1:, 6].max() > MAX_SOAK_ITERS:
+        logger.warning(
+            "{0}: {1:g} solver iterations > {2:d}".format(
+                SOAK, hst[1:, 6].max(), MAX_SOAK_ITERS
             )
         )
         analyze_status = False

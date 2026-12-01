@@ -72,16 +72,16 @@ B_\phi^2)/r` and the corresponding :math:`B_r B_\phi` term in the
 :math:`\phi`-momentum) are included. With static or adaptive refinement,
 new fine faces are filled with the divergence-preserving prolongation of
 Tóth & Roe (2002), and coarse faces are restricted by area averaging.
-MHD cannot be combined with material strength, ionization, radiation
-transport or the BHR mix model. Sparse physics is turned off
+MHD cannot be combined with material strength, radiation transport or
+the BHR mix model. With ionization the electron energy is advected as in
+hydro; conduction stays isotropic (it does not follow :math:`\vec{B}`). Sparse physics is turned off
 automatically when MHD is enabled.
 
 Resistivity
 -----------
 
 A magnetic diffusivity ``resistivity`` :math:`\eta > 0` in the
-``<hydro>`` block (length\ :sup:`2`/time, constant) adds Ohmic
-resistivity,
+``<hydro>`` block (length\ :sup:`2`/time) adds Ohmic resistivity,
 
 .. math::
 
@@ -94,12 +94,14 @@ EMF :math:`\eta\vec{J}` goes through the same constrained transport update
 and flux correction as the ideal EMF, and :math:`\nabla\!\cdot\!\vec{B}` stays at
 round-off. No energy source is needed: the total energy includes
 :math:`\tfrac{1}{2}B^2`, so the magnetic energy lost becomes internal energy
-and the total energy is conserved. ``resistivity_mode`` chooses the time
+and the total energy is conserved. This Ohmic heating goes to the bulk
+internal energy, not to the electrons. ``resistivity_mode`` chooses the time
 integration:
 
 - ``explicit`` (default) adds :math:`\eta\vec{J}` to the edge EMFs in each
   stage of the integrator. The time step is limited to
-  :math:`\mathrm{cfl}/\sum_d 2\eta/\Delta x_d^2` as well as by the fast speed.
+  :math:`\mathrm{cfl}/\sum_d 2\eta/\Delta x_d^2` in each cell, with the cell
+  :math:`\eta`, as well as by the fast speed.
 - ``implicit`` takes an operator-split backward Euler step after each
   hydro step, with no resistive time step limit. It solves
 
@@ -114,7 +116,8 @@ integration:
   by constrained transport. The grad-div term vanishes for a divergence-free
   field and makes the operator :math:`\mathsf{I} - \eta\Delta t\nabla^2` for
   constant :math:`\eta`, which multigrid handles well (this regularized
-  system follows Graves et al., *J. Comput. Phys.* **227**, 4797, 2008). Because the final update
+  system, including a spatially varying :math:`\eta`, follows Graves et al.,
+  *J. Comput. Phys.* **227**, 4797, 2008). Because the final update
   is constrained transport, :math:`\nabla\!\cdot\!\vec{B}` stays at round-off
   whatever the solver tolerance. The solver is BiCGSTAB preconditioned by
   geometric multigrid, so ``parthenon/mesh/multigrid = true`` is required. Its
@@ -125,7 +128,57 @@ integration:
 
 Both modes work in cylindrical coordinates, where the faces on the axis have
 zero area and are left unchanged. The solve uses the mesh boundary conditions
-of ``ffbulk::bfield``.
+of ``ffbulk::bfield``. An ``outflow`` (or ``reflecting``) boundary copies the
+tangential field into the ghosts, so a :math:`B_\phi` there drives
+:math:`E_z = \eta B_\phi/r` at the wall and feeds energy in: with a large
+:math:`\eta` at a cylindrical outer boundary, round-off :math:`B_\phi` grows
+at a rate :math:`\sim\eta/(r\Delta r)`.
+
+Resistivity Models
+~~~~~~~~~~~~~~~~~~
+
+``resistivity_model`` sets :math:`\eta` in each cell from the state,
+before each use (every stage in explicit mode, once per step in implicit
+mode). All models are clamped to [``resistivity_min``, ``resistivity_max``];
+``resistivity_max`` plays the role of a vacuum resistivity.
+
+- ``constant`` (default): :math:`\eta` = ``resistivity``.
+- ``power_law``: :math:`\eta = \eta_0\,(\rho/\rho_0)^{-\alpha}`, with
+  :math:`\eta_0` = ``resistivity``, :math:`\rho_0` = ``resistivity_rho0`` and
+  :math:`\alpha` = ``resistivity_exponent`` (both required), from the bulk
+  density.
+- ``spitzer``: ``resistivity`` times the Spitzer resistivity perpendicular to
+  :math:`\vec{B}`, as a magnetic diffusivity in cgs units (cm\ :sup:`2`/s),
+
+  .. math::
+
+       \frac{1}{\eta_m} = \frac{4\pi}{c^2}\,\frac{n_e e^2\tau_e}{m_e}
+         = \frac{4\pi}{c^2}\,\frac{3\,(k T_e)^{3/2}}{4\sqrt{2\pi m_e}\,Z e^2\ln\Lambda},
+
+  which is :math:`\eta = 1.03\times10^{-2}\,Z\ln\Lambda\,T_\mathrm{eV}^{-3/2}`
+  Ω cm (NRL formulary) times :math:`c^2/4\pi`. It needs
+  ``physics/ionization = true``, which supplies :math:`T_e` and the charge
+  state :math:`Z` of each material, and uses the ionization package's
+  ``coulomb_logarithm`` choice, ``zbar_floor`` and
+  ``ion_number_density_floor`` (Chapter :ref:`chap:ionization`). Materials in
+  a mixed cell add as parallel conductors,
+  :math:`1/\eta = \sum_m f_m/\eta_m` with :math:`f_m` the volume fractions,
+  and ``resistivity`` multiplies the result. Cold or empty regions have
+  :math:`\eta\to\infty`, so set a finite ``resistivity_max``: with the default
+  the explicit time step underflows to zero there.
+
+The curl-curl term needs :math:`\eta` on the edges, where the current lives.
+The edge value is the control-volume weighted harmonic mean of the (up to
+four) cells around the edge, :math:`\eta_e = V_e / \sum_c (V_{c,e}/\eta_c)`.
+A current along the edge crosses these cells in parallel, so their
+conductances add, a low-:math:`\eta` conductor is not swamped by a
+neighbouring vacuum cell, and a piecewise linear steady state across a layer
+interface on an edge is exact. The grad-div term uses the mean of the two
+cells on each face. In the implicit step both are coefficients of the solve
+and are restricted to the multigrid levels. Strong contrasts raise the solver
+iteration count only mildly: across two layers with a :math:`\eta` contrast of
+:math:`10^6` and :math:`\eta\Delta t\,\lambda_\mathrm{max}\sim5\times10^7`,
+BiCGSTAB takes about 10 iterations to a tolerance of :math:`10^{-12}`.
 
 Initial Conditions
 ------------------
@@ -173,7 +226,12 @@ advection in :math:`r`–:math:`z` (``field_loop_rz.py``) and a rotating
 magnetized pinch equilibrium (``rotating_pinch.py``). The resistive
 decay of a force-free field (``resistive_decay.py``) and of toroidal or
 poloidal modes in :math:`r`–:math:`z` (``resistive_rz.py``) take
-``--eta`` and ``--implicit``. Each deck takes ``--help``.
+``--eta`` and ``--implicit``. For a spatially varying :math:`\eta`,
+``resistive_layers.py`` decays the slowest discrete mode of two periodic
+layers whose power law resistivities differ by ``--contrast``, and
+``resistive_rz.py --soak`` soaks an axial field into a conducting core
+:math:`r < 1/2` from a near vacuum, compared with a Bessel series. Each
+deck takes ``--help``.
 
 Input Parameters
 ----------------
@@ -204,7 +262,28 @@ Input Parameters
    * - resistivity
      - Real
      - ``0``
-     - Magnetic diffusivity :math:`\eta` (Ohmic resistivity), in length\ :sup:`2`/time.
+     - Magnetic diffusivity :math:`\eta` (Ohmic resistivity), in length\ :sup:`2`/time;
+       :math:`\eta_0` of the power law, and a multiplier of the Spitzer resistivity.
+   * - resistivity_model
+     - string
+     - ``constant``
+     - ``constant``, ``power_law`` or ``spitzer`` (needs ionization).
+   * - resistivity_rho0
+     - Real
+     - —
+     - Reference density :math:`\rho_0` of ``power_law`` (required).
+   * - resistivity_exponent
+     - Real
+     - —
+     - Exponent :math:`\alpha` of ``power_law``, :math:`\eta\propto\rho^{-\alpha}` (required).
+   * - resistivity_min
+     - Real
+     - ``0``
+     - Lower bound of :math:`\eta`.
+   * - resistivity_max
+     - Real
+     - largest Real
+     - Upper bound of :math:`\eta`, e.g. its vacuum value.
    * - resistivity_mode
      - string
      - ``explicit``
@@ -252,3 +331,15 @@ addition to those of Chapter :ref:`chap:hydro`. ``ffbulk`` is
      - :math:`\vec{B}^*\!\cdot\!\hat{n}`
      - —
      - Face, Derived, WithFluxes, FillGhost, Vector, GMGRestrict, GMGProlongate, OperatorSplit; unknown of the implicit resistive solve (implicit resistivity only). The edge fluxes hold :math:`\eta\nabla\!\times\!\vec{B}^*`.
+   * - Resistivity::eta
+     - :math:`\eta`
+     - 1
+     - Cell, Derived, OneCopy; magnetic diffusivity from ``resistivity_model`` (with resistivity).
+   * - Resistivity::eta_edge
+     - :math:`\eta_e`
+     - —
+     - Edge, Derived, OneCopy; harmonic mean of the cells around each edge, the curl-curl coefficient. Also GMGRestrict and OperatorSplit with implicit resistivity.
+   * - Resistivity::eta_face
+     - :math:`\eta_f`
+     - —
+     - Face, Derived, OneCopy; mean of the two cells on each face, the grad-div coefficient. Also GMGRestrict and OperatorSplit with implicit resistivity.
