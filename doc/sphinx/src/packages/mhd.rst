@@ -80,8 +80,10 @@ automatically when MHD is enabled.
 Resistivity
 -----------
 
-A magnetic diffusivity ``resistivity`` :math:`\eta > 0` in the
-``<hydro>`` block (length\ :sup:`2`/time) adds Ohmic resistivity,
+``physics/resistivity = true`` (with ``physics/mhd = true``) enables the
+resistivity package, which adds Ohmic resistivity with the magnetic
+diffusivity ``eta`` :math:`\eta > 0` of the ``<resistivity>`` block
+(length\ :sup:`2`/time),
 
 .. math::
 
@@ -95,13 +97,14 @@ and flux correction as the ideal EMF, and :math:`\nabla\!\cdot\!\vec{B}` stays a
 round-off. No energy source is needed: the total energy includes
 :math:`\tfrac{1}{2}B^2`, so the magnetic energy lost becomes internal energy
 and the total energy is conserved. This Ohmic heating goes to the bulk
-internal energy, not to the electrons. ``resistivity_mode`` chooses the time
+internal energy, not to the electrons. ``mode`` chooses the time
 integration:
 
 - ``explicit`` (default) adds :math:`\eta\vec{J}` to the edge EMFs in each
   stage of the integrator. The time step is limited to
   :math:`\mathrm{cfl}/\sum_d 2\eta/\Delta x_d^2` in each cell, with the cell
-  :math:`\eta`, as well as by the fast speed.
+  :math:`\eta` and the hydro ``cfl`` (the resistivity package's time step
+  estimate), as well as by the fast speed.
 - ``implicit`` takes an operator-split backward Euler step after each
   hydro step, with no resistive time step limit. It solves
 
@@ -110,7 +113,7 @@ integration:
        \left[\mathsf{I} + \Delta t\left(\nabla\!\times\eta\nabla\!\times
          - \nabla\eta\nabla\!\cdot\right)\right]\vec{B}^* = \vec{B}^n
 
-  for the face field :math:`\vec{B}^*` (``Resistivity::bfield``), then sets the
+  for the face field :math:`\vec{B}^*` (``ffbulk::resistive_bfield``), then sets the
   edge EMF to :math:`\eta\nabla\!\times\!\vec{B}^*` and updates
   :math:`\vec{B}^{n+1} = \vec{B}^n - \Delta t\,\nabla\!\times\!(\eta\nabla\!\times\!\vec{B}^*)`
   by constrained transport. The grad-div term vanishes for a divergence-free
@@ -122,7 +125,7 @@ integration:
   whatever the solver tolerance. The solver is BiCGSTAB preconditioned by
   geometric multigrid, so ``parthenon/mesh/multigrid = true`` is required. Its
   options (``max_iterations``, ``residual_tolerance``, the multigrid
-  smoother, ...) go in the ``<hydro/resistivity_solver_params>`` block. With
+  smoother, ...) go in the ``<resistivity/solver_params>`` block. With
   mesh refinement, ``parthenon/mesh/base_block_coarsenings = 1`` lets
   multigrid coarsen below the root grid and reduces the iteration count.
 
@@ -137,17 +140,17 @@ at a rate :math:`\sim\eta/(r\Delta r)`.
 Resistivity Models
 ~~~~~~~~~~~~~~~~~~
 
-``resistivity_model`` sets :math:`\eta` in each cell from the state,
+``model`` sets :math:`\eta` in each cell from the state,
 before each use (every stage in explicit mode, once per step in implicit
-mode). All models are clamped to [``resistivity_min``, ``resistivity_max``];
-``resistivity_max`` plays the role of a vacuum resistivity.
+mode). All models are clamped to [``eta_min``, ``eta_max``];
+``eta_max`` plays the role of a vacuum resistivity.
 
-- ``constant`` (default): :math:`\eta` = ``resistivity``.
+- ``constant`` (default): :math:`\eta` = ``eta``.
 - ``power_law``: :math:`\eta = \eta_0\,(\rho/\rho_0)^{-\alpha}`, with
-  :math:`\eta_0` = ``resistivity``, :math:`\rho_0` = ``resistivity_rho0`` and
-  :math:`\alpha` = ``resistivity_exponent`` (both required), from the bulk
+  :math:`\eta_0` = ``eta``, :math:`\rho_0` = ``rho0`` and
+  :math:`\alpha` = ``exponent`` (both required), from the bulk
   density.
-- ``spitzer``: ``resistivity`` times the Spitzer resistivity perpendicular to
+- ``spitzer``: ``eta`` times the Spitzer resistivity perpendicular to
   :math:`\vec{B}`, as a magnetic diffusivity in cgs units (cm\ :sup:`2`/s),
 
   .. math::
@@ -163,8 +166,8 @@ mode). All models are clamped to [``resistivity_min``, ``resistivity_max``];
   ``ion_number_density_floor`` (Chapter :ref:`chap:ionization`). Materials in
   a mixed cell add as parallel conductors,
   :math:`1/\eta = \sum_m f_m/\eta_m` with :math:`f_m` the volume fractions,
-  and ``resistivity`` multiplies the result. Cold or empty regions have
-  :math:`\eta\to\infty`, so set a finite ``resistivity_max``: with the default
+  and ``eta`` multiplies the result. Cold or empty regions have
+  :math:`\eta\to\infty`, so set a finite ``eta_max``: with the default
   the explicit time step underflows to zero there.
 
 The curl-curl term needs :math:`\eta` on the edges, where the current lives.
@@ -236,7 +239,7 @@ deck takes ``--help``.
 Input Parameters
 ----------------
 
-.. list-table:: MHD parameter in the ``<physics>`` block.
+.. list-table:: MHD parameters in the ``<physics>`` block.
    :class: wraptable
    :header-rows: 1
    :widths: 25 12 18 45
@@ -249,8 +252,12 @@ Input Parameters
      - bool
      - ``false``
      - Evolve the ideal MHD equations with constrained transport.
+   * - resistivity
+     - bool
+     - ``false``
+     - Enable the resistivity package (requires ``mhd``).
 
-.. list-table:: Resistivity parameters in the ``<hydro>`` block.
+.. list-table:: Parameters of the ``<resistivity>`` block (with ``physics/resistivity = true``).
    :class: wraptable
    :header-rows: 1
    :widths: 25 12 18 45
@@ -259,32 +266,32 @@ Input Parameters
      - Type
      - Default
      - Description
-   * - resistivity
+   * - eta
      - Real
-     - ``0``
+     - —
      - Magnetic diffusivity :math:`\eta` (Ohmic resistivity), in length\ :sup:`2`/time;
-       :math:`\eta_0` of the power law, and a multiplier of the Spitzer resistivity.
-   * - resistivity_model
+       :math:`\eta_0` of the power law, and a multiplier of the Spitzer resistivity (required).
+   * - model
      - string
      - ``constant``
      - ``constant``, ``power_law`` or ``spitzer`` (needs ionization).
-   * - resistivity_rho0
+   * - rho0
      - Real
      - —
      - Reference density :math:`\rho_0` of ``power_law`` (required).
-   * - resistivity_exponent
+   * - exponent
      - Real
      - —
      - Exponent :math:`\alpha` of ``power_law``, :math:`\eta\propto\rho^{-\alpha}` (required).
-   * - resistivity_min
+   * - eta_min
      - Real
      - ``0``
      - Lower bound of :math:`\eta`.
-   * - resistivity_max
+   * - eta_max
      - Real
      - largest Real
      - Upper bound of :math:`\eta`, e.g. its vacuum value.
-   * - resistivity_mode
+   * - mode
      - string
      - ``explicit``
      - ``explicit`` resistive EMF, or an operator-split ``implicit`` backward
@@ -298,7 +305,8 @@ Registered Fields
 
 With MHD enabled the hydro package registers the fields below in
 addition to those of Chapter :ref:`chap:hydro`. ``ffbulk`` is
-``face_variables::face_averaged::bulk`` and ``ccbulk`` is
+``face_variables::face_averaged::bulk``, ``eebulk`` is
+``edge_variables::edge_averaged::bulk`` and ``ccbulk`` is
 ``cell_variables::cell_averaged::bulk``.
 
 .. list-table:: Fields registered by the hydro package for MHD.
@@ -327,19 +335,29 @@ addition to those of Chapter :ref:`chap:hydro`. ``ffbulk`` is
      - —
      - 1, 1, 2
      - Face, Derived, OneCopy, CellMemAligned; Riemann-solve scratch: a cell-aligned copy of the face-normal field, the upwind mass flux proxy and the two transverse face EMFs.
-   * - Resistivity::bfield
+
+.. list-table:: Fields registered by the resistivity package.
+   :class: wraptable
+   :header-rows: 1
+   :widths: 30 14 16 40
+
+   * - Field
+     - Symbol
+     - Components
+     - Metadata / description
+   * - ffbulk::resistive_bfield
      - :math:`\vec{B}^*\!\cdot\!\hat{n}`
      - —
      - Face, Derived, WithFluxes, FillGhost, Vector, GMGRestrict, GMGProlongate, OperatorSplit; unknown of the implicit resistive solve (implicit resistivity only). The edge fluxes hold :math:`\eta\nabla\!\times\!\vec{B}^*`.
-   * - Resistivity::eta
+   * - ccbulk::eta
      - :math:`\eta`
      - 1
-     - Cell, Derived, OneCopy; magnetic diffusivity from ``resistivity_model`` (with resistivity).
-   * - Resistivity::eta_edge
+     - Cell, Derived, OneCopy; magnetic diffusivity from ``resistivity/model``.
+   * - eebulk::eta
      - :math:`\eta_e`
      - —
      - Edge, Derived, OneCopy; harmonic mean of the cells around each edge, the curl-curl coefficient. Also GMGRestrict and OperatorSplit with implicit resistivity.
-   * - Resistivity::eta_face
+   * - ffbulk::eta
      - :math:`\eta_f`
      - —
      - Face, Derived, OneCopy; mean of the two cells on each face, the grad-div coefficient. Also GMGRestrict and OperatorSplit with implicit resistivity.

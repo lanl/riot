@@ -24,8 +24,9 @@
 // fields). Kernels touching only those use flat views over an NN-layout index space;
 // kernels that mix them with cell-layout fields use LoopConstraint::DifferentMemSpaces.
 // All direction and dimensionality choices are template parameters or zero unit offsets
-// along collapsed directions (see ct.hpp), so the kernels carry no runtime branches on
-// them; the public entry points that need ndim dispatch on it once.
+// along collapsed directions (see riot_utils/discrete_operators.hpp), so the kernels
+// carry no runtime branches on them; the public entry points that need ndim dispatch on
+// it once.
 
 #include <algorithm>
 #include <memory>
@@ -38,8 +39,8 @@
 #include <pack/sparse_pack/sparse_pack.hpp>
 #include <parthenon/package.hpp>
 
-#include "ct.hpp"
 #include "hydro.hpp"
+#include "riot_utils/discrete_operators.hpp"
 #include "riot_utils/riot_loops.hpp"
 #include "variables.hpp"
 
@@ -48,12 +49,13 @@ using namespace parthenon::package::prelude;
 namespace Hydro {
 
 namespace {
-using CT::Curl;
-using CT::Dir;
-using CT::Divergence;
-using CT::EdgeTE;
-using CT::FaceTE;
-using CT::Index3;
+namespace DiscreteOperators = RiotUtils::DiscreteOperators;
+using DiscreteOperators::Curl;
+using DiscreteOperators::Dir;
+using DiscreteOperators::Divergence;
+using DiscreteOperators::EdgeTE;
+using DiscreteOperators::FaceTE;
+using DiscreteOperators::Index3;
 using TE = parthenon::TopologicalElement;
 
 //----------------------------------------------------------------------------------------
@@ -196,8 +198,8 @@ void CalculateCornerEMFImpl(MeshData<Real> *md, const Real dt) {
 
 //----------------------------------------------------------------------------------------
 //! \brief Stage update of the F_d face field, u = gam0 u + gam1 u0 - beta_dt curl(E)
-//!        (see CT::Curl). Every field touched is node layout, so this uses flat views
-//!        over NN memory.
+//!        (see DiscreteOperators::Curl). Every field touched is node layout, so this uses
+//!        flat views over NN memory.
 template <int d, typename Pack_t, typename Pack0_t>
 void UpdateFaceField(MeshData<Real> *umd, const Pack_t &v, const Pack0_t &v0,
                      const Real gam0, const Real gam1, const Real beta_dt) {

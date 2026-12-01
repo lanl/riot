@@ -32,8 +32,6 @@
 #include "microphysics/pte_closure.hpp"
 #include "microphysics/strength_models.hpp"
 #include "reconstruction/reconstruction.hpp"
-#include "resistivity_equation.hpp"
-#include "resistivity_model.hpp"
 #include "riemann.hpp"
 #include "riot_driver.hpp"
 #include "riot_utils/riot_loops.hpp"
@@ -62,58 +60,6 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin,
   const bool do_ionization = pin->GetOrAddBoolean("physics", "ionization", false);
   const bool do_mhd = pin->GetOrAddBoolean("physics", "mhd", false);
   params.Add("do_mhd", do_mhd);
-  const Real resistivity =
-      do_mhd ? pin->GetOrAddReal("hydro", "resistivity", 0.0,
-                                 "Magnetic diffusivity eta (Ohmic resistivity), in "
-                                 "length^2/time")
-             : 0.0;
-  PARTHENON_REQUIRE_THROWS(resistivity >= 0.0, "hydro/resistivity must be >= 0");
-  params.Add("resistivity", resistivity);
-  const std::string resistivity_mode =
-      do_mhd ? pin->GetOrAddString("hydro", "resistivity_mode", "explicit",
-                                   std::vector<std::string>{"explicit", "implicit"},
-                                   "Time integration of the resistive term: explicit "
-                                   "EMF, or an operator split backward Euler step")
-             : "explicit";
-  params.Add("do_explicit_resistivity",
-             (resistivity > 0.0) && (resistivity_mode == "explicit"));
-  const bool do_implicit_resistivity =
-      (resistivity > 0.0) && (resistivity_mode == "implicit");
-  params.Add("do_implicit_resistivity", do_implicit_resistivity);
-  if (resistivity > 0.0) {
-    // The power law eta = resistivity (rho / rho0)^-alpha (the constant model is alpha =
-    // 0), or resistivity times the Spitzer resistivity. Both are clamped to [min, max].
-    const std::string model = pin->GetOrAddString(
-        "hydro", "resistivity_model", "constant",
-        std::vector<std::string>{"constant", "power_law", "spitzer"},
-        "Resistivity model: constant, the power law resistivity "
-        "(rho/resistivity_rho0)^-resistivity_exponent, or the Spitzer resistivity");
-    params.Add("resistivity_model", model);
-    const bool power_law = (model == "power_law");
-    const Real rho0 = power_law
-                          ? pin->GetReal("hydro", "resistivity_rho0",
-                                         "Reference density of the power law resistivity")
-                          : 1.0;
-    const Real alpha = power_law
-                           ? pin->GetReal("hydro", "resistivity_exponent",
-                                          "Exponent alpha of the power law resistivity, "
-                                          "eta ~ rho^-alpha")
-                           : 0.0;
-    const Real eta_min = pin->GetOrAddReal("hydro", "resistivity_min", 0.0,
-                                           "Lower bound of the resistivity");
-    const Real eta_max =
-        pin->GetOrAddReal("hydro", "resistivity_max", std::numeric_limits<Real>::max(),
-                          "Upper bound of the resistivity, e.g. its vacuum value");
-    PARTHENON_REQUIRE_THROWS(rho0 > 0.0, "hydro/resistivity_rho0 must be > 0");
-    PARTHENON_REQUIRE_THROWS(0.0 <= eta_min && eta_min <= eta_max,
-                             "Need 0 <= hydro/resistivity_min <= hydro/resistivity_max");
-    PARTHENON_REQUIRE_THROWS(model != "spitzer" || do_ionization,
-                             "The Spitzer resistivity needs physics/ionization = true");
-    params.Add("resistivity_power_law",
-               Resistivity::PowerLaw{resistivity, rho0, alpha, eta_min, eta_max});
-    params.Add("resistivity_spitzer",
-               Resistivity::Spitzer{resistivity, eta_min, eta_max});
-  }
   bool do_plasma_viscosity = false;
   if (do_ionization) {
     do_plasma_viscosity = pin->GetOrAddBoolean("ionization", "plasma_viscosity", false);
@@ -338,56 +284,6 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin,
                             parthenon::refinement_ops::ProlongateInternalTothAndRoe>();
     hydro->AddField<ffbulk::bfield>(m);
 
-    if (resistivity > 0.0) {
-      // The resistivity, filled from the state before each use. In the implicit step the
-      // edge and face values are coefficients of the solve, restricted to the multigrid
-      // levels.
-      static const parthenon::MetadataFlag OperatorSplit =
-          Metadata::GetOrAddFlag(riot::metadata::OperatorSplit);
-      std::vector<parthenon::MetadataFlag> flags{Metadata::Derived, Metadata::OneCopy};
-      if (do_implicit_resistivity) flags.push_back(OperatorSplit);
-      auto metadata = [&](const parthenon::MetadataFlag topo) {
-        const bool restrict = do_implicit_resistivity && topo != Metadata::Cell;
-        auto f = flags;
-        f.push_back(topo);
-        if (restrict) f.push_back(Metadata::GMGRestrict);
-        Metadata md(f);
-        if (restrict) {
-          md.RegisterRefinementOps<parthenon::refinement_ops::ProlongateSharedLinear,
-                                   parthenon::refinement_ops::RestrictAverage>();
-        }
-        return md;
-      };
-      hydro->AddField<Resistivity::eta>(metadata(Metadata::Cell));
-      hydro->AddField<Resistivity::eta_edge>(metadata(Metadata::Edge));
-      hydro->AddField<Resistivity::eta_face>(metadata(Metadata::Face));
-    }
-
-    if (do_implicit_resistivity) {
-      PARTHENON_REQUIRE_THROWS(
-          pin->GetOrAddBoolean("parthenon/mesh", "multigrid", false),
-          "Implicit resistivity requires parthenon/mesh/multigrid = true");
-      // Unknown of the implicit resistive solve, out of the RK containers. The edge
-      // fluxes hold eta curl B.
-      static const parthenon::MetadataFlag OperatorSplit =
-          Metadata::GetOrAddFlag(riot::metadata::OperatorSplit);
-      m = Metadata({Metadata::Face, Metadata::Derived, Metadata::WithFluxes,
-                    Metadata::FillGhost, Metadata::Vector, Metadata::GMGRestrict,
-                    Metadata::GMGProlongate, OperatorSplit});
-      m.RegisterRefinementOps<parthenon::refinement_ops::ProlongateSharedLinear,
-                              parthenon::refinement_ops::RestrictAverage,
-                              parthenon::refinement_ops::ProlongateInternalTothAndRoe>();
-      hydro->AddField<Resistivity::bfield>(m);
-
-      params.Add("resistivity_dt", 0.0, Params::Mutability::Mutable);
-      // Iterations of the most recent implicit solve, for the history output
-      params.Add("resistivity_iterations", 0, Params::Mutability::Mutable);
-      params.Add("resistivity_solver",
-                 std::make_shared<ResistiveSolver>(
-                     "resistivity_base", "resistivity_u", "resistivity_rhs", pin,
-                     "hydro/resistivity_solver_params", ResistiveEquation()));
-    }
-
     // Cell-centered magnetic field (average of the face fields)
     m = Metadata({Metadata::Cell, Metadata::Intensive, Metadata::Vector,
                   Metadata::Derived, Metadata::OneCopy},
@@ -446,10 +342,6 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin,
                                   total_magnetic_energy, "ME");
     scalar_histories.emplace_back(parthenon::UserHistoryOperation::max, max_divb,
                                   "max_divB_dx");
-    if (do_implicit_resistivity) {
-      scalar_histories.emplace_back(parthenon::UserHistoryOperation::max,
-                                    resistivity_iterations, "resistivity_iterations");
-    }
     hydro->UserWorkBeforeOutputMesh = CalculateDivBMesh;
   }
   if (!scalar_histories.empty()) {
@@ -923,12 +815,8 @@ Real EstimateTimestepMesh(MeshData<Real> *md) {
   // strength params
   const bool do_strength = pm->packages.Get("riot")->Param<bool>("do_strength");
   const bool do_mhd = params.Get<bool>("do_mhd");
-  // The explicit resistive limit uses eta in the cells, from the current state
-  const bool do_explicit_resistivity = params.Get<bool>("do_explicit_resistivity");
-  if (do_explicit_resistivity) FillCellResistivity(md, IndexDomain::interior);
   auto v = riot::MakePack<ccbulk::bulk_modulus, ccbulk::shear_modulus, ccbulk::rho,
-                          ccbulk::velocity, ccbulk::max_signal, ccbulk::bfield,
-                          Resistivity::eta>(md);
+                          ccbulk::velocity, ccbulk::max_signal, ccbulk::bfield>(md);
   const int ndim = pm->ndim;
 
   using rt = RiotUtils::ReductionType<Kokkos::Min<Real>>;
@@ -951,9 +839,7 @@ Real EstimateTimestepMesh(MeshData<Real> *md) {
             b2 = SQR(pv(ccbulk::bfield(0), idx)) + SQR(pv(ccbulk::bfield(1), idx)) +
                  SQR(pv(ccbulk::bfield(2), idx));
           }
-          const Real eta = do_explicit_resistivity ? pv(Resistivity::eta(), idx) : 0.0;
           Real denom = 0.0;
-          Real denom_eta = 0.0;
           for (int d = 0; d < ndim; d++) {
             const Real vphys =
                 pv(ccbulk::velocity(d), idx) * coords.Scale<TE::CC>(d + 1, k, j, i);
@@ -969,9 +855,8 @@ Real EstimateTimestepMesh(MeshData<Real> *md) {
             }
             const Real max_sig = std::max(csig, pv(ccbulk::max_signal(d), idx));
             denom += max_sig / coords.CellWidth(d + 1, k, j, i);
-            denom_eta += 2.0 * eta / SQR(coords.CellWidth(d + 1, k, j, i));
           }
-          ldt = std::min(ldt, 1.0 / std::max(denom, denom_eta));
+          ldt = std::min(ldt, 1.0 / denom);
         });
       });
 

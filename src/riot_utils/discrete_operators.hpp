@@ -12,12 +12,12 @@
 //========================================================================================
 // This file was made in part with generative AI.
 //
-// Discrete operators for the constrained-transport kernels (ct.cpp) and resistivity
-// (resistivity.cpp). Directions d, n, p, q are 0-based; for an edge or face along n,
-// p = (n+1)%3 and q = (n+2)%3 are the transverse directions. The unit offsets dp, dq, ...
-// come from IndexSpace::GetDelta and are zero along collapsed directions, so differences
-// along those directions vanish without any dimensionality branching. The same offsets
-// shift the cell indices used for the geometry.
+// Discrete operators on the staggered mesh, used by the constrained-transport kernels
+// (hydro/ct.cpp) and resistivity (resistivity/). Directions d, n, p, q are 0-based; for
+// an edge or face along n, p = (n+1)%3 and q = (n+2)%3 are the transverse directions. The
+// unit offsets dp, dq, ... come from IndexSpace::GetDelta and are zero along collapsed
+// directions, so differences along those directions vanish without any dimensionality
+// branching. The same offsets shift the cell indices used for the geometry.
 //
 // Curl maps edge EMFs to faces by Stokes. Its adjoint, DualCurl, is
 // J = V_e^-1 C^T V_f B, the circulation of B around the dual face of an edge (the loop
@@ -26,8 +26,8 @@
 // volumes). Then curl(eta curl) = C eta J is symmetric in the V_f-weighted inner
 // product on faces, in any orthogonal geometry.
 
-#ifndef HYDRO_CT_HPP_
-#define HYDRO_CT_HPP_
+#ifndef RIOT_UTILS_DISCRETE_OPERATORS_HPP_
+#define RIOT_UTILS_DISCRETE_OPERATORS_HPP_
 
 #include <basic_types.hpp>
 #include <coordinates/coordinates.hpp>
@@ -35,8 +35,8 @@
 #include <loop_abstraction/types.hpp>
 #include <mesh/domain.hpp>
 
-namespace Hydro {
-namespace CT {
+namespace RiotUtils {
+namespace DiscreteOperators {
 using parthenon::Real;
 using TE = parthenon::TopologicalElement;
 using Index3 = parthenon::loop_abstraction::Index3;
@@ -186,7 +186,7 @@ KOKKOS_FORCEINLINE_FUNCTION Real GradDiv(const Coords_t &coords, const Index3 &c
   return (div_hi - div_lo) / h;
 }
 
-} // namespace CT
-} // namespace Hydro
+} // namespace DiscreteOperators
+} // namespace RiotUtils
 
-#endif // HYDRO_CT_HPP_
+#endif // RIOT_UTILS_DISCRETE_OPERATORS_HPP_

@@ -424,7 +424,6 @@ TaskCollection LaserUpdateTasks(Mesh *pm, const Real t0, const Real dt) {
 }
 
 TaskCollection LaserDepositionTasks(Mesh *pm, const Real dt) {
-  using namespace ::parthenon::Update;
   TaskID none;
   const int num_partitions = pm->DefaultNumPartitions();
   TaskCollection tc;
@@ -434,12 +433,8 @@ TaskCollection LaserDepositionTasks(Mesh *pm, const Real dt) {
     auto &md_sp = pm->mesh_data.GetOrAdd("base", i);
     auto md = md_sp.get();
     auto update_mat_energies = tl.AddTask(none, UpdateMatEnergy, md, dt);
-    auto int_derived =
-        tl.AddTask(update_mat_energies, PreCommFillDerived<MeshData<Real>>, md);
     // probably don't need to send/recv _everything_
-    auto comms =
-        parthenon::AddBoundaryExchangeTasks(int_derived, tl, md_sp, pm->multilevel);
-    auto derive = tl.AddTask(comms, FillDerived<MeshData<Real>>, md);
+    RiotUtils::AddOperatorSplitFinalizeTasks(tl, update_mat_energies, md_sp, md_sp);
   }
   return tc;
 }

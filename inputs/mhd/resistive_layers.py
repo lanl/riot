@@ -118,19 +118,20 @@ def make_input():
 
     riot.input("material0", eos_type="IdealGas", Gamma=5.0 / 3.0, Cv=1.0)
 
-    riot.input("physics", hydro=True, mhd=True, fixed_fluid=args.fixed_fluid)
-
     riot.input(
-        "hydro",
-        recon="plm",
-        cfl=0.4,
-        resistivity=args.eta,
-        resistivity_model="power_law",
-        resistivity_rho0=1.0,
-        resistivity_exponent=args.alpha,
-        resistivity_mode="implicit" if args.implicit else "explicit",
+        "physics", hydro=True, mhd=True, resistivity=True, fixed_fluid=args.fixed_fluid
     )
-    riot.input("hydro/resistivity_solver_params", residual_tolerance=1.0e-12)
+
+    riot.input("hydro", recon="plm", cfl=0.4)
+    riot.input(
+        "resistivity",
+        eta=args.eta,
+        model="power_law",
+        rho0=1.0,
+        exponent=args.alpha,
+        mode="implicit" if args.implicit else "explicit",
+    )
+    riot.input("resistivity/solver_params", residual_tolerance=1.0e-12)
 
     riot.input("regions", file=__file__, name="resistive_layers")
     riot.input(

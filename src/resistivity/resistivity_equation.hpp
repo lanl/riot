@@ -10,8 +10,8 @@
 // license in this material to reproduce, prepare derivative works, distribute copies to
 // the public, perform publicly and display publicly, and to permit others to do so.
 //========================================================================================
-#ifndef HYDRO_RESISTIVITY_EQUATION_HPP_
-#define HYDRO_RESISTIVITY_EQUATION_HPP_
+#ifndef RESISTIVITY_RESISTIVITY_EQUATION_HPP_
+#define RESISTIVITY_RESISTIVITY_EQUATION_HPP_
 // This file was made in part with generative AI.
 //
 // Backward Euler step of Ohmic resistivity for the face field B,
@@ -31,11 +31,12 @@
 
 #include "variables.hpp"
 
-namespace Hydro {
+namespace Resistivity {
 
 class ResistiveEquation {
  public:
-  using IndependentVars = parthenon::TypeList<Resistivity::bfield>;
+  using IndependentVars =
+      parthenon::TypeList<face_variables::face_averaged::bulk::resistive_bfield>;
 
   // Add tasks to store A md_in in md_out. Ghost faces of md_in must be up to date.
   parthenon::TaskID Ax(parthenon::TaskList &tl, parthenon::TaskID depends_on,
@@ -56,6 +57,6 @@ using ResistiveSolver = parthenon::solvers::BiCGSTABSolver<
                                  parthenon::solvers::ProlongationBlockInteriorDefault,
                                  parthenon::solvers::RestrictionFullWeighting>>;
 
-} // namespace Hydro
+} // namespace Resistivity
 
-#endif // HYDRO_RESISTIVITY_EQUATION_HPP_
+#endif // RESISTIVITY_RESISTIVITY_EQUATION_HPP_

@@ -10,8 +10,8 @@
 // license in this material to reproduce, prepare derivative works, distribute copies to
 // the public, perform publicly and display publicly, and to permit others to do so.
 //========================================================================================
-#ifndef HYDRO_RESISTIVITY_MODEL_HPP_
-#define HYDRO_RESISTIVITY_MODEL_HPP_
+#ifndef RESISTIVITY_RESISTIVITY_MODEL_HPP_
+#define RESISTIVITY_RESISTIVITY_MODEL_HPP_
 // This file was made in part with generative AI.
 
 #include <cmath>
@@ -21,7 +21,6 @@
 
 #include "ionization/ionization.hpp"
 
-namespace Hydro {
 namespace Resistivity {
 using parthenon::Real;
 
@@ -40,8 +39,11 @@ struct PowerLaw {
 //! (s/cm^2), from the electron temperature (K), charge state and Coulomb logarithm:
 //!   1 / eta = 4 pi n_e e^2 tau_e / (c^2 m_e),
 //!   tau_e = 3 sqrt(m_e) (k T_e)^3/2 / (4 sqrt(2 pi) n_i Z^2 e^4 lnLambda).
-//! With n_e = Z n_i, eta = 1.03e-2 Z lnLambda T_eV^-3/2 Ohm cm (NRL formulary) times
-//! c^2 / 4 pi.
+//! With n_e = Z n_i, eta = 1.03e-2 Z lnLambda T_eV^-3/2 Ohm cm (the transverse Spitzer
+//! resistivity of the NRL Plasma Formulary, Transport Coefficients) times c^2 / 4 pi.
+//! lnLambda is the electron-ion Coulomb logarithm chosen by ionization/coulomb_logarithm
+//! (Ionization::EvaluateCoulombLogarithm, Brysk 1974 by default), the same one the
+//! Spitzer-Harm electron conduction uses.
 KOKKOS_INLINE_FUNCTION Real SpitzerConductivity(const Real tele, const Real zbar,
                                                 const Real clog) {
   using namespace Ionization::CouplingModelConstants;
@@ -63,6 +65,5 @@ struct Spitzer {
 };
 
 } // namespace Resistivity
-} // namespace Hydro
 
-#endif // HYDRO_RESISTIVITY_MODEL_HPP_
+#endif // RESISTIVITY_RESISTIVITY_MODEL_HPP_

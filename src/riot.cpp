@@ -27,6 +27,7 @@
 #include "radiation_diffusion/multigroup_diffusion.hpp"
 #include "radiation_transport/algorithms/explicit.hpp"
 #include "radiation_transport/algorithms/jacobi.hpp"
+#include "resistivity/resistivity.hpp"
 #include "riot_driver.hpp"
 #include "riot_pgen/pgen.hpp"
 #include "riot_pgen/regions.hpp"
@@ -106,6 +107,8 @@ Packages_t RiotDriver::ProcessPackages(std::unique_ptr<ParameterInput> &pin) {
                            "Enable prescribed sources as a function of time");
   const bool do_tracers =
       pin->GetOrAddBoolean("physics", "tracers", false, "Enable tracer particles");
+  const bool do_resistivity = pin->GetOrAddBoolean(
+      "physics", "resistivity", false, "Enable Ohmic resistivity (requires MHD)");
 
   // check for compatibility
   if (do_thinc) PARTHENON_REQUIRE(do_hydro, "THINC requires hydro.");
@@ -131,6 +134,7 @@ Packages_t RiotDriver::ProcessPackages(std::unique_ptr<ParameterInput> &pin) {
   if (do_levelsets) PARTHENON_REQUIRE(do_hydro, "Levelsets config. requires hydro.")
   if (do_gravity) PARTHENON_REQUIRE(do_hydro, "Gravity config. requires hydro.")
   if (do_ionization) PARTHENON_REQUIRE(do_hydro, "Ionization requires hydro.");
+  if (do_resistivity) PARTHENON_REQUIRE(do_hydro, "Resistivity requires hydro.");
   if (do_lasers) PARTHENON_REQUIRE(do_ionization, "Lasers requires ionization.");
   if (do_prescribed_sources)
     PARTHENON_REQUIRE(do_hydro, "Prescribed sources requires hydro.");
@@ -163,6 +167,7 @@ Packages_t RiotDriver::ProcessPackages(std::unique_ptr<ParameterInput> &pin) {
   riot->AddParam("do_ionization", do_ionization);
   riot->AddParam("do_prescribed_sources", do_prescribed_sources);
   riot->AddParam("do_tracers", do_tracers);
+  riot->AddParam("do_resistivity", do_resistivity);
 
   // determine riot verbosity
   const bool verbose = pin->GetOrAddBoolean("riot", "verbose", true);
@@ -203,8 +208,12 @@ Packages_t RiotDriver::ProcessPackages(std::unique_ptr<ParameterInput> &pin) {
     if (do_thinc) packages.Add(THINC::Initialize(pin.get()));
     auto hydro_pkg = Hydro::Initialize(pin.get(), mat_pkg.get());
     packages.Add(hydro_pkg);
-    if (hydro_pkg->Param<bool>("do_implicit_resistivity")) {
-      OperatorSplitTasks.push_back(Hydro::ResistiveStep);
+  }
+  if (do_resistivity) {
+    auto resistivity_pkg = Resistivity::Initialize(pin.get());
+    packages.Add(resistivity_pkg);
+    if (resistivity_pkg->Param<bool>("implicit")) {
+      OperatorSplitTasks.push_back(Resistivity::ResistiveStep);
     }
   }
   if (do_strength)

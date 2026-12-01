@@ -336,13 +336,6 @@ void CalculateDivB(MeshData<Real> *md);
 void CalculateDivBMesh(Mesh *pm, ParameterInput *pin, parthenon::SimTime &tm);
 Real total_magnetic_energy(MeshData<Real> *md);
 Real max_divb(MeshData<Real> *md);
-// Resistivity (resistivity.cpp)
-void FillCellResistivity(MeshData<Real> *md, const IndexDomain domain);
-TaskStatus FillResistivity(MeshData<Real> *md);
-TaskStatus AddResistiveEMF(MeshData<Real> *md);
-Real resistivity_iterations(MeshData<Real> *md);
-parthenon::TaskCollection ResistiveStep(Mesh *pmesh, parthenon::SimTime &tm,
-                                        const Real dt);
 void CalculateStrainRate(MeshData<Real> *state);
 } // namespace Hydro
 #endif // HYDRO_HYDRO_HPP_
