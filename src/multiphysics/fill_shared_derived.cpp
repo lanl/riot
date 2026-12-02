@@ -196,17 +196,18 @@ void PostCommsFillDerived(MeshData<Real> *md) {
   // Cell-centered magnetic field over the entire domain from the communicated face field
   if (do_mhd) Hydro::FaceToCellB(md, IndexDomain::entire);
 
-  auto v = riot::MakePack<
-      ccmat::rho, ccmat::volume_fraction, ccmat::internal_energy,
-      ccmat::electron_internal_energy, cm::ionization_zbar, cm::rho, cm::sie,
-      cm::internal_energy, cm::temperature, cm::pressure, cm::bulk_modulus,
-      cm::specific_heat, cm::electron_sie, cm::electron_internal_energy, cm::lT_cache,
-      cm::lr_cache, ccbulk::rho, ccbulk::momentum, ccbulk::total_material_energy,
-      ccbulk::velocity, ccbulk::internal_energy, ccbulk::pressure, ccbulk::bulk_modulus,
-      ccbulk::temperature, ccbulk::electron_internal_energy, ccbulk::electron_temperature,
-      ccbulk::electron_pressure, ccbulk::electron_number_density,
-      ccbulk::electron_bulk_modulus, ccbulk::electron_gruneisen_parameter,
-      ccbulk::bfield>(md);
+  auto v = riot::MakePack<ccmat::rho, ccmat::volume_fraction, ccmat::internal_energy,
+                          ccmat::electron_internal_energy, cm::ionization_zbar, cm::rho,
+                          cm::sie, cm::internal_energy, cm::temperature, cm::pressure,
+                          cm::bulk_modulus, cm::specific_heat, cm::electron_sie,
+                          cm::electron_internal_energy, cm::lT_cache, cm::lr_cache,
+                          ccmat::bulk_modulus, ccbulk::rho, ccbulk::momentum,
+                          ccbulk::total_material_energy, ccbulk::velocity,
+                          ccbulk::internal_energy, ccbulk::pressure, ccbulk::bulk_modulus,
+                          ccbulk::temperature, ccbulk::electron_internal_energy,
+                          ccbulk::electron_temperature, ccbulk::electron_pressure,
+                          ccbulk::electron_number_density, ccbulk::electron_bulk_modulus,
+                          ccbulk::electron_gruneisen_parameter, ccbulk::bfield>(md);
 
   using lt = RiotUtils::LoopType<>;
   auto idx_space = lt::GetIndexSpace(IndexDomain::entire, 0, v.GetNBlocks(), md,
@@ -319,8 +320,9 @@ void PostCommsFillDerived(MeshData<Real> *md) {
           RiotLoop::inner(idx_range, [&](const auto kji) {
             pv(ccbulk::rho(), kji) += pv_n(ccmat::rho(), kji);
             pv(ccbulk::internal_energy(), kji) += pv_n(ccmat::internal_energy(), kji);
-            pv(ccbulk::bulk_modulus(), kji) +=
+            pv_n(ccmat::bulk_modulus(), kji) =
                 pv_n(ccmat::volume_fraction(), kji) * pv_n(cm::bulk_modulus(), kji);
+            pv(ccbulk::bulk_modulus(), kji) += pv_n(ccmat::bulk_modulus(), kji);
           });
           idx_range.TeamBarrier();
         }

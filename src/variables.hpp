@@ -152,6 +152,7 @@ namespace mat {
 VARIABLE_SCALAR(c.c.mat, rho, true);
 VARIABLE_SCALAR(c.c.mat, phase_rho_sum, true);
 VARIABLE_SCALAR(c.c.mat, internal_energy, true);
+VARIABLE_SCALAR(c.c.mat, bulk_modulus, true);
 VARIABLE_SCALAR(c.c.mat, volume_fraction, true);
 VARIABLE_SCALAR(c.c.mat, iso, true);
 VARIABLE_SCALAR(c.c.mat, rho_sh, true);
