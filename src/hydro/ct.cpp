@@ -161,7 +161,6 @@ void SetEdgeEMF(MeshData<Real> *md, const Pack_t &v, const Real dt) {
   namespace ffbulk = face_variables::face_averaged::bulk;
   constexpr int p = (n + 1) % 3;
   constexpr int q = (n + 2) % 3;
-  constexpr int edge_dir = static_cast<int>(EdgeTE(n)) % 3 + 1;
 
   // Cell-layout emf/vrho/velocity and cell bfield are mixed with the node-layout edge
   // flux
@@ -174,10 +173,11 @@ void SetEdgeEMF(MeshData<Real> *md, const Pack_t &v, const Real dt) {
       idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
         auto &coords = v.GetCoordinates(b);
         auto pv = RiotLoop::make_pack_view(idx_range, v);
-        auto fv = RiotLoop::make_flux_pack_view(idx_range, v, edge_dir);
+        auto fv = RiotLoop::make_flux_pack_view(idx_range, v);
         RiotLoop::inner(idx_range, [&](const auto e) {
           const auto [k, j, i] = idx_range.GetKJI(e);
-          fv(ffbulk::bfield(), e) = EdgeEMF<n, NDIM>(coords, k, j, i, pv, e, dp, dq, dt);
+          fv(EdgeTE(n), ffbulk::bfield(), e) =
+              EdgeEMF<n, NDIM>(coords, k, j, i, pv, e, dp, dq, dt);
         });
       });
 }
@@ -208,8 +208,6 @@ void UpdateFaceField(MeshData<Real> *umd, const Pack_t &v, const Pack0_t &v0,
   constexpr int p = (d + 1) % 3;
   constexpr int q = (d + 2) % 3;
   constexpr TE te = FaceTE(d);
-  constexpr int ep_dir = static_cast<int>(EdgeTE(p)) % 3 + 1;
-  constexpr int eq_dir = static_cast<int>(EdgeTE(q)) % 3 + 1;
 
   using lt = RiotUtils::LoopType<LoopConstraint::NoGhost>;
   auto idx_space =
@@ -221,12 +219,11 @@ void UpdateFaceField(MeshData<Real> *umd, const Pack_t &v, const Pack0_t &v0,
         auto &coords = v.GetCoordinates(b);
         auto pv = RiotLoop::make_pack_view(idx_range, v);
         auto pv0 = RiotLoop::make_pack_view(idx_range, v0);
-        auto fp = RiotLoop::make_flux_pack_view(idx_range, v, ep_dir);
-        auto fq = RiotLoop::make_flux_pack_view(idx_range, v, eq_dir);
+        auto fv = RiotLoop::make_flux_pack_view(idx_range, v);
         RiotLoop::inner(idx_range, [&](const auto f) {
           // Radial faces on the axis have zero area and curl, and are left be
-          const Real curl = Curl<d, ffbulk::bfield>(coords, Index3(idx_range.GetKJI(f)),
-                                                    fp, fq, f, dp, dq);
+          const Real curl =
+              Curl<d, ffbulk::bfield>(coords, Index3(idx_range.GetKJI(f)), fv, f, dp, dq);
           pv(te, ffbulk::bfield(), f) = gam0 * pv(te, ffbulk::bfield(), f) +
                                         gam1 * pv0(te, ffbulk::bfield(), f) -
                                         beta_dt * curl;

@@ -124,27 +124,29 @@ KOKKOS_FORCEINLINE_FUNCTION Real DualCurl(const Coords_t &coords, const Index3 &
 //! \brief Curl (curl E)_d on the F_d face f of cell c, the circulation of the edge field
 //!        E around the face over its area,
 //!          [(L E_q)|_{+p} - (L E_q)|_{0} - (L E_p)|_{+q} + (L E_p)|_{0}] / A_d.
-//!        fp and fq view the E_p and E_q edge fields, dp and dq are the unit offsets.
-//!        Zero on faces of zero area (the cylindrical axis).
+//!        fv views the edge field (the all-direction edge fluxes of the face field
+//!        var_t), and dp and dq are the unit offsets. Zero on faces of zero area (the
+//!        cylindrical axis).
 template <int d, typename var_t, typename Coords_t, typename View_t, typename Idx_t,
           typename Off_t>
 KOKKOS_FORCEINLINE_FUNCTION Real Curl(const Coords_t &coords, const Index3 &c,
-                                      const View_t &fp, const View_t &fq, const Idx_t f,
-                                      const Off_t dp, const Off_t dq) {
+                                      const View_t &fv, const Idx_t f, const Off_t dp,
+                                      const Off_t dq) {
   constexpr TE ep = EdgeTE((d + 1) % 3);
   constexpr TE eq = EdgeTE((d + 2) % 3);
   const Real area = Measure<FaceTE(d)>(coords, c);
   if (area <= 0.0) return 0.0;
-  const Real circ_p = Measure<eq>(coords, c + KJI(dp)) * fq(var_t(), f + dp) -
-                      Measure<eq>(coords, c) * fq(var_t(), f);
-  const Real circ_q = Measure<ep>(coords, c + KJI(dq)) * fp(var_t(), f + dq) -
-                      Measure<ep>(coords, c) * fp(var_t(), f);
+  const Real circ_p = Measure<eq>(coords, c + KJI(dp)) * fv(eq, var_t(), f + dp) -
+                      Measure<eq>(coords, c) * fv(eq, var_t(), f);
+  const Real circ_q = Measure<ep>(coords, c + KJI(dq)) * fv(ep, var_t(), f + dq) -
+                      Measure<ep>(coords, c) * fv(ep, var_t(), f);
   return (circ_p - circ_q) / area;
 }
 
 //----------------------------------------------------------------------------------------
-//! \brief Net flux of the face field var_t out of cell c through its two F_d faces,
-//!        with ci the cell's index into pv
+//! \brief Net flux of var_t out of cell c through its two F_d faces, with ci the cell's
+//!        index into pv. pv views either the face field var_t or, for a cell variable,
+//!        its all-direction fluxes.
 template <int d, typename var_t, typename Coords_t, typename View_t, typename Idx_t,
           typename Off_t>
 KOKKOS_FORCEINLINE_FUNCTION Real NetFlux(const Coords_t &coords, const Index3 &c,
@@ -156,8 +158,8 @@ KOKKOS_FORCEINLINE_FUNCTION Real NetFlux(const Coords_t &coords, const Index3 &c
 }
 
 //----------------------------------------------------------------------------------------
-//! \brief Discrete divergence of the face field var_t in cell c, the net flux through
-//!        the cell faces divided by the cell volume; d1..d3 are the unit offsets.
+//! \brief Discrete divergence of var_t in cell c (see NetFlux), the net flux through the
+//!        cell faces divided by the cell volume; d1..d3 are the unit offsets.
 template <typename var_t, typename Coords_t, typename View_t, typename Idx_t,
           typename Off_t>
 KOKKOS_FORCEINLINE_FUNCTION Real Divergence(const Coords_t &coords, const Index3 &c,

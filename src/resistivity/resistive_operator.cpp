@@ -13,8 +13,9 @@
 // This file was made in part with generative AI.
 //
 // The resistive EMF eta curl B on the edges (explicit EMF and the CT finish of the
-// implicit step), and the operator A of the implicit step (resistivity_equation.hpp):
-// its action, built from that EMF, and its diagonal.
+// implicit step), the resistive Poynting flux eta J x B on the faces, and the operator A
+// of the implicit step (resistivity_equation.hpp): its action, built from that EMF, and
+// its diagonal.
 
 #include <memory>
 #include <set>
@@ -42,6 +43,7 @@ using DiscreteOperators::Index3;
 using DiscreteOperators::KJI;
 using DiscreteOperators::Measure;
 using TE = parthenon::TopologicalElement;
+namespace ccbulk = cell_variables::cell_averaged::bulk;
 namespace eebulk = edge_variables::edge_averaged::bulk;
 namespace ffbulk = face_variables::face_averaged::bulk;
 using rbfield = ffbulk::resistive_bfield;
@@ -57,7 +59,6 @@ void SetResistiveEMFDir(MeshData<Real> *md, const PackIn_t &vin, const PackOut_t
                         const PackEta_t &veta) {
   constexpr int p = (n + 1) % 3;
   constexpr int q = (n + 2) % 3;
-  constexpr int edge_dir = static_cast<int>(EdgeTE(n)) % 3 + 1;
 
   using lt = RiotUtils::LoopType<LoopConstraint::NoGhost>;
   auto idx_space = lt::GetIndexSpace(IndexDomain::interior, 0, vin.GetNBlocks(), md,
@@ -68,16 +69,16 @@ void SetResistiveEMFDir(MeshData<Real> *md, const PackIn_t &vin, const PackOut_t
       idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
         auto &coords = vin.GetCoordinates(b);
         auto pv = RiotLoop::make_pack_view(idx_range, vin);
-        auto fv = RiotLoop::make_flux_pack_view(idx_range, vout, edge_dir);
+        auto fv = RiotLoop::make_flux_pack_view(idx_range, vout);
         auto eta_e = RiotLoop::make_var_view(idx_range, veta, EdgeTE(n), eebulk::eta());
         RiotLoop::inner(idx_range, [&](const auto e) {
           const Real emf =
               eta_e(e) * DiscreteOperators::DualCurl<n, in_t>(
                              coords, Index3(idx_range.GetKJI(e)), pv, e, dp, dq);
           if constexpr (add) {
-            fv(out_t(), e) += emf;
+            fv(EdgeTE(n), out_t(), e) += emf;
           } else {
-            fv(out_t(), e) = emf;
+            fv(EdgeTE(n), out_t(), e) = emf;
           }
         });
       });
@@ -99,6 +100,94 @@ void SetResistiveEMF(MeshData<Real> *md_in, MeshData<Real> *md_out,
   SetResistiveEMFDir<2, add, in_t, out_t>(md_in, vin, vout, veta);
 }
 
+//----------------------------------------------------------------------------------------
+// Resistive Poynting flux
+
+//! Component d of the face field var_t at the centroid of cell c, with ci its index and
+//! dd the unit offset along d, interpolated linearly from the two F_d faces
+template <int d, typename var_t, typename Coords_t, typename View_t, typename Idx_t,
+          typename Off_t>
+KOKKOS_FORCEINLINE_FUNCTION Real CellComponent(const Coords_t &coords, const Index3 &c,
+                                               const View_t &pv, const Idx_t ci,
+                                               const Off_t dd) {
+  constexpr auto dir = Dir(d);
+  const int n = (d == 0) ? c.i : ((d == 1) ? c.j : c.k);
+  const Real xlo = coords.template Xf<dir>(n);
+  const Real xhi = coords.template Xf<dir>(n + 1);
+  const Real xc = coords.template Xc<dir>(n);
+  return ((xhi - xc) * pv(FaceTE(d), var_t(), ci) +
+          (xc - xlo) * pv(FaceTE(d), var_t(), ci + dd)) /
+         (xhi - xlo);
+}
+
+//! Set (or add, if add) the Poynting flux (eta J x B)_d = E_p B_q - E_q B_p, E = eta J,
+//! of the face field in_t to the F_d energy fluxes of md_out. E_p and E_q are the means
+//! of the two edges of each kind bounding the face, and B_p and B_q the means of the
+//! cell-centred field on either side, as in Athena++.
+template <int d, bool add, typename in_t, typename PackIn_t, typename PackOut_t,
+          typename PackEta_t>
+void SetPoyntingFluxDir(MeshData<Real> *md, const PackIn_t &vin, const PackOut_t &vout,
+                        const PackEta_t &veta) {
+  constexpr int p = (d + 1) % 3;
+  constexpr int q = (d + 2) % 3;
+  constexpr TE te = FaceTE(d);
+
+  using lt = RiotUtils::LoopType<LoopConstraint::NoGhost>;
+  auto idx_space =
+      lt::GetIndexSpace(IndexDomain::interior, 0, vin.GetNBlocks(), md, te, TE::NN);
+  const auto dd = idx_space.GetDelta(Dir(d));
+  const auto dp = idx_space.GetDelta(Dir(p));
+  const auto dq = idx_space.GetDelta(Dir(q));
+  RiotLoop::outer(
+      idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
+        auto &coords = vin.GetCoordinates(b);
+        auto pv = RiotLoop::make_pack_view(idx_range, vin);
+        auto fv = RiotLoop::make_flux_pack_view(idx_range, vout);
+        auto eta_p = RiotLoop::make_var_view(idx_range, veta, EdgeTE(p), eebulk::eta());
+        auto eta_q = RiotLoop::make_var_view(idx_range, veta, EdgeTE(q), eebulk::eta());
+        RiotLoop::inner(idx_range, [&](const auto f) {
+          const Index3 c(idx_range.GetKJI(f));
+          const Index3 cm = c - KJI(dd);
+          const Real e_p =
+              0.5 *
+              (eta_p(f) * DiscreteOperators::DualCurl<p, in_t>(coords, c, pv, f, dq, dd) +
+               eta_p(f + dq) * DiscreteOperators::DualCurl<p, in_t>(coords, c + KJI(dq),
+                                                                    pv, f + dq, dq, dd));
+          const Real e_q =
+              0.5 *
+              (eta_q(f) * DiscreteOperators::DualCurl<q, in_t>(coords, c, pv, f, dd, dp) +
+               eta_q(f + dp) * DiscreteOperators::DualCurl<q, in_t>(coords, c + KJI(dp),
+                                                                    pv, f + dp, dd, dp));
+          const Real b_p = 0.5 * (CellComponent<p, in_t>(coords, c, pv, f, dp) +
+                                  CellComponent<p, in_t>(coords, cm, pv, f - dd, dp));
+          const Real b_q = 0.5 * (CellComponent<q, in_t>(coords, c, pv, f, dq) +
+                                  CellComponent<q, in_t>(coords, cm, pv, f - dd, dq));
+          Real &flux = fv(te, ccbulk::total_material_energy(), f);
+          if constexpr (add) {
+            flux += e_p * b_q - e_q * b_p;
+          } else {
+            flux = e_p * b_q - e_q * b_p;
+          }
+        });
+      });
+}
+
+//! Set (or add) the Poynting flux eta J x B of the face field in_t of md_in to the energy
+//! fluxes of md_out, with eta_edge from md_out
+template <bool add, typename in_t>
+void SetPoyntingFlux(MeshData<Real> *md_in, MeshData<Real> *md_out) {
+  using parthenon::PDOpt;
+  auto vin = riot::MakePack<in_t>(md_in);
+  auto vout = riot::MakePack<ccbulk::total_material_energy>(
+      md_out, std::vector<int>{}, std::set<PDOpt>{PDOpt::WithFluxes});
+  auto veta = riot::MakePack<eebulk::eta>(md_out);
+  if (vin.GetNBlocks() == 0) return;
+  const int ndim = md_in->GetMeshPointer()->ndim;
+  SetPoyntingFluxDir<0, add, in_t>(md_in, vin, vout, veta);
+  if (ndim > 1) SetPoyntingFluxDir<1, add, in_t>(md_in, vin, vout, veta);
+  if (ndim > 2) SetPoyntingFluxDir<2, add, in_t>(md_in, vin, vout, veta);
+}
+
 //! The EMF of A, eta curl md, in the edge fluxes of md
 TaskStatus SetResistiveOperatorEMF(std::shared_ptr<MeshData<Real>> &md_mat,
                                    std::shared_ptr<MeshData<Real>> &md) {
@@ -108,22 +197,54 @@ TaskStatus SetResistiveOperatorEMF(std::shared_ptr<MeshData<Real>> &md_mat,
 } // namespace
 
 //----------------------------------------------------------------------------------------
-//! \fn  TaskStatus Resistivity::AddResistiveEMF
+//! \fn  TaskStatus Resistivity::AddResistiveFluxes
 //! \brief Add the explicit resistive EMF eta J to the edge fluxes of bfield, after
-//!        CalculateCornerEMF has filled them with the ideal EMF.
-TaskStatus AddResistiveEMF(MeshData<Real> *md) {
+//!        CalculateCornerEMF has filled them with the ideal EMF, and the Poynting flux
+//!        eta J x B to the energy fluxes
+TaskStatus AddResistiveFluxes(MeshData<Real> *md) {
   if (md->NumBlocks() == 0) return TaskStatus::complete;
   FillResistivity(md);
   SetResistiveEMF<true, ffbulk::bfield, ffbulk::bfield>(md, md, md);
+  SetPoyntingFlux<true, ffbulk::bfield>(md, md);
   return TaskStatus::complete;
 }
 
 //----------------------------------------------------------------------------------------
-//! \fn  TaskStatus Resistivity::SetImplicitResistiveEMF
-//! \brief Set the bfield edge fluxes to the resistive EMF of the solution of the implicit
-//!        solve
-TaskStatus SetImplicitResistiveEMF(MeshData<Real> *md_u, MeshData<Real> *md_base) {
+//! \fn  TaskStatus Resistivity::SetImplicitResistiveFluxes
+//! \brief Set the bfield edge fluxes to the resistive EMF of the solution B* of the
+//!        implicit solve, and the energy fluxes to its Poynting flux
+TaskStatus SetImplicitResistiveFluxes(MeshData<Real> *md_u, MeshData<Real> *md_base) {
   SetResistiveEMF<false, rbfield, ffbulk::bfield>(md_u, md_base, md_base);
+  SetPoyntingFlux<false, rbfield>(md_u, md_base);
+  return TaskStatus::complete;
+}
+
+//----------------------------------------------------------------------------------------
+//! \fn  TaskStatus Resistivity::UpdateResistiveEnergy
+//! \brief Update the total energy with the divergence of the implicit Poynting flux
+TaskStatus UpdateResistiveEnergy(MeshData<Real> *md, const Real dt) {
+  using parthenon::PDOpt;
+  using energy = ccbulk::total_material_energy;
+  auto v =
+      riot::MakePack<energy>(md, std::vector<int>{}, std::set<PDOpt>{PDOpt::WithFluxes});
+  if (v.GetNBlocks() == 0) return TaskStatus::complete;
+  using lt = RiotUtils::LoopType<>;
+  auto idx_space =
+      lt::GetIndexSpace(IndexDomain::interior, 0, v.GetNBlocks(), md, TE::CC);
+  const auto d1 = idx_space.GetDelta(X1DIR);
+  const auto d2 = idx_space.GetDelta(X2DIR);
+  const auto d3 = idx_space.GetDelta(X3DIR);
+  RiotLoop::outer(
+      idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
+        auto &coords = v.GetCoordinates(b);
+        auto pv = RiotLoop::make_pack_view(idx_range, v);
+        auto fv = RiotLoop::make_flux_pack_view(idx_range, v);
+        RiotLoop::inner(idx_range, [&](const auto c) {
+          pv(energy(), c) -=
+              dt * DiscreteOperators::Divergence<energy>(
+                       coords, Index3(idx_range.GetKJI(c)), fv, c, d1, d2, d3);
+        });
+      });
   return TaskStatus::complete;
 }
 
@@ -140,8 +261,6 @@ void ApplyResistiveDir(MeshData<Real> *md, const Pack_t &vin, const Pack_t &vout
   constexpr int p = (d + 1) % 3;
   constexpr int q = (d + 2) % 3;
   constexpr TE te = FaceTE(d);
-  constexpr int ep_dir = static_cast<int>(EdgeTE(p)) % 3 + 1;
-  constexpr int eq_dir = static_cast<int>(EdgeTE(q)) % 3 + 1;
 
   using lt = RiotUtils::LoopType<LoopConstraint::NoGhost>;
   auto idx_space =
@@ -157,13 +276,12 @@ void ApplyResistiveDir(MeshData<Real> *md, const Pack_t &vin, const Pack_t &vout
         auto &coords = vin.GetCoordinates(b);
         auto pv = RiotLoop::make_pack_view(idx_range, vin);
         auto bout = RiotLoop::make_var_view(idx_range, vout, te, rbfield());
-        auto fp = RiotLoop::make_flux_pack_view(idx_range, vin, ep_dir);
-        auto fq = RiotLoop::make_flux_pack_view(idx_range, vin, eq_dir);
+        auto fv = RiotLoop::make_flux_pack_view(idx_range, vin);
         auto eta_f = RiotLoop::make_var_view(idx_range, veta, te, ffbulk::eta());
         RiotLoop::inner(idx_range, [&](const auto f) {
           const Index3 c(idx_range.GetKJI(f));
           const Real rate =
-              DiscreteOperators::Curl<d, rbfield>(coords, c, fp, fq, f, dp, dq) -
+              DiscreteOperators::Curl<d, rbfield>(coords, c, fv, f, dp, dq) -
               eta_f(f) * DiscreteOperators::GradDiv<d, rbfield>(coords, c, pv, f, d1, d2,
                                                                 d3, dd);
           bout(f) = pv(te, rbfield(), f) + dt * rate;

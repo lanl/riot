@@ -249,9 +249,11 @@ TaskCollection RiotDriver::RiotStepTasks() {
       auto ct_emf = none;
       if (do_mhd) {
         ct_emf = tl.AddTask(hydro_flx, Hydro::CalculateCornerEMF, mu0.get(), dt);
-        // add the resistive EMF eta J to the ideal one
+        // add the resistive EMF eta J to the ideal one, and the Poynting flux eta J x B
+        // to the energy flux after the other tasks that add to it
         if (do_explicit_resistivity) {
-          ct_emf = tl.AddTask(ct_emf, Resistivity::AddResistiveEMF, mu0.get());
+          ct_emf = tl.AddTask(ct_emf | mix_flx | plasma_viscosity_flx,
+                              Resistivity::AddResistiveFluxes, mu0.get());
         }
       }
 

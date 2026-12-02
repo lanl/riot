@@ -14,9 +14,11 @@
 
 #include <limits>
 #include <memory>
+#include <set>
 #include <string>
 #include <vector>
 
+#include <bvals/boundary_conditions_generic.hpp>
 #include <parthenon/driver.hpp>
 #include <parthenon/package.hpp>
 
@@ -32,6 +34,44 @@ namespace Resistivity {
 namespace ccbulk = cell_variables::cell_averaged::bulk;
 namespace eebulk = edge_variables::edge_averaged::bulk;
 namespace ffbulk = face_variables::face_averaged::bulk;
+
+namespace {
+//----------------------------------------------------------------------------------------
+//! \brief Make an outflow radial boundary current free: after the outflow copy, scale
+//!        the ghost B_phi so that h B_phi, with h = V / A_phi the dual length in
+//!        DualCurl, is constant, and J_z vanishes on the boundary edges. With the copied
+//!        B_phi, J_z = B_phi / r there, and the resistive EMF drives a Poynting flux into
+//!        the domain that grows B_phi at a rate ~ eta / R^2.
+template <parthenon::BoundaryFunction::BCSide SIDE>
+void CurrentFreeX1(std::shared_ptr<MeshBlockData<Real>> &rc, bool coarse) {
+  using TE = parthenon::TopologicalElement;
+  constexpr bool inner = (SIDE == parthenon::BoundaryFunction::BCSide::Inner);
+  auto pmb = rc->GetBlockPointer();
+  std::set<parthenon::PDOpt> opts;
+  if (coarse) opts.insert(parthenon::PDOpt::Coarse);
+  auto desc = parthenon::MakePackDescriptor<ffbulk::bfield, ffbulk::resistive_bfield>(
+      rc.get(), std::vector<parthenon::MetadataFlag>{Metadata::FillGhost}, opts);
+  auto v = desc.GetPack(rc.get());
+  const int nvar = v.GetMaxNumberOfVars();
+  if (nvar == 0) return;
+  const auto &bounds = coarse ? pmb->c_cellbounds : pmb->cellbounds;
+  const int ref = inner ? bounds.GetBoundsI(IndexDomain::interior).s
+                        : bounds.GetBoundsI(IndexDomain::interior).e;
+  const auto coords = coarse ? pmb->pmr->GetCoarseCoords() : pmb->coords;
+  pmb->par_for_bndry(
+      "CurrentFreeX1", IndexRange{0, 0},
+      inner ? IndexDomain::inner_x1 : IndexDomain::outer_x1, TE::F3, coarse, false,
+      KOKKOS_LAMBDA(const int, const int k, const int j, const int i) {
+        const Real h_ref = coords.template Volume<TE::CC>(k, j, ref) /
+                           coords.template Volume<TE::F3>(k, j, ref);
+        const Real h = coords.template Volume<TE::CC>(k, j, i) /
+                       coords.template Volume<TE::F3>(k, j, i);
+        for (int n = 0; n < nvar; ++n) {
+          v(0, TE::F3, n, k, j, i) = v(0, TE::F3, n, k, j, ref) * h_ref / h;
+        }
+      });
+}
+} // namespace
 
 //----------------------------------------------------------------------------------------
 //! \fn  std::shared_ptr<StateDescriptor> Resistivity::Initialize
@@ -105,6 +145,19 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
   pkg->AddField<ccbulk::eta>(metadata(Metadata::Cell));
   pkg->AddField<eebulk::eta>(metadata(Metadata::Edge));
   pkg->AddField<ffbulk::eta>(metadata(Metadata::Face));
+
+  if constexpr (parthenon::IsCoord<parthenon::UniformCylindrical>()) {
+    using parthenon::BoundaryFunction::BCSide;
+    if (pin->GetOrAddString("parthenon/mesh", "ix1_bc", "outflow") == "outflow" &&
+        pin->GetReal("parthenon/mesh", "x1min") > 0.0) {
+      pkg->UserBoundaryFunctions[parthenon::BoundaryFace::inner_x1].push_back(
+          CurrentFreeX1<BCSide::Inner>);
+    }
+    if (pin->GetOrAddString("parthenon/mesh", "ox1_bc", "outflow") == "outflow") {
+      pkg->UserBoundaryFunctions[parthenon::BoundaryFace::outer_x1].push_back(
+          CurrentFreeX1<BCSide::Outer>);
+    }
+  }
 
   if (implicit) {
     PARTHENON_REQUIRE_THROWS(
@@ -204,8 +257,9 @@ parthenon::TaskCollection ResistiveStep(Mesh *pmesh, parthenon::SimTime &tm,
     auto &md = pmesh->mesh_data.Add("resistivity_base", md_base, base_fields);
     auto &md_u = pmesh->mesh_data.Add("resistivity_u", md, {rbfield::name()});
     auto &md_rhs = pmesh->mesh_data.Add("resistivity_rhs", md, {rbfield::name()});
-    auto &md_b = pmesh->mesh_data.AddShallow("resistivity_bfield", md_base,
-                                             {ffbulk::bfield::name()});
+    auto &md_flx = pmesh->mesh_data.AddShallow(
+        "resistivity_fluxes", md_base,
+        {ffbulk::bfield::name(), ccbulk::total_material_energy::name()});
     // The solver base container on the multigrid levels, which setup fills with the
     // restricted eta
     RiotUtils::AddMultigridSolverContainers(pmesh, i, "resistivity_base", base_fields);
@@ -222,16 +276,18 @@ parthenon::TaskCollection ResistiveStep(Mesh *pmesh, parthenon::SimTime &tm,
       });
     }
 
-    // CT update of B^n with E = eta curl B*
+    // CT update of B^n with E = eta curl B*, and the energy update with the Poynting
+    // flux eta J* x B*
     auto comm = parthenon::AddBoundaryExchangeTasks<parthenon::BoundaryType::any>(
         solve, tl, md_u, multilevel);
-    auto emf = tl.AddTask(comm, SetImplicitResistiveEMF, md_u.get(), md_base.get());
-    auto start = tl.AddTask(none, parthenon::StartReceiveFluxCorrections, md_b);
-    auto send = tl.AddTask(emf, parthenon::LoadAndSendFluxCorrections, md_b);
-    auto recv = tl.AddTask(start, parthenon::ReceiveFluxCorrections, md_b);
-    auto set = tl.AddTask(send | recv, parthenon::SetFluxCorrections, md_b);
-    auto update = tl.AddTask(set, Hydro::UpdateFaceFields, md_base.get(), md_base.get(),
-                             1.0, 0.0, dt);
+    auto flx = tl.AddTask(comm, SetImplicitResistiveFluxes, md_u.get(), md_base.get());
+    auto start = tl.AddTask(none, parthenon::StartReceiveFluxCorrections, md_flx);
+    auto send = tl.AddTask(flx, parthenon::LoadAndSendFluxCorrections, md_flx);
+    auto recv = tl.AddTask(start, parthenon::ReceiveFluxCorrections, md_flx);
+    auto set = tl.AddTask(send | recv, parthenon::SetFluxCorrections, md_flx);
+    auto update_b = tl.AddTask(set, Hydro::UpdateFaceFields, md_base.get(), md_base.get(),
+                               1.0, 0.0, dt);
+    auto update = tl.AddTask(update_b, UpdateResistiveEnergy, md_base.get(), dt);
     RiotUtils::AddOperatorSplitFinalizeTasks(tl, update, md_base);
   }
   return tc;

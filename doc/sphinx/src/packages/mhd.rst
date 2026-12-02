@@ -96,17 +96,21 @@ The current :math:`\vec{J}` lives on the cell edges, as the circulation of the
 face field around each edge divided by the area it encloses, so the resistive
 EMF :math:`\eta\vec{J}` goes through the same constrained transport update
 and flux correction as the ideal EMF, and :math:`\nabla\!\cdot\!\vec{B}` stays at
-round-off. No energy source is needed: the total energy includes
-:math:`\tfrac{1}{2}B^2`, so the magnetic energy lost becomes internal energy
-and the total energy is conserved. This Ohmic heating goes to the bulk
-internal energy, not to the electrons. ``mode`` chooses the time
-integration:
+round-off. The total energy includes :math:`\tfrac{1}{2}B^2`, and its flux
+gains the resistive Poynting flux :math:`\eta\vec{J}\times\vec{B}`, so the
+total energy is conserved and the magnetic energy lost in each cell is
+deposited there as the Ohmic heating :math:`\eta J^2`. On each face the
+flux is built from the mean resistive EMF of the edges bounding the face and
+the mean cell-centered field of the two cells, as in Athena++. The heating
+goes to the bulk internal energy, not to the electrons. ``mode`` chooses the
+time integration:
 
 - ``explicit`` (default) adds :math:`\eta\vec{J}` to the edge EMFs in each
   stage of the integrator. The time step is limited to
   :math:`\mathrm{cfl}/\sum_d 2\eta/\Delta x_d^2` in each cell, with the cell
   :math:`\eta` and the hydro ``cfl`` (the resistivity package's time step
-  estimate), as well as by the fast speed.
+  estimate), as well as by the fast speed. The Poynting flux is added to the
+  hydro energy fluxes in the same stage.
 - ``implicit`` takes an operator-split backward Euler step after each
   hydro step, with no resistive time step limit. It solves
 
@@ -118,7 +122,8 @@ integration:
   for the face field :math:`\vec{B}^*` (``ffbulk::resistive_bfield``), then sets the
   edge EMF to :math:`\eta\nabla\!\times\!\vec{B}^*` and updates
   :math:`\vec{B}^{n+1} = \vec{B}^n - \Delta t\,\nabla\!\times\!(\eta\nabla\!\times\!\vec{B}^*)`
-  by constrained transport. The grad-div term vanishes for a divergence-free
+  by constrained transport, and the total energy with the Poynting flux
+  :math:`\eta\vec{J}^*\times\vec{B}^*`. The grad-div term vanishes for a divergence-free
   field and makes the operator :math:`\mathsf{I} - \eta\Delta t\nabla^2` for
   constant :math:`\eta`, which multigrid handles well (this regularized
   system, including a spatially varying :math:`\eta`, follows Graves et al.,
@@ -133,11 +138,12 @@ integration:
 
 Both modes work in cylindrical coordinates, where the faces on the axis have
 zero area and are left unchanged. The solve uses the mesh boundary conditions
-of ``ffbulk::bfield``. An ``outflow`` (or ``reflecting``) boundary copies the
-tangential field into the ghosts, so a :math:`B_\phi` there drives
-:math:`E_z = \eta B_\phi/r` at the wall and feeds energy in: with a large
-:math:`\eta` at a cylindrical outer boundary, round-off :math:`B_\phi` grows
-at a rate :math:`\sim\eta/(r\Delta r)`.
+of ``ffbulk::bfield``. A zero-gradient copy of :math:`B_\phi` at a radial
+boundary would leave the current :math:`J_z = B_\phi/r` on the boundary
+edges, which drives a Poynting flux into the domain and makes round-off
+:math:`B_\phi` grow when :math:`\eta` is large there. The resistivity package
+therefore holds :math:`rB_\phi` constant in the ghosts of a cylindrical
+``outflow`` boundary in :math:`r` (current-free outflow).
 
 Resistivity Models
 ~~~~~~~~~~~~~~~~~~
@@ -236,6 +242,9 @@ poloidal modes in :math:`r`–:math:`z` (``resistive_rz.py``) take
 layers whose power law resistivities differ by ``--contrast``, and
 ``resistive_rz.py --soak`` soaks an axial field into a conducting core
 :math:`r < 1/2` from a near vacuum, compared with a Bessel series.
+``resistive_heating.py`` diffuses :math:`B_y = B_0 + b_1\sin 2\pi x` with
+:math:`B_0 \gg b_1`, so the internal energy gained in each cell is the Ohmic
+:math:`\eta J^2` only with the Poynting flux.
 ``rad_transport_mhd.py`` drives an SN Marshak wave into a fixed medium
 threaded by a uniform field ``--b0``, and its temperature matches the run
 without a field. Each deck takes ``--help``.
