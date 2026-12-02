@@ -43,34 +43,50 @@ namespace Hydro {
 //! \brief  Bulk quantities reconstructed directly to faces (set each pass by ReconCells).
 using set_bulk_recon_types =
     RiotLoop::IndexedVarTypeList<cell_variables::cell_averaged::bulk::pressure,
-                                 cell_variables::cell_averaged::bulk::bulk_modulus,
                                  cell_variables::cell_averaged::bulk::velocity>;
 
-//! \brief  Bulk quantities accumulated (+=) on faces by summing over materials; these are
-//!         the scratch slots that must be zeroed before the material loop.
-using sum_bulk_recon_types =
-    RiotLoop::IndexedVarTypeList<cell_variables::cell_averaged::bulk::rho,
-                                 cell_variables::cell_averaged::bulk::internal_energy>;
+//! \brief  Bulk quantities accumulated (+=) on faces by summing vfrac-weighted
+//!         per-material face states; these are the scratch slots that must be zeroed
+//!         before the material loop.
+using sum_bulk_recon_types = RiotLoop::IndexedVarTypeList<
+    cell_variables::cell_averaged::bulk::rho,
+    cell_variables::cell_averaged::bulk::internal_energy,
+    cell_variables::cell_averaged::bulk::bulk_modulus,
+    cell_variables::cell_averaged::bulk::electron_internal_energy>;
 
-//! \brief  Per-material quantities reconstructed to faces.
+//! \brief  Cell-centered magnetic field reconstructed to faces (MHD only; the normal
+//!         component is replaced by the face-centered field in the Riemann solve).
+using mhd_recon_types =
+    RiotLoop::IndexedVarTypeList<cell_variables::cell_averaged::bulk::bfield>;
+
+//! \brief  Per-material quantities reconstructed to faces and kept for every material.
 using mat_recon_types =
     RiotLoop::IndexedVarTypeList<cell_variables::cell_averaged::mat::volume_fraction,
                                  cell_variables::material_averaged::rho,
-                                 cell_variables::cell_averaged::mat::internal_energy>;
+                                 cell_variables::material_averaged::internal_energy>;
 
-//! \brief  Strength bulk quantity reconstructed directly to faces (set, like pressure);
-//!         used only on the strength ("strong") solver path. The bulk deviatoric stress
-//!         is NOT here -- it is accumulated (+=) by summing vfrac-weighted per-material
-//!         stresses, so it uses a separate 5-component scratch (see StrengthFluxes),
-//!         mirroring the set/sum split of the pure-hydro bulk quantities.
-using set_strength_bulk_recon_types =
-    RiotLoop::IndexedVarTypeList<cell_variables::cell_averaged::bulk::shear_modulus>;
+//! \brief  Per-material quantities reconstructed to faces one material at a time and
+//!         accumulated directly into the summed bulk quantities.
+using mat_sum_recon_types = RiotLoop::IndexedVarTypeList<
+    cell_variables::material_averaged::bulk_modulus,
+    cell_variables::material_averaged::electron_internal_energy>;
 
-//! \brief  Per-(strong-)material quantity reconstructed to faces on the strength path.
+//! \brief  Per-(strong-)material quantities reconstructed to faces on the strength path.
+//!         The same list types the summed (vfrac-weighted) bulk strength face states.
 using strength_mat_recon_types =
-    RiotLoop::IndexedVarTypeList<cell_variables::material_averaged::deviatoric_stress>;
+    RiotLoop::IndexedVarTypeList<cell_variables::material_averaged::deviatoric_stress,
+                                 cell_variables::material_averaged::shear_modulus>;
 
 static constexpr Real THETA = 1.99;
+
+//! \brief PLM slope limits (<hydro>/plm_slope_limit*) of the bulk flow variables and
+//!         magnetic field, the material density and internal energy, and the volume
+//!         fractions.
+struct SlopeLimits {
+  Real bulk = THETA;
+  Real mat = RiotReconstruction::MATERIAL_SLOPE_LIMIT;
+  Real vfrac = THETA;
+};
 
 //----------------------------------------------------------------------------------------
 //! \fn  void Hydro::ReconCells
@@ -310,6 +326,16 @@ TaskStatus CalculateMaxSignalSpeed(MeshData<Real> *state);
 Real EstimateTimestepMesh(MeshData<Real> *rc);
 PrimFluxPack MakeAdvectionPack(MeshData<Real> *md);
 Real total_kinetic_energy(MeshData<Real> *md);
+// Constrained transport (ct.cpp)
+void CopyFaceBToAligned(MeshData<Real> *md);
+TaskStatus CalculateCornerEMF(MeshData<Real> *md, const Real dt);
+TaskStatus UpdateFaceFields(MeshData<Real> *mu0, MeshData<Real> *mu1, const Real gam0,
+                            const Real gam1, const Real beta_dt);
+void FaceToCellB(MeshData<Real> *md, IndexDomain domain);
+void CalculateDivB(MeshData<Real> *md);
+void CalculateDivBMesh(Mesh *pm, ParameterInput *pin, parthenon::SimTime &tm);
+Real total_magnetic_energy(MeshData<Real> *md);
+Real max_divb(MeshData<Real> *md);
 void CalculateStrainRate(MeshData<Real> *state);
 } // namespace Hydro
 #endif // HYDRO_HYDRO_HPP_

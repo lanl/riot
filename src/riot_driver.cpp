@@ -42,6 +42,7 @@
 #include "riot_utils/sparse_update.hpp"
 #include "scalars/scalars.hpp"
 #include "strength/strength.hpp"
+#include "thinc/thinc.hpp"
 #include "tnburn/tnburn.hpp"
 #include "variables.hpp"
 
@@ -80,6 +81,7 @@ RiotDriver::RiotDriver(ParameterInput *pin, ApplicationInput *app_in, Mesh *pm)
 
   riot_pkg = pm->packages.Get("riot").get();
   do_hydro = riot_pkg->Param<bool>("do_hydro");
+  do_thinc = riot_pkg->Param<bool>("do_thinc");
   do_strength = riot_pkg->Param<bool>("do_strength");
   do_mix = riot_pkg->Param<bool>("do_mix");
   do_tn = riot_pkg->Param<bool>("do_tn");
@@ -109,6 +111,7 @@ RiotDriver::RiotDriver(ParameterInput *pin, ApplicationInput *app_in, Mesh *pm)
 
   sparse_dealloc = riot_pkg->Param<bool>("sparse_dealloc");
   use_general_pte = (do_hydro) ? mat_pkg->Param<bool>("use_general_pte") : false;
+  do_mhd = (do_hydro) ? hydro_pkg->Param<bool>("do_mhd") : false;
 }
 
 //----------------------------------------------------------------------------------------
@@ -186,8 +189,8 @@ TaskCollection RiotDriver::RiotStepTasks() {
   auto &init_region = tc.AddRegion(num_partitions);
   for (int i = 0; i < num_partitions; i++) {
     auto &tl = init_region[i];
-    auto &mu0 = pmesh->mesh_data.GetOrAdd(mdname::u0, i);
-    auto &mu1 = pmesh->mesh_data.GetOrAdd(mdname::u1, i);
+    auto &mu0 = RiotUtils::GetOrAddPartition(pmesh, mdname::u0, i);
+    auto &mu1 = RiotUtils::GetOrAddPartition(pmesh, mdname::u1, i);
     tl.AddTask(none, sparse_update::DeepCopyIndependentData<MeshData<Real>>, mu1.get(),
                mu0.get());
   }
@@ -203,8 +206,8 @@ TaskCollection RiotDriver::RiotStepTasks() {
     TaskRegion &tr = tc.AddRegion(num_partitions);
     for (int i = 0; i < num_partitions; i++) {
       auto &tl = tr[i];
-      auto &mu0 = pmesh->mesh_data.GetOrAdd(mdname::u0, i);
-      auto &mu1 = pmesh->mesh_data.GetOrAdd(mdname::u1, i);
+      auto &mu0 = RiotUtils::GetOrAddPartition(pmesh, mdname::u0, i);
+      auto &mu1 = RiotUtils::GetOrAddPartition(pmesh, mdname::u1, i);
 
       // start looking for incoming messages. These calls are not required but may
       // have an impact on MPI performance (TODO(LFR): Check if these change anything)
@@ -214,7 +217,9 @@ TaskCollection RiotDriver::RiotStepTasks() {
       // compute hydro fluxes
       auto hydro_flx = none;
       if (do_hydro) {
-        hydro_flx = tl.AddTask(none, Hydro::CalculateFluxes, mu0.get());
+        auto thinc_states = none;
+        if (do_thinc) thinc_states = tl.AddTask(none, THINC::CalculateStates, mu0.get());
+        hydro_flx = tl.AddTask(thinc_states, Hydro::CalculateFluxes, mu0.get());
       }
 
       // calculate mix fluxes (before doing flux correction)
@@ -236,32 +241,39 @@ TaskCollection RiotDriver::RiotStepTasks() {
             hydro_flx | mix_flx, Ionization::ComputePlasmaViscousFluxes, mu0.get());
       }
 
+      // integrate the face EMFs from the Riemann solve to cell edges (constrained
+      // transport); these are the edge fluxes of the face magnetic field
+      auto ct_emf = none;
+      if (do_mhd) {
+        ct_emf = tl.AddTask(hydro_flx, Hydro::CalculateCornerEMF, mu0.get(), dt);
+      }
+
       // send flux corrections
-      auto send_flx = tl.AddTask(hydro_flx | plasma_viscosity_flx | mix_flx,
+      auto send_flx = tl.AddTask(hydro_flx | plasma_viscosity_flx | mix_flx | ct_emf,
                                  parthenon::LoadAndSendFluxCorrections, mu0);
 
       // geometric sources, if curvilinear
       auto geom_source = none;
       if (curvilinear) {
-        geom_source =
-            tl.AddTask(none, Hydro::CalculateGeometricSource, mu0.get(),
-                       hydro_pkg->GetOrAddMeshDataSubset(pmesh, "dudt", i).get());
+        geom_source = tl.AddTask(
+            none, Hydro::CalculateGeometricSource, mu0.get(),
+            RiotUtils::GetOrAddSubsetPartition(pmesh, hydro_pkg, "dudt", i).get());
       }
 
       // compute strength sources, if enabled
       auto strength_source = none;
       if (do_strength) {
-        strength_source =
-            tl.AddTask(hydro_flx | mix_flx, Strength::CalculateStrengthSource, mu0.get(),
-                       strength_pkg->GetOrAddMeshDataSubset(pmesh, "dudt", i).get());
+        strength_source = tl.AddTask(
+            hydro_flx | mix_flx, Strength::CalculateStrengthSource, mu0.get(),
+            RiotUtils::GetOrAddSubsetPartition(pmesh, strength_pkg, "dudt", i).get());
       }
 
       // compute gravitational sources, if enabled
       auto gravity_source = none;
       if (do_gravity) {
-        gravity_source =
-            tl.AddTask(none, Gravity::CalculateGravitySource, mu0.get(),
-                       gravity_pkg->GetOrAddMeshDataSubset(pmesh, "dudt", i).get());
+        gravity_source = tl.AddTask(
+            none, Gravity::CalculateGravitySource, mu0.get(),
+            RiotUtils::GetOrAddSubsetPartition(pmesh, gravity_pkg, "dudt", i).get());
       }
 
       auto plugin_sources = plugins.AddSources(tl, none, mu0.get(), pmesh, i, dt);
@@ -269,14 +281,16 @@ TaskCollection RiotDriver::RiotStepTasks() {
       // compute Mix sources, if enabled
       auto mix_source = none;
       if (do_mix) {
-        mix_source = tl.AddTask(none, Mix::CalculateMixSource, mu0.get(),
-                                mix_pkg->GetOrAddMeshDataSubset(pmesh, "dudt", i).get());
+        mix_source = tl.AddTask(
+            none, Mix::CalculateMixSource, mu0.get(),
+            RiotUtils::GetOrAddSubsetPartition(pmesh, mix_pkg, "dudt", i).get());
       }
 
       // compute TN sources, if enabled
       auto tn_shared_source = none;
       if (do_tn) {
-        auto *pmdudt_tn = tn_pkg->GetOrAddMeshDataSubset(pmesh, "dudt", i).get();
+        auto *pmdudt_tn =
+            RiotUtils::GetOrAddSubsetPartition(pmesh, tn_pkg, "dudt", i).get();
         auto tn_source =
             tl.AddTask(none, TNBurn::CalculateTNBurnSource, mu0.get(), pmdudt_tn, dt);
         tn_shared_source =
@@ -286,15 +300,18 @@ TaskCollection RiotDriver::RiotStepTasks() {
       // compute ionization sources, if enabled
       auto ionization_source = none;
       if (do_ionization) {
-        ionization_source =
-            tl.AddTask(none, Ionization::CalculateElectronPDVWork, mu0.get(),
-                       ion_pkg->GetOrAddMeshDataSubset(pmesh, "dudt", i).get());
+        ionization_source = tl.AddTask(
+            none, Ionization::CalculateElectronPDVWork, mu0.get(),
+            RiotUtils::GetOrAddSubsetPartition(pmesh, ion_pkg, "dudt", i).get());
         // TODO(JMM): Add heat exchange sources
       }
 
       // receive and apply flux corrections
       auto recv_flx = tl.AddTask(start_flx_recv, parthenon::ReceiveFluxCorrections, mu0);
-      auto set_flx = tl.AddTask(recv_flx, parthenon::SetFluxCorrections, mu0);
+      // (must not run before this block's own fluxes/EMFs are written)
+      auto set_flx =
+          tl.AddTask(recv_flx | hydro_flx | plasma_viscosity_flx | mix_flx | ct_emf,
+                     parthenon::SetFluxCorrections, mu0);
 
       // one giant update kernel to rule them all
       // JMM: UpdateToNextStage sums every source term in dudt_args into the state
@@ -306,7 +323,7 @@ TaskCollection RiotDriver::RiotStepTasks() {
       // partitions, so the cached value is valid for this partition i.
       sparse_update::dudt_vec_t dudt_args;
       for (auto &[label, pkg] : pmesh->packages.AllPackagesWithSubMeshData("dudt")) {
-        auto *smd = pkg->GetOrAddMeshDataSubset(pmesh, "dudt", i).get();
+        auto *smd = RiotUtils::GetOrAddSubsetPartition(pmesh, pkg, "dudt", i).get();
         const auto &uids = pkg->GetAllMeshDataSubsets().at("dudt").GetUids();
         dudt_args.emplace_back(smd, uids);
       }
@@ -315,6 +332,13 @@ TaskCollection RiotDriver::RiotStepTasks() {
                                    mix_source | tn_shared_source | ionization_source,
                                sparse_update::UpdateToNextStage, mu0.get(), mu1.get(),
                                gam0, gam1, beta * dt, dudt_args);
+
+      // constrained-transport update of the face magnetic field
+      auto update_b = none;
+      if (do_mhd) {
+        update_b = tl.AddTask(ct_emf | set_flx, Hydro::UpdateFaceFields, mu0.get(),
+                              mu1.get(), gam0, gam1, beta * dt);
+      }
 
       // Set maximum signal speeds
       // NOTE(@pdmullen): This task goes away if we permit Metadata::FillGhost for
@@ -358,9 +382,9 @@ TaskCollection RiotDriver::RiotStepTasks() {
       }
 
       // set required fields before communication
-      auto int_derived =
-          tl.AddTask(update | radial_return | electron_entropy_to_energy | set_vfrac,
-                     PreCommFillDerived<MeshData<Real>>, mu0.get());
+      auto int_derived = tl.AddTask(update | update_b | radial_return |
+                                        electron_entropy_to_energy | set_vfrac,
+                                    PreCommFillDerived<MeshData<Real>>, mu0.get());
 
       // communicate boundaries
       auto set_bc = parthenon::AddBoundaryExchangeTasks(int_derived | max_signal, tl, mu0,

@@ -20,6 +20,10 @@
 #include <basic_types.hpp>
 
 #include "region_primitives.hpp"
+using region_primitives::field_data_t;
+using region_primitives::field_func_t;
+using region_primitives::mask_func_t;
+using region_primitives::sample_positions_t;
 #ifdef RIOT_ENABLE_PYTHON
 #include "riot_utils/py_caller.hpp"
 
@@ -80,6 +84,14 @@ struct python_region_t {
 #else
     return mask_func_t{
         [](const sample_positions_t &x) { return std::vector<bool>(x.size(), true); }};
+#endif
+  }
+
+  bool HasMethod(const std::string &name) const {
+#ifdef RIOT_ENABLE_PYTHON
+    return IsInitialized() && py_obj.exists(name.c_str());
+#else
+    return false;
 #endif
   }
 

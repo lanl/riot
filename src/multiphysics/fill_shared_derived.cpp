@@ -61,14 +61,20 @@ void FillInteriorDerived(MeshData<Real> *md) {
   auto materials = pm->packages.Get("materials");
   const bool do_ionization = riot->Param<bool>("do_ionization");
   const bool use_general_pte = materials->Param<bool>("use_general_pte");
+  const bool do_mhd =
+      riot->Param<bool>("do_hydro") && pm->packages.Get("hydro")->Param<bool>("do_mhd");
 
+  // ccbulk::bfield is only registered with MHD; it is only accessed when do_mhd
   auto v = riot::MakePack<ccmat::rho, ccbulk::rho, ccbulk::momentum, ccbulk::velocity,
                           ccbulk::total_material_energy, ccbulk::internal_energy,
                           ccbulk::electron_internal_energy, ccbulk::pressure,
                           ccbulk::electron_pressure, ccmat::ionization_zbar,
-                          cm::ionization_zbar>(md);
+                          cm::ionization_zbar, ccbulk::bfield>(md);
 
   if (v.GetNBlocks() == 0) return;
+
+  // Cell-centered magnetic field from the (updated) face field
+  if (do_mhd) Hydro::FaceToCellB(md, IndexDomain::interior);
 
   using lt = RiotUtils::LoopType<>;
   auto idx_space = lt::GetIndexSpace(IndexDomain::interior, 0, v.GetNBlocks(), md,
@@ -105,6 +111,11 @@ void FillInteriorDerived(MeshData<Real> *md) {
           const Real velocity_sq = velocity_sq_x + velocity_sq_y + velocity_sq_z;
           pv(ccbulk::internal_energy(), kji) = pv(ccbulk::total_material_energy(), kji) -
                                                0.5 * pv(ccbulk::rho(), kji) * velocity_sq;
+          if (do_mhd) {
+            pv(ccbulk::internal_energy(), kji) -=
+                0.5 * (SQR(pv(ccbulk::bfield(0), kji)) + SQR(pv(ccbulk::bfield(1), kji)) +
+                       SQR(pv(ccbulk::bfield(2), kji)));
+          }
         });
 
         if (do_ionization) {
@@ -180,19 +191,22 @@ void PostCommsFillDerived(MeshData<Real> *md) {
   auto &hydro = pm->packages.Get("hydro");
   const Real mass_frac_thresh = hydro->Param<Real>("mass_frac_thresh");
   const Real vol_frac_thresh = hydro->Param<Real>("vol_frac_thresh");
+  const bool do_mhd = hydro->Param<bool>("do_mhd");
 
-  auto v =
-      riot::MakePack<ccmat::rho, ccmat::volume_fraction, ccmat::internal_energy,
-                     ccmat::electron_internal_energy, cm::ionization_zbar, cm::rho,
-                     cm::sie, cm::temperature, cm::pressure, cm::bulk_modulus,
-                     cm::specific_heat, cm::electron_sie, cm::lT_cache, cm::lr_cache,
-                     ccbulk::rho, ccbulk::momentum, ccbulk::total_material_energy,
-                     ccbulk::velocity, ccbulk::internal_energy, ccbulk::pressure,
-                     ccbulk::bulk_modulus, ccbulk::temperature,
-                     ccbulk::electron_internal_energy, ccbulk::electron_temperature,
-                     ccbulk::electron_pressure, ccbulk::electron_number_density,
-                     ccbulk::electron_bulk_modulus, ccbulk::electron_gruneisen_parameter>(
-          md);
+  // Cell-centered magnetic field over the entire domain from the communicated face field
+  if (do_mhd) Hydro::FaceToCellB(md, IndexDomain::entire);
+
+  auto v = riot::MakePack<
+      ccmat::rho, ccmat::volume_fraction, ccmat::internal_energy,
+      ccmat::electron_internal_energy, cm::ionization_zbar, cm::rho, cm::sie,
+      cm::internal_energy, cm::temperature, cm::pressure, cm::bulk_modulus,
+      cm::specific_heat, cm::electron_sie, cm::electron_internal_energy, cm::lT_cache,
+      cm::lr_cache, ccbulk::rho, ccbulk::momentum, ccbulk::total_material_energy,
+      ccbulk::velocity, ccbulk::internal_energy, ccbulk::pressure, ccbulk::bulk_modulus,
+      ccbulk::temperature, ccbulk::electron_internal_energy, ccbulk::electron_temperature,
+      ccbulk::electron_pressure, ccbulk::electron_number_density,
+      ccbulk::electron_bulk_modulus, ccbulk::electron_gruneisen_parameter,
+      ccbulk::bfield>(md);
 
   using lt = RiotUtils::LoopType<>;
   auto idx_space = lt::GetIndexSpace(IndexDomain::entire, 0, v.GetNBlocks(), md,
@@ -270,9 +284,11 @@ void PostCommsFillDerived(MeshData<Real> *md) {
                   (rho_val > 0.0)
                       ? eosm_c.InternalEnergyFromDensityTemperature(rho_val, T, lambda)
                       : 0.0;
-              // NOTE(@pdmullen): ccmat::rho already contains mask
+              // NOTE(@pdmullen): ccmat::rho and cm::rho already contain mask
               pv_n(ccmat::internal_energy(), kji) =
                   pv_n(ccmat::rho(), kji) * pv_n(cm::sie(), kji);
+              pv_n(cm::internal_energy(), kji) =
+                  pv_n(cm::rho(), kji) * pv_n(cm::sie(), kji);
             });
           };
           eosm.EvaluateDevice(eosmloop);
@@ -320,6 +336,8 @@ void PostCommsFillDerived(MeshData<Real> *md) {
               pv_n(ccmat::internal_energy(), kji) +=
                   pv_n(ccmat::electron_internal_energy(), kji);
               pv_n(cm::sie(), kji) += pv_n(cm::electron_sie(), kji);
+              pv_n(cm::internal_energy(), kji) =
+                  pv_n(cm::rho(), kji) * pv_n(cm::sie(), kji);
             });
           }
           idx_range.TeamBarrier();
@@ -340,6 +358,11 @@ void PostCommsFillDerived(MeshData<Real> *md) {
           const Real velocity_sq = velocity_sq_x + velocity_sq_y + velocity_sq_z;
           pv(ccbulk::total_material_energy(), kji) =
               pv(ccbulk::internal_energy(), kji) + 0.5 * rho_val * velocity_sq;
+          if (do_mhd) {
+            pv(ccbulk::total_material_energy(), kji) +=
+                0.5 * (SQR(pv(ccbulk::bfield(0), kji)) + SQR(pv(ccbulk::bfield(1), kji)) +
+                       SQR(pv(ccbulk::bfield(2), kji)));
+          }
         });
       });
 
