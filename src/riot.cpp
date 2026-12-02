@@ -134,7 +134,6 @@ Packages_t RiotDriver::ProcessPackages(std::unique_ptr<ParameterInput> &pin) {
   if (do_levelsets) PARTHENON_REQUIRE(do_hydro, "Levelsets config. requires hydro.")
   if (do_gravity) PARTHENON_REQUIRE(do_hydro, "Gravity config. requires hydro.")
   if (do_ionization) PARTHENON_REQUIRE(do_hydro, "Ionization requires hydro.");
-  if (do_resistivity) PARTHENON_REQUIRE(do_hydro, "Resistivity requires hydro.");
   if (do_lasers) PARTHENON_REQUIRE(do_ionization, "Lasers requires ionization.");
   if (do_prescribed_sources)
     PARTHENON_REQUIRE(do_hydro, "Prescribed sources requires hydro.");
@@ -143,10 +142,9 @@ Packages_t RiotDriver::ProcessPackages(std::unique_ptr<ParameterInput> &pin) {
                            "Evolve the ideal MHD equations with constrained transport");
   if (do_mhd) {
     PARTHENON_REQUIRE(do_hydro, "MHD requires hydro.");
-    PARTHENON_REQUIRE(!do_radiation_transport,
-                      "MHD with radiation transport is not yet supported.");
     PARTHENON_REQUIRE(!do_mix, "MHD with the BHR mix model is not yet supported.");
   }
+  if (do_resistivity) PARTHENON_REQUIRE(do_mhd, "Resistivity requires MHD.");
 
   // add options to params
   riot->AddParam("do_hydro", do_hydro);

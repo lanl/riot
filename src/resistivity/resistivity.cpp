@@ -40,8 +40,6 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
   auto pkg = std::make_shared<StateDescriptor>("resistivity");
   Params &params = pkg->AllParams();
 
-  PARTHENON_REQUIRE_THROWS(pin->GetOrAddBoolean("physics", "mhd", false),
-                           "Resistivity requires physics/mhd = true");
   const bool do_ionization = pin->GetOrAddBoolean("physics", "ionization", false);
 
   const Real eta =

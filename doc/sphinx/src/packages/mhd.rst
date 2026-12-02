@@ -72,8 +72,10 @@ B_\phi^2)/r` and the corresponding :math:`B_r B_\phi` term in the
 :math:`\phi`-momentum) are included. With static or adaptive refinement,
 new fine faces are filled with the divergence-preserving prolongation of
 Tóth & Roe (2002), and coarse faces are restricted by area averaging.
-MHD cannot be combined with material strength, radiation transport or
-the BHR mix model. With ionization the electron energy is advected as in
+MHD cannot be combined with material strength or the BHR mix model.
+Radiation transport and multigroup diffusion only change the internal
+energy, which the shared derived-state fill turns into a total energy that
+includes :math:`B^2/2`, so they need no MHD-specific coupling. With ionization the electron energy is advected as in
 hydro; conduction stays isotropic (it does not follow :math:`\vec{B}`). Sparse physics is turned off
 automatically when MHD is enabled.
 
@@ -233,8 +235,10 @@ poloidal modes in :math:`r`–:math:`z` (``resistive_rz.py``) take
 ``resistive_layers.py`` decays the slowest discrete mode of two periodic
 layers whose power law resistivities differ by ``--contrast``, and
 ``resistive_rz.py --soak`` soaks an axial field into a conducting core
-:math:`r < 1/2` from a near vacuum, compared with a Bessel series. Each
-deck takes ``--help``.
+:math:`r < 1/2` from a near vacuum, compared with a Bessel series.
+``rad_transport_mhd.py`` drives an SN Marshak wave into a fixed medium
+threaded by a uniform field ``--b0``, and its temperature matches the run
+without a field. Each deck takes ``--help``.
 
 Input Parameters
 ----------------

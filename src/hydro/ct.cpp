@@ -234,20 +234,6 @@ void UpdateFaceField(MeshData<Real> *umd, const Pack_t &v, const Pack0_t &v0,
       });
 }
 
-void UpdateFaceFieldsImpl(MeshData<Real> *umd, MeshData<Real> *u0md, const Real gam0,
-                          const Real gam1, const Real beta_dt) {
-  namespace ccbulk = cell_variables::cell_averaged::bulk;
-  namespace ffbulk = face_variables::face_averaged::bulk;
-  using parthenon::PDOpt;
-  auto v = riot::MakePack<ffbulk::bfield>(umd, std::vector<int>{},
-                                          std::set<PDOpt>{PDOpt::WithFluxes});
-  auto v0 = riot::MakePack<ffbulk::bfield>(u0md);
-  if (v.GetNBlocks() == 0) return;
-  UpdateFaceField<0>(umd, v, v0, gam0, gam1, beta_dt);
-  UpdateFaceField<1>(umd, v, v0, gam0, gam1, beta_dt);
-  UpdateFaceField<2>(umd, v, v0, gam0, gam1, beta_dt);
-}
-
 //----------------------------------------------------------------------------------------
 //! \brief Cell-centered value of face-field component d, interpolated linearly from the
 //!        two faces to the cell centroid (the midpoint except, e.g., for the radial
@@ -329,28 +315,6 @@ void FaceToCellBImpl(MeshData<Real> *md, IndexDomain domain) {
       });
 }
 
-void CalculateDivBImpl(MeshData<Real> *md) {
-  namespace ccbulk = cell_variables::cell_averaged::bulk;
-  namespace ffbulk = face_variables::face_averaged::bulk;
-  auto v = riot::MakePack<ffbulk::bfield, ccbulk::divb>(md);
-  if (v.GetNBlocks() == 0) return;
-  using lt = RiotUtils::LoopType<LoopConstraint::DifferentMemSpaces>;
-  auto idx_space =
-      lt::GetIndexSpace(IndexDomain::interior, 0, v.GetNBlocks(), md, TE::CC);
-  const auto d1 = idx_space.GetDelta(X1DIR);
-  const auto d2 = idx_space.GetDelta(X2DIR);
-  const auto d3 = idx_space.GetDelta(X3DIR);
-  RiotLoop::outer(
-      idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
-        auto &coords = v.GetCoordinates(b);
-        auto pv = RiotLoop::make_pack_view(idx_range, v);
-        RiotLoop::inner(idx_range, [&](const auto c) {
-          pv(ccbulk::divb(), c) = Divergence<ffbulk::bfield>(
-              coords, Index3(idx_range.GetKJI(c)), pv, c, d1, d2, d3);
-        });
-      });
-}
-
 template <int NDIM>
 Real MaxDivBImpl(MeshData<Real> *md) {
   namespace ccbulk = cell_variables::cell_averaged::bulk;
@@ -427,8 +391,15 @@ TaskStatus CalculateCornerEMF(MeshData<Real> *md, const Real dt) {
 //!        with E read from the edge fluxes of u (after flux correction).
 TaskStatus UpdateFaceFields(MeshData<Real> *umd, MeshData<Real> *u0md, const Real gam0,
                             const Real gam1, const Real beta_dt) {
-  if (umd->NumBlocks() == 0) return TaskStatus::complete;
-  UpdateFaceFieldsImpl(umd, u0md, gam0, gam1, beta_dt);
+  namespace ffbulk = face_variables::face_averaged::bulk;
+  using parthenon::PDOpt;
+  auto v = riot::MakePack<ffbulk::bfield>(umd, std::vector<int>{},
+                                          std::set<PDOpt>{PDOpt::WithFluxes});
+  auto v0 = riot::MakePack<ffbulk::bfield>(u0md);
+  if (v.GetNBlocks() == 0) return TaskStatus::complete;
+  UpdateFaceField<0>(umd, v, v0, gam0, gam1, beta_dt);
+  UpdateFaceField<1>(umd, v, v0, gam0, gam1, beta_dt);
+  UpdateFaceField<2>(umd, v, v0, gam0, gam1, beta_dt);
   return TaskStatus::complete;
 }
 
@@ -451,7 +422,27 @@ void FaceToCellB(MeshData<Real> *md, IndexDomain domain) {
 //----------------------------------------------------------------------------------------
 //! \fn  void Hydro::CalculateDivB
 //! \brief Discrete divergence of the face field in interior cells (ccbulk::divb).
-void CalculateDivB(MeshData<Real> *md) { CalculateDivBImpl(md); }
+void CalculateDivB(MeshData<Real> *md) {
+  namespace ccbulk = cell_variables::cell_averaged::bulk;
+  namespace ffbulk = face_variables::face_averaged::bulk;
+  auto v = riot::MakePack<ffbulk::bfield, ccbulk::divb>(md);
+  if (v.GetNBlocks() == 0) return;
+  using lt = RiotUtils::LoopType<LoopConstraint::DifferentMemSpaces>;
+  auto idx_space =
+      lt::GetIndexSpace(IndexDomain::interior, 0, v.GetNBlocks(), md, TE::CC);
+  const auto d1 = idx_space.GetDelta(X1DIR);
+  const auto d2 = idx_space.GetDelta(X2DIR);
+  const auto d3 = idx_space.GetDelta(X3DIR);
+  RiotLoop::outer(
+      idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
+        auto &coords = v.GetCoordinates(b);
+        auto pv = RiotLoop::make_pack_view(idx_range, v);
+        RiotLoop::inner(idx_range, [&](const auto c) {
+          pv(ccbulk::divb(), c) = Divergence<ffbulk::bfield>(
+              coords, Index3(idx_range.GetKJI(c)), pv, c, d1, d2, d3);
+        });
+      });
+}
 
 //----------------------------------------------------------------------------------------
 //! \fn  void Hydro::CalculateDivBMesh
