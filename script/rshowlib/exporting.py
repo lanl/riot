@@ -49,9 +49,10 @@ def configure_ffmpeg() -> None:
         mpl.rcParams["animation.ffmpeg_path"] = executable
 
 
-def save_figure(figure, destination: Path) -> None:
+def save_figure(figure, destination: Path, dpi=None) -> None:
     try:
-        figure.savefig(Path(destination))
+        options = {} if dpi is None else {"dpi": dpi}
+        figure.savefig(Path(destination), **options)
     except Exception as exc:
         raise RshowError(f"Could not save figure to {destination}: {exc}") from exc
 

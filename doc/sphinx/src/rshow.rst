@@ -71,6 +71,11 @@ Only blocks intersected by the selected plane are read from a cell-centered
 PHDF field. Slices on AMR block boundaries select one side consistently, so
 cells are not duplicated.
 
+Enable **Render slices in interactive 3-D** to place slices in their physical
+positions inside one three-dimensional axes. Use **Add**, **Update**, and
+**Remove** to manage the slice collection. Drag in the plot to rotate or zoom;
+the camera is retained while stepping through the same output series.
+
 Run comparison
 --------------
 
@@ -134,4 +139,86 @@ an MP4 movie through ffmpeg, or ``.gif`` for an animated GIF. MP4 output uses
 even-sized, fixed-resolution H.264 frames with ``yuv420p`` compatibility. A
 failed export removes its partial output and includes captured ffmpeg details
 in the error message.
+
+Embedding in another frontend
+-----------------------------
+
+``rshowlib.RshowViewer`` is the toolkit-independent state and orchestration
+API. Frontends should use it instead of reproducing the behavior of the Tk
+application. It owns the primary and comparison sessions, field selections,
+three-dimensional slice state, comparison frame matching, persistent value
+ranges, plot request construction, and renderer handoff. Scheduling playback,
+dialogs, progress reporting, and widget synchronization remain frontend
+responsibilities.
+
+For example::
+
+   viewer = rshowlib.RshowViewer()
+   viewer.open(dump_path)
+   viewer.select_primary("cons.rho")
+   viewer.set_slice(rshowlib.SlicePlane.XZ, position=0.0)
+   viewer.set_render_mode(rshowlib.RenderMode.SCENE_3D)
+   viewer.add_scene_slice(
+       rshowlib.SliceSpec(rshowlib.SlicePlane.YZ, position=0.0),
+       opacity=0.7,
+   )
+   viewer.open_comparison(other_dump_path)
+   viewer.set_comparison_mode(rshowlib.ComparisonMode.TIME)
+   viewer.configure(
+       style=rshowlib.PlotStyle(fast_render=True),
+       limits=rshowlib.AxisLimits(),
+   )
+   viewer.set_value_scale_locked(True)
+   result = viewer.render(renderer, figure, (canvas_width, canvas_height))
+
+Use ``viewer.slice_state`` to populate and step slice controls,
+``viewer.suggested_ranges()`` for automatic limit controls,
+``viewer.next_path(loop=True)`` from a frontend timer, and
+``viewer.comparison_paths_for(viewer.dump_info.neighboring_dumps)`` when
+calling ``rshowlib.export_movie``. ``viewer.session`` and
+``viewer.comparison_session`` remain available for incremental migration of
+existing integrations that already use ``RshowSession``.
+
+``viewer.scene_slices`` and ``viewer.camera`` expose serializable,
+frontend-neutral three-dimensional scene state. A frontend updates the camera
+from its canvas interaction callbacks with ``viewer.set_camera()``; the same
+state is consumed by still rendering and movie export. The
+``three_dimensional_scene_v1`` capability advertises this API.
+
+Three-dimensional sizing is controlled by ``PlotAppearance.layout`` rather
+than a frontend widget toolkit. Customize ``three_dimensional`` margins,
+``three_dimensional_zoom``, ``three_dimensional_colorbar_size``,
+``three_dimensional_colorbar_padding``, and ``three_dimensional_max_ticks`` to
+fit a host application's canvas. These controls are independent of the 1-D
+and 2-D layout settings.
+
+By default, ``three_dimensional_auto_zoom`` expands the scene on wide canvases
+up to ``three_dimensional_max_zoom`` while leaving square and compact canvases
+at ``three_dimensional_zoom``. Disable it when a frontend requires a fixed
+physical scene scale.
+
+``PlotAppearance.lighting`` applies inexpensive two-sided ambient and diffuse
+lighting to three-dimensional slices. Its world-space ``direction`` makes
+orthogonal planes visually distinct without changing the colorbar's mapping
+from values to colors. ``ambient`` and ``diffuse`` control the strength, and
+``enabled=False`` restores unlit colormap colors. The model uses one lighting
+calculation per plane, not per cell.
+
+After ``viewer.open()``, ``viewer.last_result_transition`` distinguishes a
+new result from another frame in the same PHDF series. For same-series frame
+changes, pass ``preserve_spatial_limits=True`` to
+``viewer.suggested_ranges()`` to retain spatial X/Y limits while refreshing
+the plotted value or color range. In one-dimensional plots, X is retained and
+the value-bearing Y range is refreshed. Use the default full automatic range
+for ``ResultTransition.NEW_RESULT``.
+
+The ``viewer_orchestration_v1`` entry in ``RSHOW_CAPABILITIES`` indicates that
+this API is available in an installed Riot bundle.
+
+``rshowlib.publication_appearance()`` returns the same publication-oriented
+fonts, inward ticks, top and right ticks, minor ticks, and scientific-number
+formatting used by the Tk frontend as a backend-neutral ``PlotAppearance``.
+Pass it as ``PlotStyle(appearance=rshowlib.publication_appearance())`` from any
+frontend. It does not mutate Matplotlib ``rcParams`` or other process-global
+state.
 

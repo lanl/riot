@@ -14,7 +14,7 @@
 """Matplotlib rendering onto a caller-owned figure."""
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import math
 import warnings
 
@@ -24,6 +24,7 @@ from matplotlib.font_manager import FontProperties
 from matplotlib.collections import LineCollection
 from matplotlib.lines import Line2D
 from matplotlib.transforms import Bbox
+from mpl_toolkits.mplot3d.art3d import Poly3DCollection
 import numpy as np
 from cycler import cycler
 
@@ -33,7 +34,10 @@ from .models import (
     PanelMargins,
     PlotDimension,
     PlotRequest,
+    RenderMode,
     RenderResult,
+    SceneSlice,
+    SliceSpec,
 )
 from .ranges import (
     coordinate_edges,
@@ -130,6 +134,31 @@ class RenderArtifacts:
 RenderCustomizer = Callable[[RenderArtifacts, PlotRequest], None]
 
 
+class _DepthSortedSceneCollection(Poly3DCollection):
+    def __init__(self, vertices, sort_parents, **kwargs):
+        super().__init__(vertices, **kwargs)
+        self._sort_parents = np.asarray(sort_parents, dtype=int)
+        self._zsortfunc = self._sort_with_parent_faces
+
+    def do_3d_projection(self):
+        depth = super().do_3d_projection()
+        self._antialiaseds = np.asarray(self._edgecolors2d)[:, 3] > 0.0
+        return depth
+
+    def _sort_with_parent_faces(self, projected_depths, axis=-1):
+        depths = np.asarray(
+            np.ma.filled(np.ma.mean(projected_depths, axis=axis), np.nan),
+            dtype=float,
+        )
+        finite = depths[np.isfinite(depths)]
+        scale = max(float(np.ptp(finite)) if finite.size else 0.0, 1.0)
+        epsilon = 1.0e-7 * scale
+        for index, parent in enumerate(self._sort_parents):
+            if parent >= 0:
+                depths[index] = depths[parent] - epsilon
+        return depths
+
+
 @dataclass(frozen=True)
 class _Context:
     font_size: float
@@ -169,10 +198,25 @@ class _Context:
     grid_alpha: float
     one_dimensional_margins: PanelMargins
     two_dimensional_margins: PanelMargins
+    three_dimensional_margins: PanelMargins
     title_y: float
     colorbar_size: float
     colorbar_padding: float
+    three_dimensional_zoom: float
+    three_dimensional_colorbar_size: float
+    three_dimensional_colorbar_padding: float
+    three_dimensional_max_ticks: int
     rasterize_mesh: bool
+    tick_direction: str
+    show_top_ticks: bool
+    show_right_ticks: bool
+    show_minor_ticks: bool
+    use_math_text: bool
+    scientific_limits: tuple[int, int]
+    lighting_enabled: bool
+    light_direction: tuple[float, float, float]
+    light_ambient: float
+    light_diffuse: float
 
 
 class RshowRenderer:
@@ -185,6 +229,48 @@ class RshowRenderer:
     def __init__(self, customizer: RenderCustomizer | None = None):
         self._customizer = customizer
         self._layout_memory = {}
+
+    @staticmethod
+    def zoom_3d_axis(axis, steps: float) -> bool:
+        """Zoom a Matplotlib 3-D axis by signed wheel/gesture steps."""
+        if getattr(axis, "name", None) != "3d" or not np.isfinite(steps):
+            return False
+        steps = float(np.clip(steps, -8.0, 8.0))
+        if steps == 0.0:
+            return False
+        scale = 0.85**steps
+        axis._zoom_data_limits(scale, scale, scale)
+        axis.stale = True
+        return True
+
+    @staticmethod
+    def zoom_3d_axis_to_rectangle(axis, bounds, direction="in", mode=None) -> bool:
+        """Apply rectangle zoom without moving scene slices out of view depth."""
+        if getattr(axis, "name", None) != "3d":
+            return False
+        axis._set_view_from_bbox(bounds, direction, mode)
+        positions = getattr(axis, "_rshow_slice_positions", ((), (), ()))
+        for get_limits, set_limits, values in zip(
+            (axis.get_xlim3d, axis.get_ylim3d, axis.get_zlim3d),
+            (axis.set_xlim3d, axis.set_ylim3d, axis.set_zlim3d),
+            positions,
+        ):
+            if not values:
+                continue
+            lower, upper = sorted(float(value) for value in get_limits())
+            span = upper - lower
+            minimum, maximum = min(values), max(values)
+            margin = max(span, maximum - minimum, 1.0) * 1.0e-9
+            if span < maximum - minimum + 2.0 * margin:
+                padding = max(maximum - minimum, 1.0) * 1.0e-9
+                lower, upper = minimum - padding, maximum + padding
+            elif lower + margin > minimum or upper - margin < maximum:
+                half_span = span / 2.0
+                center = (minimum + maximum) / 2.0
+                lower, upper = center - half_span, center + half_span
+            set_limits(lower, upper)
+        axis.stale = True
+        return True
 
     def render(
         self,
@@ -208,11 +294,19 @@ class RshowRenderer:
             context = self._context(
                 request, canvas_size, len(datasets) * len(selections)
             )
+            scene_mode = (
+                dataset.info.dimension is PlotDimension.THREE_D
+                and request.render_mode is RenderMode.SCENE_3D
+            )
             specs = [
                 {
                     "selection": selection,
                     "dataset": selected_dataset,
-                    "blocks": selected_dataset.select_blocks(selection),
+                    "blocks": (
+                        ()
+                        if scene_mode
+                        else selected_dataset.select_blocks(selection)
+                    ),
                     "primary": selection is request.primary,
                     "run": run,
                 }
@@ -222,7 +316,11 @@ class RshowRenderer:
             figure.clear()
             figure.patch.set_facecolor(context.figure_background)
             title = self._title(datasets, request)
-            if dataset.info.dimension is PlotDimension.ONE_D:
+            if scene_mode:
+                axes, colorbars = self._render_3d(
+                    figure, request, specs, context, len(datasets) == 2
+                )
+            elif dataset.info.dimension is PlotDimension.ONE_D:
                 axes, colorbars = self._render_1d(
                     figure, request, specs, context, len(datasets) == 2
                 )
@@ -283,6 +381,9 @@ class RshowRenderer:
         colors = appearance.colors
         grid = appearance.grid
         layout = appearance.layout
+        ticks = appearance.ticks
+        numbers = appearance.numbers
+        lighting = appearance.lighting
 
         if not colors.line_palette:
             raise InvalidStyleError("colors.line_palette must not be empty")
@@ -318,16 +419,83 @@ class RshowRenderer:
         two_dimensional_margins = self._validate_margins(
             "layout.two_dimensional", layout.two_dimensional
         )
+        three_dimensional_margins = self._validate_margins(
+            "layout.three_dimensional", layout.three_dimensional
+        )
         title_y = self._finite("layout.title_y", layout.title_y)
         colorbar_size = self._positive("layout.colorbar_size", layout.colorbar_size)
         colorbar_padding = self._nonnegative(
             "layout.colorbar_padding", layout.colorbar_padding
         )
+        three_dimensional_zoom = self._positive(
+            "layout.three_dimensional_zoom", layout.three_dimensional_zoom
+        )
+        three_dimensional_max_zoom = self._positive(
+            "layout.three_dimensional_max_zoom",
+            layout.three_dimensional_max_zoom,
+        )
+        if three_dimensional_max_zoom < three_dimensional_zoom:
+            raise InvalidStyleError(
+                "layout.three_dimensional_max_zoom must be at least three_dimensional_zoom"
+            )
+        if layout.three_dimensional_auto_zoom and canvas_size:
+            canvas_aspect = max(float(canvas_size[0]), 1.0) / max(
+                float(canvas_size[1]), 1.0
+            )
+            three_dimensional_zoom = min(
+                three_dimensional_max_zoom,
+                three_dimensional_zoom * max(1.0, canvas_aspect / 1.35),
+            )
+        three_dimensional_colorbar_size = self._positive(
+            "layout.three_dimensional_colorbar_size",
+            layout.three_dimensional_colorbar_size,
+        )
+        three_dimensional_colorbar_padding = self._nonnegative(
+            "layout.three_dimensional_colorbar_padding",
+            layout.three_dimensional_colorbar_padding,
+        )
+        if (
+            not isinstance(layout.three_dimensional_max_ticks, int)
+            or layout.three_dimensional_max_ticks < 2
+        ):
+            raise InvalidStyleError(
+                "layout.three_dimensional_max_ticks must be an integer of at least 2"
+            )
+        try:
+            light_direction = np.asarray(lighting.direction, dtype=float)
+        except (TypeError, ValueError) as exc:
+            raise InvalidStyleError(
+                "lighting.direction must contain three finite numbers"
+            ) from exc
+        if light_direction.shape != (3,) or not np.isfinite(light_direction).all():
+            raise InvalidStyleError(
+                "lighting.direction must contain three finite numbers"
+            )
+        light_norm = float(np.linalg.norm(light_direction))
+        if light_norm == 0.0:
+            raise InvalidStyleError("lighting.direction must not be zero")
+        light_direction = tuple(light_direction / light_norm)
+        light_ambient = self._nonnegative("lighting.ambient", lighting.ambient)
+        light_diffuse = self._nonnegative("lighting.diffuse", lighting.diffuse)
+        if light_ambient + light_diffuse > 1.0:
+            raise InvalidStyleError(
+                "lighting.ambient + lighting.diffuse must not exceed 1"
+            )
 
         if grid.axis not in {"x", "y", "both"}:
             raise InvalidStyleError("grid.axis must be 'x', 'y', or 'both'")
         if grid.which not in {"major", "minor", "both"}:
             raise InvalidStyleError("grid.which must be 'major', 'minor', or 'both'")
+        if ticks.direction not in {"in", "out", "inout"}:
+            raise InvalidStyleError("ticks.direction must be 'in', 'out', or 'inout'")
+        if (
+            len(numbers.scientific_limits) != 2
+            or not all(isinstance(value, int) for value in numbers.scientific_limits)
+            or numbers.scientific_limits[0] >= numbers.scientific_limits[1]
+        ):
+            raise InvalidStyleError(
+                "numbers.scientific_limits must be two increasing integers"
+            )
         grid_line_width = self._positive("grid.line_width", grid.line_width) * scale
         grid_alpha = self._finite("grid.alpha", grid.alpha)
         if not 0.0 <= grid_alpha <= 1.0:
@@ -440,10 +608,25 @@ class RshowRenderer:
             grid_alpha,
             one_dimensional_margins,
             two_dimensional_margins,
+            three_dimensional_margins,
             title_y,
             colorbar_size,
             colorbar_padding,
+            three_dimensional_zoom,
+            three_dimensional_colorbar_size,
+            three_dimensional_colorbar_padding,
+            layout.three_dimensional_max_ticks,
             bool(appearance.rasterize_mesh),
+            ticks.direction,
+            bool(ticks.show_top),
+            bool(ticks.show_right),
+            bool(ticks.show_minor),
+            bool(numbers.use_math_text),
+            tuple(numbers.scientific_limits),
+            bool(lighting.enabled),
+            light_direction,
+            light_ambient,
+            light_diffuse,
         )
 
     def _validate_color(self, name, color):
@@ -501,11 +684,12 @@ class RshowRenderer:
             rows, columns = panel_grid(
                 count, request.style.panel_layout, width / max(height, 0.1)
             )
-        margins = (
-            context.one_dimensional_margins
-            if dimension is PlotDimension.ONE_D
-            else context.two_dimensional_margins
-        )
+        if dimension is PlotDimension.ONE_D:
+            margins = context.one_dimensional_margins
+        elif dimension is PlotDimension.THREE_D:
+            margins = context.three_dimensional_margins
+        else:
+            margins = context.two_dimensional_margins
         return (
             rows,
             columns,
@@ -811,6 +995,229 @@ class RshowRenderer:
             self.refresh_rasters(figure)
         return axes, colorbars
 
+    def _render_3d(self, figure, request, specs, context, comparing):
+        rows, columns, grid = self._grid(
+            figure, len(specs), request, PlotDimension.THREE_D, context, comparing
+        )
+        scene_slices = tuple(item for item in request.scene_slices if item.visible)
+        if not scene_slices:
+            scene_slices = (SceneSlice(request.primary.slice_spec or SliceSpec()),)
+        prepared = []
+        for spec in specs:
+            slice_groups = []
+            for scene_slice in scene_slices:
+                selection = replace(
+                    spec["selection"], slice_spec=scene_slice.spec
+                )
+                if hasattr(spec["dataset"], "slice_data"):
+                    blocks = spec["dataset"].slice_data(selection)
+                else:
+                    raise RenderError("Dataset does not provide 3-D slice geometry")
+                slice_groups.append((scene_slice, selection, blocks))
+            prepared.append((spec, tuple(slice_groups)))
+
+        axes, colorbars = [], []
+        for panel_index, (spec, slice_groups) in enumerate(prepared):
+            row, column = divmod(panel_index, columns)
+            axis = self._new_axis(
+                figure, grid[row, column], context, projection="3d"
+            )
+            axes.append(axis)
+            selection = spec["selection"]
+            group_blocks = tuple(
+                block.values
+                for candidate, candidate_groups in prepared
+                if candidate["selection"] == selection
+                for _scene_slice, _slice_selection, blocks in candidate_groups
+                for block in blocks
+            )
+            norm = self._norm(
+                group_blocks, request, spec["primary"], selection
+            )
+            mappable = mpl.cm.ScalarMappable(norm=norm, cmap=context.colormap)
+            scene_vertices = []
+            scene_colors = []
+            scene_edgecolors = []
+            scene_sort_parents = []
+            scene_antialiased = []
+            slice_positions = [set(), set(), set()]
+            for scene_slice, _slice_selection, blocks in slice_groups:
+                for block in blocks:
+                    slice_positions[block.normal_axis].add(float(block.position))
+                    horizontal, vertical = np.meshgrid(
+                        block.horizontal_edges,
+                        block.vertical_edges,
+                    )
+                    coordinates = [
+                        np.full(horizontal.shape, block.position, dtype=float)
+                        for _ in range(3)
+                    ]
+                    coordinates[block.horizontal_axis] = horizontal
+                    coordinates[block.vertical_axis] = vertical
+                    colors = context.colormap(norm(block.values))
+                    colors[..., 3] *= scene_slice.opacity
+                    colors = self._light_3d_colors(
+                        colors, block.normal_axis, context
+                    )
+                    vertices, facecolors = self._surface_faces(coordinates, colors)
+                    face_offset = len(scene_vertices)
+                    scene_vertices.extend(vertices)
+                    scene_colors.extend(facecolors)
+                    scene_edgecolors.extend(
+                        np.zeros((len(vertices), 4), dtype=float)
+                    )
+                    scene_sort_parents.extend((-1,) * len(vertices))
+                    scene_antialiased.extend((False,) * len(vertices))
+                    if request.style.show_block_outlines:
+                        outline_segments, outline_parents = self._outline_segments(
+                            coordinates
+                        )
+                        outline_color = np.asarray(
+                            mcolors.to_rgba(context.block_outline_color), dtype=float
+                        )
+                        outline_color[3] *= scene_slice.opacity
+                        scene_vertices.extend(outline_segments)
+                        scene_colors.extend(
+                            np.zeros((len(outline_segments), 4), dtype=float)
+                        )
+                        scene_edgecolors.extend(
+                            np.repeat(
+                                outline_color[None, :], len(outline_segments), axis=0
+                            )
+                        )
+                        scene_sort_parents.extend(
+                            face_offset + parent for parent in outline_parents
+                        )
+                        scene_antialiased.extend((True,) * len(outline_segments))
+            if scene_vertices:
+                surfaces = _DepthSortedSceneCollection(
+                    scene_vertices,
+                    scene_sort_parents,
+                    facecolors=np.asarray(scene_colors),
+                    edgecolors=np.asarray(scene_edgecolors),
+                    linewidths=context.block_outline_width,
+                    antialiaseds=np.asarray(scene_antialiased),
+                    shade=False,
+                    zsort="average",
+                    axlim_clip=True,
+                )
+                surfaces.set_clip_on(False)
+                surfaces.set_rasterized(context.rasterize_mesh)
+                axis.add_collection3d(surfaces)
+            axis._rshow_slice_positions = tuple(
+                tuple(sorted(values)) for values in slice_positions
+            )
+            self._set_3d_bounds(axis, spec["dataset"], request)
+            axis.set_xlabel("x")
+            axis.set_ylabel("y")
+            axis.set_zlabel("z")
+            axis.locator_params(
+                axis="both", nbins=context.three_dimensional_max_ticks
+            )
+            axis.zaxis.set_major_locator(
+                mpl.ticker.MaxNLocator(context.three_dimensional_max_ticks)
+            )
+            if request.style.equal_aspect:
+                extents = tuple(
+                    limits[1] - limits[0]
+                    for limits in (axis.get_xlim3d(), axis.get_ylim3d(), axis.get_zlim3d())
+                )
+                axis.set_box_aspect(
+                    extents, zoom=context.three_dimensional_zoom
+                )
+            camera = request.camera
+            try:
+                axis.view_init(camera.elevation, camera.azimuth, camera.roll)
+            except TypeError:
+                axis.view_init(camera.elevation, camera.azimuth)
+            if comparing and row == 0:
+                axis.set_title(self._run_header(spec["dataset"], spec["run"]))
+            if not comparing or spec["run"] == 1:
+                colorbar = figure.colorbar(
+                    mappable,
+                    ax=axis,
+                    fraction=context.three_dimensional_colorbar_size,
+                    pad=context.three_dimensional_colorbar_padding,
+                )
+                colorbar.set_label(selection.variable)
+                colorbars.append(colorbar)
+        return axes, colorbars
+
+    @staticmethod
+    def _surface_faces(coordinates, colors):
+        x, y, z = (np.asarray(values) for values in coordinates)
+        vertices = np.stack(
+            (
+                np.stack((x[:-1, :-1], y[:-1, :-1], z[:-1, :-1]), axis=-1),
+                np.stack((x[:-1, 1:], y[:-1, 1:], z[:-1, 1:]), axis=-1),
+                np.stack((x[1:, 1:], y[1:, 1:], z[1:, 1:]), axis=-1),
+                np.stack((x[1:, :-1], y[1:, :-1], z[1:, :-1]), axis=-1),
+            ),
+            axis=-2,
+        )
+        expected = vertices.shape[:2]
+        if colors.shape[:2] != expected:
+            raise RenderError(
+                f"3-D surface colors have shape {colors.shape[:2]}; expected {expected}"
+            )
+        return vertices.reshape(-1, 4, 3), colors.reshape(-1, 4)
+
+    @staticmethod
+    def _light_3d_colors(colors, normal_axis, context):
+        if not context.lighting_enabled:
+            return colors
+        intensity = context.light_ambient + context.light_diffuse * abs(
+            context.light_direction[normal_axis]
+        )
+        lit = np.array(colors, copy=True)
+        lit[..., :3] *= intensity
+        return lit
+
+    @staticmethod
+    def _outline_segments(coordinates):
+        x, y, z = coordinates
+        rows, columns = x.shape[0] - 1, x.shape[1] - 1
+        paths = (
+            (
+                np.column_stack((x[0, :], y[0, :], z[0, :])),
+                tuple(range(columns)),
+            ),
+            (
+                np.column_stack((x[-1, :], y[-1, :], z[-1, :])),
+                tuple((rows - 1) * columns + column for column in range(columns)),
+            ),
+            (
+                np.column_stack((x[:, 0], y[:, 0], z[:, 0])),
+                tuple(row * columns for row in range(rows)),
+            ),
+            (
+                np.column_stack((x[:, -1], y[:, -1], z[:, -1])),
+                tuple(row * columns + columns - 1 for row in range(rows)),
+            ),
+        )
+        return (
+            tuple(
+                path[index : index + 2]
+                for path, _parents in paths
+                for index in range(len(path) - 1)
+            ),
+            tuple(parent for _path, parents in paths for parent in parents),
+        )
+
+    @staticmethod
+    def _set_3d_bounds(axis, dataset, request):
+        bounds = []
+        for coordinate_axis in range(3):
+            edges = dataset.coordinate_edges(coordinate_axis)
+            bounds.append((float(np.nanmin(edges)), float(np.nanmax(edges))))
+        camera = request.camera
+        for setter, automatic, selected in (
+            (axis.set_xlim3d, bounds[0], camera.x_limits),
+            (axis.set_ylim3d, bounds[1], camera.y_limits),
+            (axis.set_zlim3d, bounds[2], camera.z_limits),
+        ):
+            setter(*(automatic if selected is None else selected))
+
     @staticmethod
     def _plane_edges(dataset, selection):
         if hasattr(dataset, "plane_edges"):
@@ -844,7 +1251,15 @@ class RshowRenderer:
             title = datasets[0].path.name
             if datasets[0].info.time is not None:
                 title += f"    t = {datasets[0].info.time:.3e} s"
-        if datasets[0].info.dimension is PlotDimension.THREE_D:
+        if (
+            datasets[0].info.dimension is PlotDimension.THREE_D
+            and request.render_mode is RenderMode.SCENE_3D
+        ):
+            count = max(
+                1, len(tuple(item for item in request.scene_slices if item.visible))
+            )
+            title += f"    {count} slice{'s' if count != 1 else ''}"
+        elif datasets[0].info.dimension is PlotDimension.THREE_D:
             slice_spec = request.primary.slice_spec
             if slice_spec is not None and slice_spec.position is not None:
                 title += f"    {slice_spec.plane.value} @ {slice_spec.position:.6g}"
@@ -933,13 +1348,25 @@ class RshowRenderer:
                 ):
                     break
                 title_artist.set_fontsize(title_artist.get_fontsize() * 0.9)
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore", UserWarning)
-                figure.tight_layout(
-                    rect=(0.02, 0.02, 0.98, context.title_y - 0.03), pad=0.6
-                )
+            if not any(getattr(axis, "name", None) == "3d" for axis in axes):
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore", UserWarning)
+                    figure.tight_layout(
+                        rect=(0.02, 0.02, 0.98, context.title_y - 0.03), pad=0.6
+                    )
+                self._fit_inset_colorbars(figure, axes, colorbars)
             size = tuple(round(value, 3) for value in figure.get_size_inches())
-            structure = (id(figure), len(axes), len(colorbars), size)
+            projections = tuple(getattr(axis, "name", None) for axis in axes)
+            axis_layout = tuple(
+                (axis.get_xlabel(), axis.get_ylabel()) for axis in axes
+            )
+            structure = (
+                id(figure),
+                projections,
+                axis_layout,
+                len(colorbars),
+                size,
+            )
             positions = [axis.get_position().frozen() for axis in axes]
             remembered = self._layout_memory.get(structure)
             if remembered is not None:
@@ -960,9 +1387,44 @@ class RshowRenderer:
                 axis.set_position(position)
         return title_artist
 
+    @staticmethod
+    def _fit_inset_colorbars(figure, axes, colorbars):
+        if not colorbars:
+            return
+        for _ in range(3):
+            figure.canvas.draw()
+            renderer = figure.canvas.get_renderer()
+            target_right = figure.bbox.x1 - max(6.0, 0.01 * figure.bbox.width)
+            adjusted = False
+            for colorbar in colorbars:
+                overflow = colorbar.ax.get_tightbbox(renderer).x1 - target_right
+                if overflow <= 0.5:
+                    continue
+                parent = next(
+                    (axis for axis in axes if colorbar.ax in axis.child_axes),
+                    None,
+                )
+                if parent is None:
+                    continue
+                position = parent.get_position().frozen()
+                reduction = overflow / figure.bbox.width
+                width = position.width - reduction
+                if width <= 0.05:
+                    continue
+                parent.set_position(
+                    Bbox.from_bounds(position.x0, position.y0, width, position.height)
+                )
+                adjusted = True
+            if not adjusted:
+                break
+
     def _style_data_axis(self, axis, context):
         axis.set_facecolor(context.axes_background)
         axis.set_prop_cycle(cycler(color=context.line_palette))
+        if context.show_minor_ticks:
+            axis.minorticks_on()
+        else:
+            axis.minorticks_off()
         axis.tick_params(
             axis="both",
             which="major",
@@ -971,6 +1433,9 @@ class RshowRenderer:
             labelsize=context.tick_label_size,
             length=context.major_tick_length,
             width=context.major_tick_width,
+            direction=context.tick_direction,
+            top=context.show_top_ticks,
+            right=context.show_right_ticks,
         )
         axis.tick_params(
             axis="both",
@@ -979,7 +1444,19 @@ class RshowRenderer:
             labelcolor=context.tick_color,
             length=context.minor_tick_length,
             width=context.minor_tick_width,
+            direction=context.tick_direction,
+            top=context.show_top_ticks,
+            right=context.show_right_ticks,
         )
+        axis_objects = [axis.xaxis, axis.yaxis]
+        if hasattr(axis, "zaxis"):
+            axis_objects.append(axis.zaxis)
+        for axis_object in axis_objects:
+            formatter = axis_object.get_major_formatter()
+            if hasattr(formatter, "set_useMathText"):
+                formatter.set_useMathText(context.use_math_text)
+            if hasattr(formatter, "set_powerlimits"):
+                formatter.set_powerlimits(context.scientific_limits)
         for spine in axis.spines.values():
             spine.set_color(context.spine_color)
             spine.set_linewidth(context.spine_width)

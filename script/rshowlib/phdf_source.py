@@ -14,6 +14,7 @@
 """PHDF discovery and field selection without GUI dependencies."""
 
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
@@ -43,6 +44,17 @@ SLICE_AXES = {
 }
 AXIS_NAMES = ("x", "y", "z")
 BLOCK_CACHE_SIZE = 8
+
+
+@dataclass(frozen=True)
+class SliceBlockData:
+    values: np.ndarray
+    horizontal_edges: np.ndarray
+    vertical_edges: np.ndarray
+    horizontal_axis: int
+    vertical_axis: int
+    normal_axis: int
+    position: float
 
 
 class PhdfReader(Protocol):
@@ -230,10 +242,10 @@ class DumpDataset:
 
     def slice_bounds(self, plane: SlicePlane) -> tuple[float, float, float]:
         normal = SLICE_AXES[plane][2]
-        coordinates = self.coordinates(normal)
-        low = float(np.nanmin(coordinates))
-        high = float(np.nanmax(coordinates))
-        differences = np.abs(np.diff(coordinates, axis=-1)).ravel()
+        edges = self.coordinate_edges(normal)
+        low = float(np.nanmin(edges))
+        high = float(np.nanmax(edges))
+        differences = np.abs(np.diff(edges, axis=-1)).ravel()
         differences = differences[np.isfinite(differences) & (differences > 0)]
         step = float(differences.min()) if differences.size else max(high - low, 1.0)
         return low, high, step
@@ -318,6 +330,26 @@ class DumpDataset:
                 for block, _ in self._slice_selection(spec)
             )
         return tuple(zip(self.coordinate_edges(0), self.coordinate_edges(1)))
+
+    def slice_data(self, selection: FieldSelection) -> tuple[SliceBlockData, ...]:
+        if self._dimension is not PlotDimension.THREE_D:
+            raise InvalidSelectionError("3-D slice data requires a three-dimensional dump")
+        spec = self._resolved_slice(selection.slice_spec)
+        horizontal, vertical, normal = self.plane_axes(spec)
+        blocks = self.select_blocks(selection)
+        edges = self.plane_edges(selection)
+        return tuple(
+            SliceBlockData(
+                values,
+                horizontal_edges,
+                vertical_edges,
+                horizontal,
+                vertical,
+                normal,
+                float(spec.position),
+            )
+            for values, (horizontal_edges, vertical_edges) in zip(blocks, edges)
+        )
 
     def axis_labels(self, selection: FieldSelection) -> tuple[str, str]:
         if self._dimension is PlotDimension.ONE_D:

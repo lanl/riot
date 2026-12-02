@@ -41,10 +41,25 @@ class SlicePlane(Enum):
     YZ = "yz"
 
 
+class RenderMode(Enum):
+    SLICE_2D = "slice_2d"
+    SCENE_3D = "scene_3d"
+
+
 class PanelLayout(Enum):
     AUTO = "auto"
     HORIZONTAL = "horizontal"
     VERTICAL = "vertical"
+
+
+class ComparisonMode(Enum):
+    TIME = "time"
+    INDEX = "index"
+
+
+class ResultTransition(Enum):
+    NEW_RESULT = "new_result"
+    SAME_SERIES = "same_series"
 
 
 @dataclass(frozen=True)
@@ -52,6 +67,31 @@ class SliceSpec:
     plane: SlicePlane = SlicePlane.XY
     position: float | None = None
     swap_axes: bool = False
+
+
+@dataclass(frozen=True)
+class SliceState:
+    spec: SliceSpec
+    minimum: float
+    maximum: float
+    step: float
+
+
+@dataclass(frozen=True)
+class SceneSlice:
+    spec: SliceSpec
+    opacity: float = 1.0
+    visible: bool = True
+
+
+@dataclass(frozen=True)
+class CameraState:
+    elevation: float = 30.0
+    azimuth: float = -60.0
+    roll: float = 0.0
+    x_limits: tuple[float, float] | None = None
+    y_limits: tuple[float, float] | None = None
+    z_limits: tuple[float, float] | None = None
 
 
 @dataclass(frozen=True)
@@ -156,6 +196,43 @@ class PlotLayoutStyle:
     title_y: float = 0.985
     colorbar_size: float = 0.04
     colorbar_padding: float = 0.03
+    three_dimensional: PanelMargins = field(
+        default_factory=lambda: PanelMargins(0.04, 0.88, 0.04, 0.93, 0.32, 0.14)
+    )
+    three_dimensional_zoom: float = 1.0
+    three_dimensional_auto_zoom: bool = True
+    three_dimensional_max_zoom: float = 1.25
+    three_dimensional_colorbar_size: float = 0.025
+    three_dimensional_colorbar_padding: float = 0.22
+    three_dimensional_max_ticks: int = 4
+
+
+@dataclass(frozen=True)
+class TickStyle:
+    """Tick direction, placement, and minor-tick visibility."""
+
+    direction: str = "out"
+    show_top: bool = False
+    show_right: bool = False
+    show_minor: bool = False
+
+
+@dataclass(frozen=True)
+class NumberFormatStyle:
+    """Axis-number formatting independent of a frontend toolkit."""
+
+    use_math_text: bool = False
+    scientific_limits: tuple[int, int] = (-5, 6)
+
+
+@dataclass(frozen=True)
+class PlotLightingStyle:
+    """Cheap world-space lighting for three-dimensional slice planes."""
+
+    enabled: bool = True
+    direction: tuple[float, float, float] = (1.0, -1.5, 2.0)
+    ambient: float = 0.6
+    diffuse: float = 0.4
 
 
 @dataclass(frozen=True)
@@ -168,6 +245,28 @@ class PlotAppearance:
     grid: GridStyle = field(default_factory=GridStyle)
     layout: PlotLayoutStyle = field(default_factory=PlotLayoutStyle)
     rasterize_mesh: bool = True
+    ticks: TickStyle = field(default_factory=TickStyle)
+    numbers: NumberFormatStyle = field(default_factory=NumberFormatStyle)
+    lighting: PlotLightingStyle = field(default_factory=PlotLightingStyle)
+
+
+def publication_appearance() -> PlotAppearance:
+    """Return the backend-neutral publication appearance used by rshow."""
+
+    return PlotAppearance(
+        typography=PlotTypography(
+            font_family=("STIXGeneral", "Times New Roman", "DejaVu Serif"),
+            title_size=14.0,
+            axis_label_size=14.0,
+            tick_label_size=13.0,
+            colorbar_label_size=14.0,
+            colorbar_tick_size=13.0,
+        ),
+        ticks=TickStyle(
+            direction="in", show_top=True, show_right=True, show_minor=True
+        ),
+        numbers=NumberFormatStyle(use_math_text=True, scientific_limits=(-3, 4)),
+    )
 
 
 @dataclass(frozen=True)
@@ -191,6 +290,9 @@ class PlotRequest:
     limits: AxisLimits = field(default_factory=AxisLimits)
     style: PlotStyle = field(default_factory=PlotStyle)
     value_ranges: tuple[tuple[FieldSelection, float, float], ...] = ()
+    render_mode: RenderMode = RenderMode.SLICE_2D
+    scene_slices: tuple[SceneSlice, ...] = ()
+    camera: CameraState = field(default_factory=CameraState)
 
 
 @dataclass(frozen=True)

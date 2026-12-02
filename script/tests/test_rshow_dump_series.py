@@ -1,0 +1,121 @@
+from pathlib import Path
+import tempfile
+import unittest
+
+import numpy as np
+
+from rshowlib import RshowSession, neighboring_dumps, phdf_series_key
+
+
+class Node:
+    def __init__(self, shape):
+        self.shape = shape
+
+
+class FileHandle(dict):
+    def close(self):
+        pass
+
+
+class FakeReader:
+    NumBlocks = 1
+    x = np.array([[0.5, 1.5]])
+    y = np.array([[0.0]])
+    Time = 0.0
+
+    def __init__(self, variable):
+        self.Variables = [variable]
+        self._variable = variable
+        self.fid = FileHandle({variable: Node((1, 1, 1, 2))})
+
+    def Get(self, name, flatten=False):
+        if name != self._variable:
+            raise KeyError(name)
+        return np.array([[1.0, 2.0]])
+
+
+class DumpSeriesTests(unittest.TestCase):
+    def setUp(self):
+        self.temporary_directory = tempfile.TemporaryDirectory()
+        self.directory = Path(self.temporary_directory.name).resolve()
+
+    def tearDown(self):
+        self.temporary_directory.cleanup()
+
+    def touch(self, *names):
+        paths = []
+        for name in names:
+            path = self.directory / name
+            path.touch()
+            paths.append(path)
+        return paths
+
+    def test_series_key_preserves_dotted_basename_and_special_frames(self):
+        self.assertEqual(
+            phdf_series_key(Path("my.problem.out1.00000.phdf")),
+            "my.problem.out1",
+        )
+        self.assertEqual(phdf_series_key(Path("problem.out1.final.phdf")), "problem.out1")
+        self.assertEqual(phdf_series_key(Path("problem.out1.now.phdf")), "problem.out1")
+        self.assertIsNone(phdf_series_key(Path("snapshot.phdf")))
+        self.assertIsNone(phdf_series_key(Path("problem.out1.latest.phdf")))
+        self.assertIsNone(phdf_series_key(Path("problem.out1.00000.hdf5")))
+
+    def test_neighbors_include_only_same_series_and_are_sorted(self):
+        current, next_frame, final_frame, now_frame, *_ = self.touch(
+            "problem.out1.00000.phdf",
+            "problem.out1.00001.phdf",
+            "problem.out1.final.phdf",
+            "problem.out1.now.phdf",
+            "problem.out2.00000.phdf",
+            "different.out1.00000.phdf",
+        )
+        expected = tuple(sorted((current, next_frame, final_frame, now_frame)))
+        self.assertEqual(neighboring_dumps(current), expected)
+        self.assertEqual(len(neighboring_dumps(current)), len(set(neighboring_dumps(current))))
+
+    def test_dotted_basename_groups_correctly(self):
+        current, next_frame, unrelated = self.touch(
+            "my.problem.out1.00000.phdf",
+            "my.problem.out1.00001.phdf",
+            "my.other.out1.00000.phdf",
+        )
+        self.assertEqual(neighboring_dumps(current), (current, next_frame))
+        self.assertNotIn(unrelated, neighboring_dumps(current))
+
+    def test_unrecognized_filename_returns_only_resolved_current_path(self):
+        current, _other = self.touch("snapshot.phdf", "other.out1.00000.phdf")
+        self.assertEqual(neighboring_dumps(current), (current,))
+
+    def test_valid_current_path_is_included_even_if_not_yet_present(self):
+        current = self.directory / "problem.out1.00002.phdf"
+        self.touch("problem.out1.00000.phdf")
+        self.assertIn(current, neighboring_dumps(current))
+
+    def test_session_steps_only_within_opened_stream(self):
+        out1_first, out1_second, out2_first = self.touch(
+            "problem.out1.00000.phdf",
+            "problem.out1.00001.phdf",
+            "problem.out2.00000.phdf",
+        )
+        opened = []
+
+        def reader_factory(path):
+            opened.append(path)
+            variable = "out1_field" if ".out1." in path.name else "out2_field"
+            return FakeReader(variable)
+
+        with RshowSession(reader_factory) as session:
+            info = session.open(out1_first)
+            self.assertEqual(info.neighboring_dumps, (out1_first, out1_second))
+            self.assertEqual(info.variables[0].name, "out1_field")
+            session.step(1)
+            self.assertEqual(session.dump_info.path, out1_second)
+            session.step(1)
+            self.assertEqual(session.dump_info.path, out1_second)
+        self.assertEqual(opened, [out1_first, out1_second, out1_second])
+        self.assertNotIn(out2_first, opened)
+
+
+if __name__ == "__main__":
+    unittest.main()
