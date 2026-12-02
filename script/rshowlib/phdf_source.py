@@ -1,3 +1,16 @@
+#========================================================================================
+# (C) (or copyright) 2026-2026. Triad National Security, LLC. All rights reserved.
+#
+# This program was produced under U.S. Government contract 89233218CNA000001 for Los
+# Alamos National Laboratory (LANL), which is operated by Triad National Security, LLC
+# for the U.S. Department of Energy/National Nuclear Security Administration. All rights
+# in the program are reserved by Triad National Security, LLC, and the U.S. Department
+# of Energy/National Nuclear Security Administration. The Government is granted for
+# itself and others acting on its behalf a nonexclusive, paid-up, irrevocable worldwide
+# license in this material to reproduce, prepare derivative works, distribute copies to
+# the public, perform publicly and display publicly, and to permit others to do so.
+#========================================================================================
+
 """PHDF discovery and field selection without GUI dependencies."""
 
 from collections.abc import Callable, Sequence
@@ -6,7 +19,13 @@ from typing import Protocol
 
 import numpy as np
 
-from .errors import DumpOpenError, InvalidSelectionError, NoPlottableVariablesError, PhdfDependencyError, UnknownVariableError
+from .errors import (
+    DumpOpenError,
+    InvalidSelectionError,
+    NoPlottableVariablesError,
+    PhdfDependencyError,
+    UnknownVariableError,
+)
 from .models import (
     DumpInfo,
     FieldSelection,
@@ -16,7 +35,6 @@ from .models import (
     VariableInfo,
 )
 from .ranges import coordinate_edges
-
 
 SLICE_AXES = {
     SlicePlane.XY: (0, 1, 2),
@@ -99,7 +117,11 @@ def plottable_variables(reader: PhdfReader) -> tuple[str, ...]:
         name = raw_name.decode() if isinstance(raw_name, bytes) else str(raw_name)
         try:
             shape = getattr(reader.fid[name], "shape", None)
-            if shape is None or len(shape) < 3 or int(shape[0]) != int(reader.NumBlocks):
+            if (
+                shape is None
+                or len(shape) < 3
+                or int(shape[0]) != int(reader.NumBlocks)
+            ):
                 continue
         except (KeyError, TypeError, ValueError, AttributeError):
             continue
@@ -108,14 +130,18 @@ def plottable_variables(reader: PhdfReader) -> tuple[str, ...]:
 
 
 class DumpDataset:
-    def __init__(self, path: Path, reader_factory: PhdfReaderFactory = default_reader_factory):
+    def __init__(
+        self, path: Path, reader_factory: PhdfReaderFactory = default_reader_factory
+    ):
         self.path = Path(path).expanduser().resolve()
         self._reader = None
         try:
             self._reader = reader_factory(self.path)
             names = plottable_variables(self._reader)
             if not names:
-                raise NoPlottableVariablesError(f"No plottable fields found in {self.path.name}")
+                raise NoPlottableVariablesError(
+                    f"No plottable fields found in {self.path.name}"
+                )
             self._dimension = self._infer_dimension()
             self._variables = tuple(self._make_variable_info(name) for name in names)
             self._block_cache = {}
@@ -176,7 +202,9 @@ class DumpDataset:
 
     def coordinates(self, axis: int) -> np.ndarray:
         if axis not in (0, 1, 2):
-            raise InvalidSelectionError(f"Coordinate axis must be 0, 1, or 2; got {axis}")
+            raise InvalidSelectionError(
+                f"Coordinate axis must be 0, 1, or 2; got {axis}"
+            )
         try:
             return np.asarray(getattr(self._reader, AXIS_NAMES[axis]))
         except AttributeError as exc:
@@ -214,7 +242,9 @@ class DumpDataset:
         try:
             return next(info for info in self._variables if info.name == name)
         except StopIteration as exc:
-            raise UnknownVariableError(f"Variable '{name}' is absent from {self.path.name}") from exc
+            raise UnknownVariableError(
+                f"Variable '{name}' is absent from {self.path.name}"
+            ) from exc
 
     def select_blocks(self, selection: FieldSelection) -> tuple[np.ndarray, ...]:
         info = self.variable_info(selection.variable)
@@ -223,7 +253,9 @@ class DumpDataset:
                 f"{selection.variable} needs {len(info.selectable_shape)} selector index/indices; "
                 f"received {len(selection.indices)}"
             )
-        for axis, (index, size) in enumerate(zip(selection.indices, info.selectable_shape)):
+        for axis, (index, size) in enumerate(
+            zip(selection.indices, info.selectable_shape)
+        ):
             if index < 0 or index >= size:
                 raise InvalidSelectionError(
                     f"Selector {axis} for {selection.variable} is {index}; valid range is 0..{size - 1}"
@@ -256,7 +288,9 @@ class DumpDataset:
         except InvalidSelectionError:
             raise
         except Exception as exc:
-            raise InvalidSelectionError(f"Could not select {selection.variable}: {exc}") from exc
+            raise InvalidSelectionError(
+                f"Could not select {selection.variable}: {exc}"
+            ) from exc
         expected_dimension = min(self._dimension.value, 2)
         if not blocks or any(block.ndim != expected_dimension for block in blocks):
             raise InvalidSelectionError(
@@ -271,7 +305,9 @@ class DumpDataset:
         self, selection: FieldSelection
     ) -> tuple[tuple[np.ndarray, np.ndarray], ...]:
         if self._dimension is PlotDimension.ONE_D:
-            raise InvalidSelectionError("One-dimensional fields do not have plane edges")
+            raise InvalidSelectionError(
+                "One-dimensional fields do not have plane edges"
+            )
         if self._dimension is PlotDimension.THREE_D:
             spec = self._resolved_slice(selection.slice_spec)
             horizontal, vertical, _ = self.plane_axes(spec)

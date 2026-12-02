@@ -1,3 +1,16 @@
+#========================================================================================
+# (C) (or copyright) 2026-2026. Triad National Security, LLC. All rights reserved.
+#
+# This program was produced under U.S. Government contract 89233218CNA000001 for Los
+# Alamos National Laboratory (LANL), which is operated by Triad National Security, LLC
+# for the U.S. Department of Energy/National Nuclear Security Administration. All rights
+# in the program are reserved by Triad National Security, LLC, and the U.S. Department
+# of Energy/National Nuclear Security Administration. The Government is granted for
+# itself and others acting on its behalf a nonexclusive, paid-up, irrevocable worldwide
+# license in this material to reproduce, prepare derivative works, distribute copies to
+# the public, perform publicly and display publicly, and to permit others to do so.
+#========================================================================================
+
 """Matplotlib rendering onto a caller-owned figure."""
 
 from collections.abc import Callable
@@ -15,9 +28,20 @@ import numpy as np
 from cycler import cycler
 
 from .errors import InvalidStyleError, RenderError
-from .models import DEFAULT_LINE_COLORS, PanelMargins, PlotDimension, PlotRequest, RenderResult
-from .ranges import coordinate_edges, finite_range, line_y_limits, panel_grid, validate_limits
-
+from .models import (
+    DEFAULT_LINE_COLORS,
+    PanelMargins,
+    PlotDimension,
+    PlotRequest,
+    RenderResult,
+)
+from .ranges import (
+    coordinate_edges,
+    finite_range,
+    line_y_limits,
+    panel_grid,
+    validate_limits,
+)
 
 COLORS = DEFAULT_LINE_COLORS
 MAX_RASTER_PIXELS = 8192
@@ -171,11 +195,19 @@ class RshowRenderer:
         comparison_dataset=None,
     ) -> RenderResult:
         try:
-            datasets = (dataset,) if comparison_dataset is None else (dataset, comparison_dataset)
-            if any(item.info.dimension is not dataset.info.dimension for item in datasets):
+            datasets = (
+                (dataset,)
+                if comparison_dataset is None
+                else (dataset, comparison_dataset)
+            )
+            if any(
+                item.info.dimension is not dataset.info.dimension for item in datasets
+            ):
                 raise RenderError("Compared dumps must have the same dimensionality")
             selections = (request.primary, *request.additional_panels)
-            context = self._context(request, canvas_size, len(datasets) * len(selections))
+            context = self._context(
+                request, canvas_size, len(datasets) * len(selections)
+            )
             specs = [
                 {
                     "selection": selection,
@@ -191,14 +223,22 @@ class RshowRenderer:
             figure.patch.set_facecolor(context.figure_background)
             title = self._title(datasets, request)
             if dataset.info.dimension is PlotDimension.ONE_D:
-                axes, colorbars = self._render_1d(figure, request, specs, context, len(datasets) == 2)
+                axes, colorbars = self._render_1d(
+                    figure, request, specs, context, len(datasets) == 2
+                )
             else:
-                axes, colorbars = self._render_2d(figure, request, specs, context, len(datasets) == 2)
+                axes, colorbars = self._render_2d(
+                    figure, request, specs, context, len(datasets) == 2
+                )
             title_artist = self._finish(figure, axes, colorbars, title, context)
             if request.style.fast_render:
                 self.refresh_rasters(figure)
             artifacts = RenderArtifacts(
-                figure, tuple(axes), tuple(colorbars), title_artist, dataset.info.dimension
+                figure,
+                tuple(axes),
+                tuple(colorbars),
+                title_artist,
+                dataset.info.dimension,
             )
             if self._customizer is not None:
                 try:
@@ -219,7 +259,17 @@ class RshowRenderer:
         base_font = self._positive("base_font_size", style.base_font_size)
         scale = 1.0
         if style.auto_scale_style and canvas_size:
-            scale = float(np.clip(np.sqrt(max(canvas_size[0], 1) * max(canvas_size[1], 1) / (700.0 * 650.0)), 0.85, 1.6))
+            scale = float(
+                np.clip(
+                    np.sqrt(
+                        max(canvas_size[0], 1)
+                        * max(canvas_size[1], 1)
+                        / (700.0 * 650.0)
+                    ),
+                    0.85,
+                    1.6,
+                )
+            )
             rows, columns = panel_grid(
                 panel_count,
                 style.panel_layout,
@@ -247,7 +297,10 @@ class RshowRenderer:
             "colors.grid": colors.grid,
             "colors.block_outline": colors.block_outline,
             "colors.colorbar_outline": colors.colorbar_outline,
-            **{f"colors.line_palette[{i}]": color for i, color in enumerate(colors.line_palette)},
+            **{
+                f"colors.line_palette[{i}]": color
+                for i, color in enumerate(colors.line_palette)
+            },
         }
         for name, color in (
             ("colors.colormap_bad", colors.colormap_bad),
@@ -267,7 +320,9 @@ class RshowRenderer:
         )
         title_y = self._finite("layout.title_y", layout.title_y)
         colorbar_size = self._positive("layout.colorbar_size", layout.colorbar_size)
-        colorbar_padding = self._nonnegative("layout.colorbar_padding", layout.colorbar_padding)
+        colorbar_padding = self._nonnegative(
+            "layout.colorbar_padding", layout.colorbar_padding
+        )
 
         if grid.axis not in {"x", "y", "both"}:
             raise InvalidStyleError("grid.axis must be 'x', 'y', or 'both'")
@@ -280,7 +335,9 @@ class RshowRenderer:
         try:
             Line2D([], [], linestyle=grid.line_style)
         except Exception as exc:
-            raise InvalidStyleError(f"grid.line_style is invalid: {grid.line_style!r}") from exc
+            raise InvalidStyleError(
+                f"grid.line_style is invalid: {grid.line_style!r}"
+            ) from exc
         for name, weight in (
             ("typography.title_weight", typography.title_weight),
             ("typography.axis_label_weight", typography.axis_label_weight),
@@ -289,8 +346,13 @@ class RshowRenderer:
                 FontProperties(weight=weight)
             except Exception as exc:
                 raise InvalidStyleError(f"{name} is invalid: {weight!r}") from exc
-        if any(not isinstance(family, str) or not family for family in typography.font_family):
-            raise InvalidStyleError("typography.font_family entries must be nonempty strings")
+        if any(
+            not isinstance(family, str) or not family
+            for family in typography.font_family
+        ):
+            raise InvalidStyleError(
+                "typography.font_family entries must be nonempty strings"
+            )
         try:
             colormap = mpl.colormaps.get_cmap(style.colormap).copy()
         except Exception as exc:
@@ -314,26 +376,74 @@ class RshowRenderer:
             font_size,
             metric("typography.title_size", typography.title_size, font_size),
             metric("typography.axis_label_size", typography.axis_label_size, font_size),
-            metric("typography.tick_label_size", typography.tick_label_size, max(font_size - 1.0, 1.0)),
-            metric("typography.colorbar_label_size", typography.colorbar_label_size, font_size),
-            metric("typography.colorbar_tick_size", typography.colorbar_tick_size, max(font_size - 1.0, 1.0)),
+            metric(
+                "typography.tick_label_size",
+                typography.tick_label_size,
+                max(font_size - 1.0, 1.0),
+            ),
+            metric(
+                "typography.colorbar_label_size",
+                typography.colorbar_label_size,
+                font_size,
+            ),
+            metric(
+                "typography.colorbar_tick_size",
+                typography.colorbar_tick_size,
+                max(font_size - 1.0, 1.0),
+            ),
             tuple(typography.font_family),
             typography.title_weight,
             typography.axis_label_weight,
-            metric("strokes.data_line_width", strokes.data_line_width, max(1.4, 1.4 * line_width)),
-            metric("strokes.block_outline_width", strokes.block_outline_width, max(0.45, 0.45 * line_width)),
+            metric(
+                "strokes.data_line_width",
+                strokes.data_line_width,
+                max(1.4, 1.4 * line_width),
+            ),
+            metric(
+                "strokes.block_outline_width",
+                strokes.block_outline_width,
+                max(0.45, 0.45 * line_width),
+            ),
             metric("strokes.spine_width", strokes.spine_width, line_width),
-            metric("strokes.colorbar_outline_width", strokes.colorbar_outline_width, line_width),
+            metric(
+                "strokes.colorbar_outline_width",
+                strokes.colorbar_outline_width,
+                line_width,
+            ),
             metric("strokes.major_tick_width", strokes.major_tick_width, line_width),
-            metric("strokes.minor_tick_width", strokes.minor_tick_width, 0.72 * line_width),
-            metric("strokes.major_tick_length", strokes.major_tick_length, 0.42 * font_size),
-            metric("strokes.minor_tick_length", strokes.minor_tick_length, 0.25 * font_size),
-            colors.figure_background, colors.axes_background, colors.text, colors.title,
-            colors.axis_label, colors.tick, colors.spine, colors.grid,
-            colors.block_outline, colors.colorbar_outline, tuple(colors.line_palette),
-            colormap, bool(grid.visible), grid.axis, grid.which, grid.line_style,
-            grid_line_width, grid_alpha, one_dimensional_margins, two_dimensional_margins,
-            title_y, colorbar_size, colorbar_padding, bool(appearance.rasterize_mesh),
+            metric(
+                "strokes.minor_tick_width", strokes.minor_tick_width, 0.72 * line_width
+            ),
+            metric(
+                "strokes.major_tick_length", strokes.major_tick_length, 0.42 * font_size
+            ),
+            metric(
+                "strokes.minor_tick_length", strokes.minor_tick_length, 0.25 * font_size
+            ),
+            colors.figure_background,
+            colors.axes_background,
+            colors.text,
+            colors.title,
+            colors.axis_label,
+            colors.tick,
+            colors.spine,
+            colors.grid,
+            colors.block_outline,
+            colors.colorbar_outline,
+            tuple(colors.line_palette),
+            colormap,
+            bool(grid.visible),
+            grid.axis,
+            grid.which,
+            grid.line_style,
+            grid_line_width,
+            grid_alpha,
+            one_dimensional_margins,
+            two_dimensional_margins,
+            title_y,
+            colorbar_size,
+            colorbar_padding,
+            bool(appearance.rasterize_mesh),
         )
 
     def _validate_color(self, name, color):
@@ -391,11 +501,24 @@ class RshowRenderer:
             rows, columns = panel_grid(
                 count, request.style.panel_layout, width / max(height, 0.1)
             )
-        margins = context.one_dimensional_margins if dimension is PlotDimension.ONE_D else context.two_dimensional_margins
-        return rows, columns, figure.add_gridspec(
-            rows, columns, left=margins.left, right=margins.right,
-            bottom=margins.bottom, top=margins.top,
-            hspace=margins.vertical_space, wspace=margins.horizontal_space,
+        margins = (
+            context.one_dimensional_margins
+            if dimension is PlotDimension.ONE_D
+            else context.two_dimensional_margins
+        )
+        return (
+            rows,
+            columns,
+            figure.add_gridspec(
+                rows,
+                columns,
+                left=margins.left,
+                right=margins.right,
+                bottom=margins.bottom,
+                top=margins.top,
+                hspace=margins.vertical_space,
+                wspace=margins.horizontal_space,
+            ),
         )
 
     def _new_axis(self, figure, subplot_spec, context, **kwargs):
@@ -427,14 +550,34 @@ class RshowRenderer:
             for block_index, data in enumerate(blocks):
                 x = np.asarray(dataset.x_coordinates[block_index, :])
                 if data.shape != x.shape:
-                    raise RenderError(f"{selection.variable}, block {block_index}: data shape {data.shape} does not match x-coordinate shape {x.shape}")
+                    raise RenderError(
+                        f"{selection.variable}, block {block_index}: data shape {data.shape} does not match x-coordinate shape {x.shape}"
+                    )
                 edges = coordinate_edges(x)
-                block_series.append((edges[0], edges[-1], edges[1] - edges[0], edges[-1] - edges[-2], x, data))
+                block_series.append(
+                    (
+                        edges[0],
+                        edges[-1],
+                        edges[1] - edges[0],
+                        edges[-1] - edges[-2],
+                        x,
+                        data,
+                    )
+                )
                 if not request.style.fast_render:
-                    axis.plot(x, data, color=context.line_palette[spec["run"]], linewidth=context.data_line_width)
+                    axis.plot(
+                        x,
+                        data,
+                        color=context.line_palette[spec["run"]],
+                        linewidth=context.data_line_width,
+                    )
                 if request.style.show_block_outlines and not request.style.fast_render:
                     for edge in (edges[0], edges[-1]):
-                        axis.axvline(edge, color=context.block_outline_color, linewidth=context.block_outline_width)
+                        axis.axvline(
+                            edge,
+                            color=context.block_outline_color,
+                            linewidth=context.block_outline_width,
+                        )
             block_series.sort(key=lambda series: series[0])
             if request.style.fast_render:
                 x_values, y_values = [], []
@@ -472,9 +615,17 @@ class RshowRenderer:
             else:
                 for left, right in zip(block_series, block_series[1:]):
                     scale = max(abs(left[1]), abs(right[0]), 1.0)
-                    tolerance = max(32.0 * np.finfo(float).eps * scale, 0.05 * min(abs(left[3]), abs(right[2])))
+                    tolerance = max(
+                        32.0 * np.finfo(float).eps * scale,
+                        0.05 * min(abs(left[3]), abs(right[2])),
+                    )
                     if abs(left[1] - right[0]) <= tolerance:
-                        axis.plot([left[4][-1], right[4][0]], [left[5][-1], right[5][0]], color=context.line_palette[spec["run"]], linewidth=context.data_line_width)
+                        axis.plot(
+                            [left[4][-1], right[4][0]],
+                            [left[5][-1], right[5][0]],
+                            color=context.line_palette[spec["run"]],
+                            linewidth=context.data_line_width,
+                        )
             if not comparing or spec["run"] == 0:
                 axis.set_ylabel(selection.variable)
             else:
@@ -486,12 +637,20 @@ class RshowRenderer:
                 if candidate["selection"] == selection
                 for block in candidate["blocks"]
             )
-            if spec["primary"] and (request.limits.y_min is not None or request.limits.y_max is not None):
-                auto_low, auto_high = line_y_limits(group_blocks, request.style.logarithmic, request.style.log_floor)
+            if spec["primary"] and (
+                request.limits.y_min is not None or request.limits.y_max is not None
+            ):
+                auto_low, auto_high = line_y_limits(
+                    group_blocks, request.style.logarithmic, request.style.log_floor
+                )
                 low = auto_low if request.limits.y_min is None else request.limits.y_min
-                high = auto_high if request.limits.y_max is None else request.limits.y_max
+                high = (
+                    auto_high if request.limits.y_max is None else request.limits.y_max
+                )
             else:
-                low, high = line_y_limits(group_blocks, request.style.logarithmic, request.style.log_floor)
+                low, high = line_y_limits(
+                    group_blocks, request.style.logarithmic, request.style.log_floor
+                )
             validate_limits(low, high, request.style.logarithmic)
             axis.set_ylim(low, high)
             if comparing and row == 0:
@@ -503,7 +662,9 @@ class RshowRenderer:
         return axes, []
 
     def _norm(self, blocks, request, primary, selection=None):
-        low, high = finite_range(blocks, request.style.logarithmic, request.style.log_floor)
+        low, high = finite_range(
+            blocks, request.style.logarithmic, request.style.log_floor
+        )
         locked = next(
             (
                 (locked_low, locked_high)
@@ -516,7 +677,9 @@ class RshowRenderer:
             low, high = locked
         elif primary:
             low = low if request.limits.value_min is None else request.limits.value_min
-            high = high if request.limits.value_max is None else request.limits.value_max
+            high = (
+                high if request.limits.value_max is None else request.limits.value_max
+            )
         if low == high:
             if request.style.logarithmic:
                 low, high = low / 1.1, high * 1.1
@@ -525,7 +688,9 @@ class RshowRenderer:
                 low, high = low - delta, high + delta
         low = max(low, request.style.log_floor) if request.style.logarithmic else low
         validate_limits(low, high, request.style.logarithmic)
-        return (mcolors.LogNorm if request.style.logarithmic else mcolors.Normalize)(vmin=low, vmax=high)
+        return (mcolors.LogNorm if request.style.logarithmic else mcolors.Normalize)(
+            vmin=low, vmax=high
+        )
 
     def _render_2d(self, figure, request, specs, context, comparing):
         rows, columns, grid = self._grid(
@@ -537,7 +702,13 @@ class RshowRenderer:
             blocks = spec["blocks"]
             dataset = spec["dataset"]
             row, column = divmod(panel_index, columns)
-            axis = self._new_axis(figure, grid[row, column], context, sharex=axes[0] if axes else None, sharey=axes[0] if axes else None)
+            axis = self._new_axis(
+                figure,
+                grid[row, column],
+                context,
+                sharex=axes[0] if axes else None,
+                sharey=axes[0] if axes else None,
+            )
             axes.append(axis)
             group_blocks = tuple(
                 block
@@ -548,12 +719,24 @@ class RshowRenderer:
             norm = self._norm(group_blocks, request, spec["primary"], selection)
             mesh = None
             edges = self._plane_edges(dataset, selection)
-            for block_index, (data, (x_edges, y_edges)) in enumerate(zip(blocks, edges)):
+            for block_index, (data, (x_edges, y_edges)) in enumerate(
+                zip(blocks, edges)
+            ):
                 expected = (len(y_edges) - 1, len(x_edges) - 1)
                 if data.shape != expected:
-                    raise RenderError(f"{selection.variable}, block {block_index}: data shape {data.shape} does not match coordinate shape {expected}")
+                    raise RenderError(
+                        f"{selection.variable}, block {block_index}: data shape {data.shape} does not match coordinate shape {expected}"
+                    )
                 if not request.style.fast_render:
-                    mesh = axis.pcolormesh(x_edges, y_edges, data, norm=norm, cmap=context.colormap, shading="flat", rasterized=context.rasterize_mesh)
+                    mesh = axis.pcolormesh(
+                        x_edges,
+                        y_edges,
+                        data,
+                        norm=norm,
+                        cmap=context.colormap,
+                        shading="flat",
+                        rasterized=context.rasterize_mesh,
+                    )
             x_limits = (
                 min(float(pair[0][0]) for pair in edges),
                 max(float(pair[0][-1]) for pair in edges),
@@ -732,18 +915,29 @@ class RshowRenderer:
             self._style_data_axis(axis, context)
         for colorbar in colorbars:
             self._style_colorbar(colorbar, context)
-        title_artist = figure.suptitle(title, y=context.title_y, fontsize=context.title_size, fontweight=context.title_weight, color=context.title_color)
+        title_artist = figure.suptitle(
+            title,
+            y=context.title_y,
+            fontsize=context.title_size,
+            fontweight=context.title_weight,
+            color=context.title_color,
+        )
         self._set_font_family(title_artist, context.font_family)
         if figure.canvas is not None:
             figure.canvas.draw()
             renderer = figure.canvas.get_renderer()
             for _ in range(6):
-                if title_artist.get_window_extent(renderer).width <= 0.96 * figure.bbox.width:
+                if (
+                    title_artist.get_window_extent(renderer).width
+                    <= 0.96 * figure.bbox.width
+                ):
                     break
                 title_artist.set_fontsize(title_artist.get_fontsize() * 0.9)
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore", UserWarning)
-                figure.tight_layout(rect=(0.02, 0.02, 0.98, context.title_y - 0.03), pad=0.6)
+                figure.tight_layout(
+                    rect=(0.02, 0.02, 0.98, context.title_y - 0.03), pad=0.6
+                )
             size = tuple(round(value, 3) for value in figure.get_size_inches())
             structure = (id(figure), len(axes), len(colorbars), size)
             positions = [axis.get_position().frozen() for axis in axes]
@@ -769,20 +963,59 @@ class RshowRenderer:
     def _style_data_axis(self, axis, context):
         axis.set_facecolor(context.axes_background)
         axis.set_prop_cycle(cycler(color=context.line_palette))
-        axis.tick_params(axis="both", which="major", colors=context.tick_color, labelcolor=context.tick_color, labelsize=context.tick_label_size, length=context.major_tick_length, width=context.major_tick_width)
-        axis.tick_params(axis="both", which="minor", colors=context.tick_color, labelcolor=context.tick_color, length=context.minor_tick_length, width=context.minor_tick_width)
+        axis.tick_params(
+            axis="both",
+            which="major",
+            colors=context.tick_color,
+            labelcolor=context.tick_color,
+            labelsize=context.tick_label_size,
+            length=context.major_tick_length,
+            width=context.major_tick_width,
+        )
+        axis.tick_params(
+            axis="both",
+            which="minor",
+            colors=context.tick_color,
+            labelcolor=context.tick_color,
+            length=context.minor_tick_length,
+            width=context.minor_tick_width,
+        )
         for spine in axis.spines.values():
             spine.set_color(context.spine_color)
             spine.set_linewidth(context.spine_width)
         for label in (axis.xaxis.label, axis.yaxis.label):
-            self._style_text(label, context.axis_label_color, context.axis_label_size, context.font_family, context.axis_label_weight)
-        self._style_text(axis.title, context.text_color, context.title_size, context.font_family, context.title_weight)
+            self._style_text(
+                label,
+                context.axis_label_color,
+                context.axis_label_size,
+                context.font_family,
+                context.axis_label_weight,
+            )
+        self._style_text(
+            axis.title,
+            context.text_color,
+            context.title_size,
+            context.font_family,
+            context.title_weight,
+        )
         for label in axis.get_xticklabels() + axis.get_yticklabels():
-            self._style_text(label, context.tick_color, context.tick_label_size, context.font_family)
+            self._style_text(
+                label, context.tick_color, context.tick_label_size, context.font_family
+            )
         for offset in (axis.xaxis.get_offset_text(), axis.yaxis.get_offset_text()):
-            self._style_text(offset, context.tick_color, context.tick_label_size, context.font_family)
+            self._style_text(
+                offset, context.tick_color, context.tick_label_size, context.font_family
+            )
         if context.grid_visible:
-            axis.grid(True, axis=context.grid_axis, which=context.grid_which, color=context.grid_color, linestyle=context.grid_line_style, linewidth=context.grid_line_width, alpha=context.grid_alpha)
+            axis.grid(
+                True,
+                axis=context.grid_axis,
+                which=context.grid_which,
+                color=context.grid_color,
+                linestyle=context.grid_line_style,
+                linewidth=context.grid_line_width,
+                alpha=context.grid_alpha,
+            )
         else:
             axis.grid(False, axis="both", which="both")
 
@@ -791,17 +1024,48 @@ class RshowRenderer:
         axis.set_facecolor(context.axes_background)
         colorbar.outline.set_edgecolor(context.colorbar_outline_color)
         colorbar.outline.set_linewidth(context.colorbar_outline_width)
-        axis.tick_params(axis="both", which="major", colors=context.tick_color, labelcolor=context.tick_color, labelsize=context.colorbar_tick_size, length=context.major_tick_length, width=context.major_tick_width)
-        axis.tick_params(axis="both", which="minor", colors=context.tick_color, labelcolor=context.tick_color, length=context.minor_tick_length, width=context.minor_tick_width)
+        axis.tick_params(
+            axis="both",
+            which="major",
+            colors=context.tick_color,
+            labelcolor=context.tick_color,
+            labelsize=context.colorbar_tick_size,
+            length=context.major_tick_length,
+            width=context.major_tick_width,
+        )
+        axis.tick_params(
+            axis="both",
+            which="minor",
+            colors=context.tick_color,
+            labelcolor=context.tick_color,
+            length=context.minor_tick_length,
+            width=context.minor_tick_width,
+        )
         for spine in axis.spines.values():
             spine.set_color(context.colorbar_outline_color)
             spine.set_linewidth(context.colorbar_outline_width)
         for label in (axis.xaxis.label, axis.yaxis.label):
-            self._style_text(label, context.axis_label_color, context.colorbar_label_size, context.font_family, context.axis_label_weight)
+            self._style_text(
+                label,
+                context.axis_label_color,
+                context.colorbar_label_size,
+                context.font_family,
+                context.axis_label_weight,
+            )
         for label in axis.get_xticklabels() + axis.get_yticklabels():
-            self._style_text(label, context.tick_color, context.colorbar_tick_size, context.font_family)
+            self._style_text(
+                label,
+                context.tick_color,
+                context.colorbar_tick_size,
+                context.font_family,
+            )
         for offset in (axis.xaxis.get_offset_text(), axis.yaxis.get_offset_text()):
-            self._style_text(offset, context.tick_color, context.colorbar_tick_size, context.font_family)
+            self._style_text(
+                offset,
+                context.tick_color,
+                context.colorbar_tick_size,
+                context.font_family,
+            )
 
     def _style_text(self, artist, color, size, family, weight=None):
         artist.set_color(color)

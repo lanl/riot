@@ -47,7 +47,10 @@ from matplotlib.figure import Figure
 from mpl_toolkits.axes_grid1 import make_axes_locatable
 
 from .errors import RshowError
-from .exporting import export_movie as export_movie_file, save_figure as save_figure_file
+from .exporting import (
+    export_movie as export_movie_file,
+    save_figure as save_figure_file,
+)
 from .models import (
     AxisLimits,
     FieldSelection,
@@ -724,7 +727,9 @@ class PhdfPlotGui(tk.Tk):
         if not self.comparison_paths:
             raise ValueError("No comparison dump series is open")
         if self.sync_time_var.get():
-            target_time = dump_time(primary_path) if primary_time is None else primary_time
+            target_time = (
+                dump_time(primary_path) if primary_time is None else primary_time
+            )
             timed = [
                 (path, self._comparison_time(path)) for path in self.comparison_paths
             ]
@@ -743,7 +748,9 @@ class PhdfPlotGui(tk.Tk):
         target = initial or self._comparison_path_for(
             self.dump_path, self.session.dump_info.time
         )
-        candidates = [target] + [path for path in self.comparison_paths if path != target]
+        candidates = [target] + [
+            path for path in self.comparison_paths if path != target
+        ]
         problems = []
         for candidate in candidates:
             try:
@@ -1072,7 +1079,9 @@ class PhdfPlotGui(tk.Tk):
 
     def auto_ranges(self, redraw=True) -> None:
         try:
-            selection = self._field_selection(self.variable_var.get(), self.indices_var.get())
+            selection = self._field_selection(
+                self.variable_var.get(), self.indices_var.get()
+            )
             comparison = (
                 (self.comparison_session.dataset,) if self._comparison_active() else ()
             )
@@ -1150,15 +1159,22 @@ class PhdfPlotGui(tk.Tk):
             primary=primary,
             additional_panels=additional,
             limits=AxisLimits(
-                optional_float(self.xmin_var.get()), optional_float(self.xmax_var.get()),
-                optional_float(self.ymin_var.get()), optional_float(self.ymax_var.get()),
-                optional_float(self.vmin_var.get()), optional_float(self.vmax_var.get()),
+                optional_float(self.xmin_var.get()),
+                optional_float(self.xmax_var.get()),
+                optional_float(self.ymin_var.get()),
+                optional_float(self.ymax_var.get()),
+                optional_float(self.vmin_var.get()),
+                optional_float(self.vmax_var.get()),
             ),
             style=PlotStyle(
-                colormap=self.cmap_var.get(), logarithmic=self.log_var.get(),
-                log_floor=float(self.floor_var.get()), show_block_outlines=self.mesh_var.get(),
-                equal_aspect=self.equal_aspect_var.get(), auto_scale_style=self.auto_style_var.get(),
-                base_font_size=float(self.font_size_var.get()), panel_layout=layout,
+                colormap=self.cmap_var.get(),
+                logarithmic=self.log_var.get(),
+                log_floor=float(self.floor_var.get()),
+                show_block_outlines=self.mesh_var.get(),
+                equal_aspect=self.equal_aspect_var.get(),
+                auto_scale_style=self.auto_style_var.get(),
+                base_font_size=float(self.font_size_var.get()),
+                panel_layout=layout,
                 fast_render=self.fast_render_var.get(),
             ),
             value_ranges=tuple(value_ranges),
@@ -1181,9 +1197,12 @@ class PhdfPlotGui(tk.Tk):
     def _apply_suggested_ranges(self, ranges) -> None:
         limits = ranges.limits
         for variable, value in (
-            (self.xmin_var, limits.x_min), (self.xmax_var, limits.x_max),
-            (self.ymin_var, limits.y_min), (self.ymax_var, limits.y_max),
-            (self.vmin_var, limits.value_min), (self.vmax_var, limits.value_max),
+            (self.xmin_var, limits.x_min),
+            (self.xmax_var, limits.x_max),
+            (self.ymin_var, limits.y_min),
+            (self.ymax_var, limits.y_max),
+            (self.vmin_var, limits.value_min),
+            (self.vmax_var, limits.value_max),
         ):
             variable.set("" if value is None else f"{value:.8g}")
 
@@ -1470,7 +1489,9 @@ class PhdfPlotGui(tk.Tk):
             if self.session.dataset is None:
                 return
             result = self.renderer.render(
-                self.figure, self.session.dataset, self._plot_request_from_controls(),
+                self.figure,
+                self.session.dataset,
+                self._plot_request_from_controls(),
                 (self.canvas_widget.winfo_width(), self.canvas_widget.winfo_height()),
                 comparison_dataset=(
                     self.comparison_session.dataset
@@ -1482,11 +1503,15 @@ class PhdfPlotGui(tk.Tk):
             kind = (
                 "line panel"
                 if result.dimension is PlotDimension.ONE_D
-                else "slice panel"
-                if result.dimension is PlotDimension.THREE_D
-                else "2-D panel"
+                else (
+                    "slice panel"
+                    if result.dimension is PlotDimension.THREE_D
+                    else "2-D panel"
+                )
             )
-            self.status_var.set(f"{result.panel_count} {kind}{'s' if result.panel_count != 1 else ''}  |  {self.dump_path.name}")
+            self.status_var.set(
+                f"{result.panel_count} {kind}{'s' if result.panel_count != 1 else ''}  |  {self.dump_path.name}"
+            )
         except Exception as exc:
             self._show_error("Could not plot field", exc)
 
@@ -1554,8 +1579,12 @@ class PhdfPlotGui(tk.Tk):
                     self._comparison_path_for(path) for path in self.dump_paths
                 )
             export_movie_file(
-                self.dump_paths, Path(filename), fps, self.figure,
-                self._plot_request_from_controls(), self.renderer,
+                self.dump_paths,
+                Path(filename),
+                fps,
+                self.figure,
+                self._plot_request_from_controls(),
+                self.renderer,
                 on_progress=self._movie_progress,
                 comparison_paths=comparison_paths,
             )
@@ -1567,7 +1596,9 @@ class PhdfPlotGui(tk.Tk):
             self.exporting = False
 
     def _movie_progress(self, frame_number: int, frame_count: int, path: Path) -> None:
-        self.status_var.set(f"Exporting frame {frame_number}/{frame_count}: {path.name}")
+        self.status_var.set(
+            f"Exporting frame {frame_number}/{frame_count}: {path.name}"
+        )
         self.update_idletasks()
 
     def _show_error(self, heading: str, exc: Exception) -> None:

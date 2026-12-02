@@ -1,3 +1,16 @@
+#========================================================================================
+# (C) (or copyright) 2026-2026. Triad National Security, LLC. All rights reserved.
+#
+# This program was produced under U.S. Government contract 89233218CNA000001 for Los
+# Alamos National Laboratory (LANL), which is operated by Triad National Security, LLC
+# for the U.S. Department of Energy/National Nuclear Security Administration. All rights
+# in the program are reserved by Triad National Security, LLC, and the U.S. Department
+# of Energy/National Nuclear Security Administration. The Government is granted for
+# itself and others acting on its behalf a nonexclusive, paid-up, irrevocable worldwide
+# license in this material to reproduce, prepare derivative works, distribute copies to
+# the public, perform publicly and display publicly, and to permit others to do so.
+#========================================================================================
+
 """Backend-neutral still-image and animation export."""
 
 import math
@@ -10,7 +23,6 @@ import matplotlib.animation as animation
 
 from .errors import ExportCancelled, ExportDependencyError, RshowError
 from .phdf_source import DumpDataset, default_reader_factory
-
 
 MOVIE_DPI = 200
 MIN_VALID_MOVIE_BYTES = 1024
@@ -70,7 +82,9 @@ def export_movie(
         configure_ffmpeg()
     if not animation.writers.is_available(writer_name):
         instruction = "install ffmpeg" if suffix == ".mp4" else "install Pillow"
-        raise ExportDependencyError(f"{writer_name} is unavailable; {instruction} to export {suffix} files")
+        raise ExportDependencyError(
+            f"{writer_name} is unavailable; {instruction} to export {suffix} files"
+        )
     writer = (
         animation.FFMpegWriter(
             fps=fps,
@@ -83,7 +97,9 @@ def export_movie(
     )
     comparison_paths = None if comparison_paths is None else tuple(comparison_paths)
     if comparison_paths is not None and len(comparison_paths) != len(paths):
-        raise ExportDependencyError("Comparison movie paths must match the primary frame count")
+        raise ExportDependencyError(
+            "Comparison movie paths must match the primary frame count"
+        )
     original_size = tuple(figure.get_size_inches())
     width = max(2, int(round(original_size[0] * MOVIE_DPI)) // 2 * 2)
     height = max(2, int(round(original_size[1] * MOVIE_DPI)) // 2 * 2)
