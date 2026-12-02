@@ -142,7 +142,6 @@ void SetPoyntingFluxDir(MeshData<Real> *md, const PackIn_t &vin, const PackOut_t
       idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
         auto &coords = vin.GetCoordinates(b);
         auto pv = RiotLoop::make_pack_view(idx_range, vin);
-        auto fv = RiotLoop::make_flux_pack_view(idx_range, vout);
         auto eta_p = RiotLoop::make_var_view(idx_range, veta, EdgeTE(p), eebulk::eta());
         auto eta_q = RiotLoop::make_var_view(idx_range, veta, EdgeTE(q), eebulk::eta());
         RiotLoop::inner(idx_range, [&](const auto f) {
@@ -162,7 +161,8 @@ void SetPoyntingFluxDir(MeshData<Real> *md, const PackIn_t &vin, const PackOut_t
                                   CellComponent<p, in_t>(coords, cm, pv, f - dd, dp));
           const Real b_q = 0.5 * (CellComponent<q, in_t>(coords, c, pv, f, dq) +
                                   CellComponent<q, in_t>(coords, cm, pv, f - dd, dq));
-          Real &flux = fv(te, ccbulk::total_material_energy(), f);
+          Real &flux =
+              vout.flux(b, Dir(d), ccbulk::total_material_energy(), c.k, c.j, c.i);
           if constexpr (add) {
             flux += e_p * b_q - e_q * b_p;
           } else {
@@ -427,8 +427,9 @@ TaskStatus CopyBToResistiveSolve(MeshData<Real> *md_base, MeshData<Real> *md_u,
 
 //----------------------------------------------------------------------------------------
 //! \fn  TaskID Resistivity::ResistiveEquation::Ax
-//! \brief The edge EMF eta curl md_in, corrected at fine-coarse boundaries on the leaf
-//!        grid, then the face update. Multigrid levels skip the flux correction, as in
+//! \brief The edge EMF eta curl md_in, corrected at fine-coarse boundaries on leaf
+//!        grids (including the base_block_coarsenings multigrid levels), then the face
+//!        update. Two-level composite multigrid levels skip the flux correction, as in
 //!        Ionization::AddFluxContribution.
 parthenon::TaskID ResistiveEquation::Ax(parthenon::TaskList &tl,
                                         parthenon::TaskID depends_on,

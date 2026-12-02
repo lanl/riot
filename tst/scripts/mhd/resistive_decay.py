@@ -17,7 +17,8 @@
 # field. The flow stays at rest and the magnetic energy decays as exp(-2 eta t). Checks
 # the decay against the exact rate, its convergence under refinement, a run with mesh
 # refinement (resistive EMF flux correction at fine/coarse boundaries), and that div B
-# stays at round-off. Only meaningful in a UniformCartesian build; skipped otherwise.
+# stays at round-off. The periodic runs also check that the total energy, with its
+# resistive Poynting flux, is conserved to round-off. Only meaningful in a UniformCartesian build; skipped otherwise.
 #
 # The implicit (backward Euler) step is checked at the same eta against the explicit
 # run, and at eta dt / dx^2 ~ 20 against the backward Euler decay of the discrete
@@ -66,6 +67,9 @@ STIFF_RUNS = [
     ),
     ("resistive_decay_stiff_amr_bbc0", ["--nx", "32", "--nblock", "8", "--amr"], 12),
 ]
+# Measured |E/E0 - 1| of the total energy is at most 4.4e-16, and 1e-4 when the
+# Poynting flux was written to the wrong flux elements
+MAX_ENERGY_ERR = 1.0e-13
 # Measured |ME/ME0 / backward Euler - 1| on the uniform grid is 3.3e-6. With mesh
 # refinement the decay lies between the predictions for dx of the coarse and fine cells.
 MAX_STIFF_ERR = 1.0e-4
@@ -93,6 +97,17 @@ def run(**kwargs):
     every_cycle = ["parthenon/output0/dt=-1", "parthenon/output0/dn=1"]
     for problem_id, generator_args, _ in STIFF_RUNS:
         run_one(problem_id, generator_args + stiff, every_cycle)
+
+
+def total_energy(path):
+    data = phdf(path)
+    energy = data.Get("c.c.bulk.total_material_energy", flatten=False)
+    vol = (
+        np.diff(data.xf)[:, None, None, :]
+        * np.diff(data.yf)[:, None, :, None]
+        * np.diff(data.zf)[:, :, None, None]
+    )
+    return np.sum(energy.reshape(vol.shape) * vol)
 
 
 def backward_euler_decay(time, eta, nx):
@@ -166,6 +181,19 @@ def analyze():
             )
         )
         analyze_status = False
+
+    for problem_id, _, _ in RUNS + [IMPLICIT + (None,)] + STIFF_RUNS:
+        base = "build/src/" + problem_id + ".out1."
+        err = abs(
+            total_energy(base + "final.phdf") / total_energy(base + "00000.phdf") - 1
+        )
+        if not err <= MAX_ENERGY_ERR:
+            logger.warning(
+                "{0}: total energy changed by {1:g} > {2:g}".format(
+                    problem_id, err, MAX_ENERGY_ERR
+                )
+            )
+            analyze_status = False
 
     for problem_id, _, max_iters in STIFF_RUNS:
         hst = np.loadtxt("build/src/" + problem_id + ".out0.hst", ndmin=2)
