@@ -119,6 +119,17 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin,
       GetSlopeLimit("plm_slope_limit_vfrac", slope_limits.vfrac, "the volume fractions");
   params.Add("plm_slope_limits", slope_limits);
 
+  // Single shared PLM slope limiter for all material quantities
+  const bool shared_slope = pin->GetOrAddBoolean(
+      "hydro", "shared_slope", false,
+      "With PLM, reconstruct all partial material quantities with one common slope "
+      "limiter per cell, so that the material face states are consistent");
+  PARTHENON_REQUIRE(!shared_slope || (recon_tag == RiotReconstruction::Type::PLM &&
+                                      vfrac_recon_tag == RiotReconstruction::Type::PLM),
+                    "hydro/shared_slope requires hydro/recon = plm and "
+                    "hydro/vfrac_recon = plm");
+  params.Add("shared_slope", shared_slope);
+
   // CFL is 0.8 by default
   Real cfl = pin->GetOrAddReal("hydro", "cfl", 0.8, "Courant-Friedrichs-Lewy number");
   params.Add("cfl", cfl);

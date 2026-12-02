@@ -199,12 +199,13 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
   auto cm_sie = SparsePool::Make<cm::sie>(m, control_field);
   auto cm_internal_energy = SparsePool::Make<cm::internal_energy>(m, control_field);
 
-  // Material Temperature, Pressure, Bulk Modulus, and Specific Heat
+  // Material Temperature, Pressure, (Partial) Bulk Modulus, and Specific Heat
   m = Metadata({Metadata::Cell, Metadata::Sparse, Metadata::Derived, Metadata::OneCopy});
   m.SetSparseThresholds(0.0, 0.0, 0.0);
   auto cm_temperature = SparsePool::Make<cm::temperature>(m, control_field);
   auto cm_pressure = SparsePool::Make<cm::pressure>(m, control_field);
   auto cm_bulk_modulus = SparsePool::Make<cm::bulk_modulus>(m, control_field);
+  auto ccmat_bulk_modulus = SparsePool::Make<ccmat::bulk_modulus>(m, control_field);
   auto cm_cv = SparsePool::Make<cm::specific_heat>(m, control_field);
 
   // JMM: Caching for root finds used by some equations of state
@@ -421,7 +422,7 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
     // Add in this matid to sparse pools
     AddMatId(matid, phase_size, ccmat_rho, ccmat_volume_fraction, ccmat_internal_energy,
              cm_rho, cm_sie, cm_internal_energy, cm_temperature, cm_pressure,
-             cm_bulk_modulus, cm_cv);
+             cm_bulk_modulus, ccmat_bulk_modulus, cm_cv);
     if (do_thinc) AddMatId(matid, {6, nph}, ccmat_thinc_states);
 
     // Phases
@@ -778,10 +779,10 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
   // Add the sparse pools
   AddPools(materials.get(), ccmat_rho, ccmat_volume_fraction, ccmat_internal_energy,
            cm_rho, cm_sie, cm_internal_energy, cm_temperature, cm_pressure,
-           cm_bulk_modulus, cm_cv, mat_stress, stress, mat_eps, eps, gmod, strength_j2,
-           mat_iso, iso, phase_rho_sum, phase_fraction, ccmat_ionization_zbar,
-           cm_ionization_zbar, cm_ue, cm_sie_e, cm_electron_internal_energy, cm_lr_cache,
-           cm_lT_cache, ccmat_thinc_states);
+           cm_bulk_modulus, ccmat_bulk_modulus, cm_cv, mat_stress, stress, mat_eps, eps,
+           gmod, strength_j2, mat_iso, iso, phase_rho_sum, phase_fraction,
+           ccmat_ionization_zbar, cm_ionization_zbar, cm_ue, cm_sie_e,
+           cm_electron_internal_energy, cm_lr_cache, cm_lT_cache, ccmat_thinc_states);
 
   // Instantiate device ParArray1D of EOS and Opacity objects, setup PTE list vector
   const int num_eos = eos_host.size();
