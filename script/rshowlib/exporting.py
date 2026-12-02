@@ -1,12 +1,40 @@
 """Backend-neutral still-image and animation export."""
 
 import math
+import os
 from pathlib import Path
+import shutil
 
+import matplotlib as mpl
 import matplotlib.animation as animation
 
 from .errors import ExportCancelled, ExportDependencyError, RshowError
 from .phdf_source import DumpDataset, default_reader_factory
+
+
+MOVIE_DPI = 200
+MIN_VALID_MOVIE_BYTES = 1024
+FFMPEG_FALLBACK_PATHS = (
+    "/opt/homebrew/bin/ffmpeg",
+    "/usr/local/bin/ffmpeg",
+    "/usr/bin/ffmpeg",
+    "/opt/local/bin/ffmpeg",
+)
+
+
+def configure_ffmpeg() -> None:
+    executable = shutil.which("ffmpeg")
+    if executable is None:
+        executable = next(
+            (
+                candidate
+                for candidate in FFMPEG_FALLBACK_PATHS
+                if os.path.isfile(candidate) and os.access(candidate, os.X_OK)
+            ),
+            None,
+        )
+    if executable is not None:
+        mpl.rcParams["animation.ffmpeg_path"] = executable
 
 
 def save_figure(figure, destination: Path) -> None:
@@ -16,7 +44,18 @@ def save_figure(figure, destination: Path) -> None:
         raise RshowError(f"Could not save figure to {destination}: {exc}") from exc
 
 
-def export_movie(paths, destination: Path, fps: float, figure, request, renderer, reader_factory=default_reader_factory, on_progress=None, is_cancelled=None) -> None:
+def export_movie(
+    paths,
+    destination: Path,
+    fps: float,
+    figure,
+    request,
+    renderer,
+    reader_factory=default_reader_factory,
+    on_progress=None,
+    is_cancelled=None,
+    comparison_paths=None,
+) -> None:
     paths = tuple(Path(path) for path in paths)
     destination = Path(destination)
     if not math.isfinite(fps) or fps <= 0:
@@ -27,21 +66,72 @@ def export_movie(paths, destination: Path, fps: float, figure, request, renderer
     if suffix not in {".mp4", ".gif"}:
         raise ExportDependencyError("Movie filename must end in .mp4 or .gif")
     writer_name = "ffmpeg" if suffix == ".mp4" else "pillow"
+    if suffix == ".mp4":
+        configure_ffmpeg()
     if not animation.writers.is_available(writer_name):
         instruction = "install ffmpeg" if suffix == ".mp4" else "install Pillow"
         raise ExportDependencyError(f"{writer_name} is unavailable; {instruction} to export {suffix} files")
-    writer = animation.FFMpegWriter(fps=fps, metadata={"artist": "PHDF Plot Viewer"}) if suffix == ".mp4" else animation.PillowWriter(fps=fps)
+    writer = (
+        animation.FFMpegWriter(
+            fps=fps,
+            codec="libx264",
+            extra_args=["-pix_fmt", "yuv420p", "-movflags", "+faststart"],
+            metadata={"artist": "PHDF Plot Viewer"},
+        )
+        if suffix == ".mp4"
+        else animation.PillowWriter(fps=fps)
+    )
+    comparison_paths = None if comparison_paths is None else tuple(comparison_paths)
+    if comparison_paths is not None and len(comparison_paths) != len(paths):
+        raise ExportDependencyError("Comparison movie paths must match the primary frame count")
+    original_size = tuple(figure.get_size_inches())
+    width = max(2, int(round(original_size[0] * MOVIE_DPI)) // 2 * 2)
+    height = max(2, int(round(original_size[1] * MOVIE_DPI)) // 2 * 2)
+    locked_size = (width / MOVIE_DPI, height / MOVIE_DPI)
     try:
-        with writer.saving(figure, str(destination), dpi=figure.dpi):
-            for number, path in enumerate(paths, start=1):
-                if is_cancelled is not None and is_cancelled():
-                    raise ExportCancelled("Movie export was cancelled")
-                with DumpDataset(path, reader_factory) as dataset:
-                    renderer.render(figure, dataset, request)
-                    writer.grab_frame()
-                if on_progress is not None:
-                    on_progress(number, len(paths), path)
+        figure.set_size_inches(*locked_size, forward=False)
+        with mpl.rc_context({"savefig.bbox": None}):
+            with writer.saving(figure, str(destination), dpi=MOVIE_DPI):
+                for number, path in enumerate(paths, start=1):
+                    if is_cancelled is not None and is_cancelled():
+                        raise ExportCancelled("Movie export was cancelled")
+                    with DumpDataset(path, reader_factory) as dataset:
+                        comparison_context = (
+                            DumpDataset(comparison_paths[number - 1], reader_factory)
+                            if comparison_paths is not None
+                            else None
+                        )
+                        try:
+                            renderer.render(
+                                figure,
+                                dataset,
+                                request,
+                                (width, height),
+                                comparison_dataset=comparison_context,
+                            )
+                            renderer.refresh_rasters(figure, dpi=MOVIE_DPI)
+                            figure.set_size_inches(*locked_size, forward=False)
+                            writer.grab_frame()
+                        finally:
+                            if comparison_context is not None:
+                                comparison_context.close()
+                    if on_progress is not None:
+                        on_progress(number, len(paths), path)
+        if destination.exists() and destination.stat().st_size < MIN_VALID_MOVIE_BYTES:
+            raise ExportDependencyError(
+                f"The movie file is only {destination.stat().st_size} bytes; no valid frames were written"
+            )
     except (ExportCancelled, RshowError):
+        destination.unlink(missing_ok=True)
         raise
     except Exception as exc:
-        raise ExportDependencyError(f"Could not export movie: {exc}") from exc
+        destination.unlink(missing_ok=True)
+        extra = getattr(exc, "stderr", None) or getattr(exc, "output", None)
+        if isinstance(extra, bytes):
+            extra = extra.decode(errors="replace")
+        detail = f"Could not export movie: {exc}"
+        if extra:
+            detail += f"\n\nffmpeg output:\n{str(extra).strip()[-1500:]}"
+        raise ExportDependencyError(detail) from exc
+    finally:
+        figure.set_size_inches(*original_size, forward=False)

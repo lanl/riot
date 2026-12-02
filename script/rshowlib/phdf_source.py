@@ -7,7 +7,24 @@ from typing import Protocol
 import numpy as np
 
 from .errors import DumpOpenError, InvalidSelectionError, NoPlottableVariablesError, PhdfDependencyError, UnknownVariableError
-from .models import DumpInfo, FieldSelection, PlotDimension, VariableInfo
+from .models import (
+    DumpInfo,
+    FieldSelection,
+    PlotDimension,
+    SlicePlane,
+    SliceSpec,
+    VariableInfo,
+)
+from .ranges import coordinate_edges
+
+
+SLICE_AXES = {
+    SlicePlane.XY: (0, 1, 2),
+    SlicePlane.XZ: (0, 2, 1),
+    SlicePlane.YZ: (1, 2, 0),
+}
+AXIS_NAMES = ("x", "y", "z")
+BLOCK_CACHE_SIZE = 8
 
 
 class PhdfReader(Protocol):
@@ -52,6 +69,16 @@ def neighboring_dumps(path: Path) -> tuple[Path, ...]:
     return tuple(sorted(candidates))
 
 
+def dump_time(path: Path) -> float | None:
+    try:
+        import h5py
+
+        with h5py.File(path, "r") as handle:
+            return float(handle["Info"].attrs["Time"])
+    except Exception:
+        return None
+
+
 def default_reader_factory(path: Path) -> PhdfReader:
     try:
         try:
@@ -91,6 +118,8 @@ class DumpDataset:
                 raise NoPlottableVariablesError(f"No plottable fields found in {self.path.name}")
             self._dimension = self._infer_dimension()
             self._variables = tuple(self._make_variable_info(name) for name in names)
+            self._block_cache = {}
+            self._edge_cache = {}
         except (PhdfDependencyError, NoPlottableVariablesError):
             self.close()
             raise
@@ -102,10 +131,19 @@ class DumpDataset:
         y = np.asarray(self._reader.y)
         if y.ndim < 2 or y.shape[-1] == 1:
             return PlotDimension.ONE_D
+        z = np.asarray(getattr(self._reader, "z", np.empty((0, 1))))
+        if z.ndim >= 2 and z.shape[-1] > 1:
+            return PlotDimension.THREE_D
         return PlotDimension.TWO_D
 
     def _make_variable_info(self, name: str) -> VariableInfo:
-        shape = tuple(int(value) for value in np.asarray(self._reader.Get(name, flatten=False)).shape)
+        if self._dimension is PlotDimension.THREE_D:
+            shape = tuple(int(value) for value in self._reader.fid[name].shape)
+        else:
+            shape = tuple(
+                int(value)
+                for value in np.asarray(self._reader.Get(name, flatten=False)).shape
+            )
         selectable_count = len(shape) - 1 - self._dimension.value
         return VariableInfo(name, shape, shape[1 : 1 + max(selectable_count, 0)])
 
@@ -132,6 +170,46 @@ class DumpDataset:
     def y_coordinates(self) -> np.ndarray:
         return np.asarray(self._reader.y)
 
+    @property
+    def z_coordinates(self) -> np.ndarray:
+        return np.asarray(self._reader.z)
+
+    def coordinates(self, axis: int) -> np.ndarray:
+        if axis not in (0, 1, 2):
+            raise InvalidSelectionError(f"Coordinate axis must be 0, 1, or 2; got {axis}")
+        try:
+            return np.asarray(getattr(self._reader, AXIS_NAMES[axis]))
+        except AttributeError as exc:
+            raise InvalidSelectionError(
+                f"The dump does not provide {AXIS_NAMES[axis]} coordinates"
+            ) from exc
+
+    def coordinate_edges(self, axis: int) -> np.ndarray:
+        if axis not in self._edge_cache:
+            coordinates = self.coordinates(axis)
+            self._edge_cache[axis] = np.stack(
+                [coordinate_edges(block) for block in coordinates]
+            )
+        return self._edge_cache[axis]
+
+    @staticmethod
+    def plane_axes(slice_spec: SliceSpec | None) -> tuple[int, int, int]:
+        spec = slice_spec or SliceSpec()
+        horizontal, vertical, normal = SLICE_AXES[spec.plane]
+        if spec.swap_axes:
+            horizontal, vertical = vertical, horizontal
+        return horizontal, vertical, normal
+
+    def slice_bounds(self, plane: SlicePlane) -> tuple[float, float, float]:
+        normal = SLICE_AXES[plane][2]
+        coordinates = self.coordinates(normal)
+        low = float(np.nanmin(coordinates))
+        high = float(np.nanmax(coordinates))
+        differences = np.abs(np.diff(coordinates, axis=-1)).ravel()
+        differences = differences[np.isfinite(differences) & (differences > 0)]
+        step = float(differences.min()) if differences.size else max(high - low, 1.0)
+        return low, high, step
+
     def variable_info(self, name: str) -> VariableInfo:
         try:
             return next(info for info in self._variables if info.name == name)
@@ -150,20 +228,105 @@ class DumpDataset:
                 raise InvalidSelectionError(
                     f"Selector {axis} for {selection.variable} is {index}; valid range is 0..{size - 1}"
                 )
+        if selection in self._block_cache:
+            return self._block_cache[selection]
         try:
-            field = np.asarray(self._reader.Get(selection.variable, flatten=False))
-            spatial = (slice(None),) * self._dimension.value
-            blocks = tuple(
-                np.asarray(field[(block,) + selection.indices + spatial])
-                for block in range(field.shape[0])
-            )
+            field = self._field_source(selection.variable)
+            if self._dimension is PlotDimension.THREE_D:
+                spec = self._resolved_slice(selection.slice_spec)
+                normal = SLICE_AXES[spec.plane][2]
+                blocks = []
+                for block, cell in self._slice_selection(spec):
+                    plane = [slice(None)] * 3
+                    plane[2 - normal] = cell
+                    array = np.asarray(
+                        field[(block,) + selection.indices + tuple(plane)]
+                    )
+                    if spec.swap_axes:
+                        array = array.T
+                    blocks.append(array)
+                blocks = tuple(blocks)
+            else:
+                field = np.asarray(field)
+                spatial = (slice(None),) * self._dimension.value
+                blocks = tuple(
+                    np.asarray(field[(block,) + selection.indices + spatial])
+                    for block in range(field.shape[0])
+                )
         except InvalidSelectionError:
             raise
         except Exception as exc:
             raise InvalidSelectionError(f"Could not select {selection.variable}: {exc}") from exc
-        if len(blocks) != int(self._reader.NumBlocks) or any(block.ndim != self._dimension.value for block in blocks):
-            raise InvalidSelectionError(f"Selected data for {selection.variable} is not {self._dimension.value}-D")
+        expected_dimension = min(self._dimension.value, 2)
+        if not blocks or any(block.ndim != expected_dimension for block in blocks):
+            raise InvalidSelectionError(
+                f"Selected data for {selection.variable} is not {expected_dimension}-D"
+            )
+        if len(self._block_cache) >= BLOCK_CACHE_SIZE:
+            self._block_cache.pop(next(iter(self._block_cache)))
+        self._block_cache[selection] = blocks
         return blocks
+
+    def plane_edges(
+        self, selection: FieldSelection
+    ) -> tuple[tuple[np.ndarray, np.ndarray], ...]:
+        if self._dimension is PlotDimension.ONE_D:
+            raise InvalidSelectionError("One-dimensional fields do not have plane edges")
+        if self._dimension is PlotDimension.THREE_D:
+            spec = self._resolved_slice(selection.slice_spec)
+            horizontal, vertical, _ = self.plane_axes(spec)
+            horizontal_edges = self.coordinate_edges(horizontal)
+            vertical_edges = self.coordinate_edges(vertical)
+            return tuple(
+                (horizontal_edges[block], vertical_edges[block])
+                for block, _ in self._slice_selection(spec)
+            )
+        return tuple(zip(self.coordinate_edges(0), self.coordinate_edges(1)))
+
+    def axis_labels(self, selection: FieldSelection) -> tuple[str, str]:
+        if self._dimension is PlotDimension.ONE_D:
+            return "x", selection.variable
+        horizontal, vertical, _ = self.plane_axes(selection.slice_spec)
+        return AXIS_NAMES[horizontal], AXIS_NAMES[vertical]
+
+    def _resolved_slice(self, slice_spec: SliceSpec | None) -> SliceSpec:
+        spec = slice_spec or SliceSpec()
+        if spec.position is not None:
+            return spec
+        low, high, _ = self.slice_bounds(spec.plane)
+        return SliceSpec(spec.plane, 0.5 * (low + high), spec.swap_axes)
+
+    def _slice_selection(self, slice_spec: SliceSpec) -> tuple[tuple[int, int], ...]:
+        normal = SLICE_AXES[slice_spec.plane][2]
+        position = float(slice_spec.position)
+        edges = self.coordinate_edges(normal)
+        inside = (edges[:, 0] <= position) & (position < edges[:, -1])
+        if not inside.any():
+            inside = (edges[:, 0] <= position) & (position <= edges[:, -1])
+        selection = []
+        for block in np.flatnonzero(inside):
+            cell = int(np.searchsorted(edges[block], position, side="right")) - 1
+            selection.append((int(block), min(max(cell, 0), edges.shape[1] - 2)))
+        if not selection:
+            raise InvalidSelectionError(
+                f"The {AXIS_NAMES[normal]} = {position:.6g} slice does not cut the mesh"
+            )
+        return tuple(selection)
+
+    def _field_source(self, variable: str):
+        if self._dimension is PlotDimension.THREE_D and not getattr(
+            self._reader, "IncludesGhost", 0
+        ):
+            node = self._reader.fid[variable]
+            topology = getattr(node, "attrs", {}).get("TopologicalLocation", "Cell")
+            if isinstance(topology, bytes):
+                topology = topology.decode()
+            if str(topology) == "Cell" and len(node.shape) >= 4:
+                return node
+        field = self._reader.Get(variable, flatten=False)
+        if field is None:
+            raise InvalidSelectionError(f"Could not read '{variable}'")
+        return field
 
     def close(self) -> None:
         reader, self._reader = self._reader, None

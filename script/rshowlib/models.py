@@ -20,6 +20,13 @@ DEFAULT_LINE_COLORS = (
 class PlotDimension(Enum):
     ONE_D = 1
     TWO_D = 2
+    THREE_D = 3
+
+
+class SlicePlane(Enum):
+    XY = "xy"
+    XZ = "xz"
+    YZ = "yz"
 
 
 class PanelLayout(Enum):
@@ -29,9 +36,17 @@ class PanelLayout(Enum):
 
 
 @dataclass(frozen=True)
+class SliceSpec:
+    plane: SlicePlane = SlicePlane.XY
+    position: float | None = None
+    swap_axes: bool = False
+
+
+@dataclass(frozen=True)
 class FieldSelection:
     variable: str
     indices: tuple[int, ...] = ()
+    slice_spec: SliceSpec | None = None
 
 
 @dataclass(frozen=True)
@@ -154,6 +169,7 @@ class PlotStyle:
     base_font_size: float = 14.0
     panel_layout: PanelLayout = PanelLayout.AUTO
     appearance: PlotAppearance = field(default_factory=PlotAppearance)
+    fast_render: bool = False
 
 
 @dataclass(frozen=True)
@@ -162,6 +178,7 @@ class PlotRequest:
     additional_panels: tuple[FieldSelection, ...] = ()
     limits: AxisLimits = field(default_factory=AxisLimits)
     style: PlotStyle = field(default_factory=PlotStyle)
+    value_ranges: tuple[tuple[FieldSelection, float, float], ...] = ()
 
 
 @dataclass(frozen=True)

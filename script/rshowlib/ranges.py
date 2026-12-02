@@ -92,14 +92,37 @@ def panel_grid(panel_count: int, layout: PanelLayout, aspect: float) -> tuple[in
     return rows, columns
 
 
-def suggest_ranges(dataset, selection: FieldSelection, logarithmic: bool, floor: float) -> SuggestedRanges:
-    blocks = dataset.select_blocks(selection)
+def suggest_ranges(
+    dataset,
+    selection: FieldSelection,
+    logarithmic: bool,
+    floor: float,
+    additional_datasets=(),
+) -> SuggestedRanges:
+    datasets = (dataset, *tuple(additional_datasets))
+    blocks = tuple(
+        block
+        for selected_dataset in datasets
+        for block in selected_dataset.select_blocks(selection)
+    )
     low, high = finite_range(blocks, logarithmic, floor)
-    x = dataset.x_coordinates
-    x_min, x_max = float(np.nanmin(x)), float(np.nanmax(x))
     if dataset.info.dimension is PlotDimension.ONE_D:
+        x_edges = [
+            coordinate_edges(block)
+            for selected_dataset in datasets
+            for block in selected_dataset.x_coordinates
+        ]
+        x_min = min(float(edges[0]) for edges in x_edges)
+        x_max = max(float(edges[-1]) for edges in x_edges)
         y_min, y_max = line_y_limits(blocks, logarithmic, floor)
     else:
-        y = dataset.y_coordinates
-        y_min, y_max = float(np.nanmin(y)), float(np.nanmax(y))
+        plane_edges = [
+            edge_pair
+            for selected_dataset in datasets
+            for edge_pair in selected_dataset.plane_edges(selection)
+        ]
+        x_min = min(float(x_edges[0]) for x_edges, _ in plane_edges)
+        x_max = max(float(x_edges[-1]) for x_edges, _ in plane_edges)
+        y_min = min(float(y_edges[0]) for _, y_edges in plane_edges)
+        y_max = max(float(y_edges[-1]) for _, y_edges in plane_edges)
     return SuggestedRanges(AxisLimits(x_min, x_max, y_min, y_max, low, high))

@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import sys
 import math
+from dataclasses import replace
 from pathlib import Path
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
@@ -47,8 +48,18 @@ from mpl_toolkits.axes_grid1 import make_axes_locatable
 
 from .errors import RshowError
 from .exporting import export_movie as export_movie_file, save_figure as save_figure_file
-from .models import AxisLimits, FieldSelection, PanelLayout, PlotDimension, PlotRequest, PlotStyle
-from .ranges import coordinate_edges, parse_indices, suggest_ranges
+from .models import (
+    AxisLimits,
+    FieldSelection,
+    PanelLayout,
+    PlotDimension,
+    PlotRequest,
+    PlotStyle,
+    SlicePlane,
+    SliceSpec,
+)
+from .phdf_source import dump_time
+from .ranges import coordinate_edges, finite_range, parse_indices, suggest_ranges
 from .rendering import COLORS, RshowRenderer
 from .session import RshowSession
 
@@ -79,6 +90,8 @@ def configure_publication_style() -> None:
             "pdf.fonttype": 42,
             "ps.fonttype": 42,
             "svg.fonttype": "none",
+            "axes.formatter.use_mathtext": True,
+            "axes.formatter.limits": (-3, 4),
         }
     )
 
@@ -89,13 +102,16 @@ def optional_float(text: str) -> float | None:
 
 
 class PhdfPlotGui(tk.Tk):
-    def __init__(self, initial_file: str | None = None) -> None:
+    def __init__(
+        self, initial_file: str | None = None, compare_file: str | None = None
+    ) -> None:
         super().__init__()
         self.title("PHDF Plot Viewer")
-        self.geometry("1050x850")
+        self.geometry("1100x920")
         self.minsize(850, 600)
 
         self.session = RshowSession()
+        self.comparison_session = RshowSession()
         self.renderer = RshowRenderer()
         self.dump = None
         self.dump_path: Path | None = None
@@ -114,6 +130,9 @@ class PhdfPlotGui(tk.Tk):
         self._play_job = None
         self.playing = False
         self.exporting = False
+        self.comparison_paths: list[Path] = []
+        self._comparison_times: dict[Path, float | None] = {}
+        self._locked_ranges = {}
 
         self.dump_var = tk.StringVar()
         self.variable_var = tk.StringVar()
@@ -128,6 +147,18 @@ class PhdfPlotGui(tk.Tk):
         self.log_var = tk.BooleanVar(value=False)
         self.mesh_var = tk.BooleanVar(value=False)
         self.equal_aspect_var = tk.BooleanVar(value=True)
+        self.fast_render_var = tk.BooleanVar(value=True)
+        self.lock_colorscale_var = tk.BooleanVar(value=False)
+        self.compare_var = tk.BooleanVar(value=False)
+        self.sync_time_var = tk.BooleanVar(value=True)
+        self.comparison_label_var = tk.StringVar(value="Run B: (none)")
+        self.slice_plane_var = tk.StringVar(value="xy")
+        self.slice_swap_var = tk.BooleanVar(value=False)
+        self.slice_position_var = tk.DoubleVar(value=0.0)
+        self.slice_position_text = tk.StringVar()
+        self.slice_axis_label = tk.StringVar(value="Position")
+        self._slice_step_size = 1.0
+        self._slice_initialized = False
         self.vmin_var = tk.StringVar()
         self.vmax_var = tk.StringVar()
         self.xmin_var = tk.StringVar()
@@ -142,7 +173,12 @@ class PhdfPlotGui(tk.Tk):
 
         self.protocol("WM_DELETE_WINDOW", self.close)
         if initial_file:
-            self.after(50, lambda: self.load_dump(Path(initial_file)))
+            self.after(50, lambda: self._startup(initial_file, compare_file))
+
+    def _startup(self, initial_file: str, compare_file: str | None) -> None:
+        if compare_file:
+            self._open_comparison(Path(compare_file), replot=False)
+        self.load_dump(Path(initial_file))
 
     def _build_controls(self) -> None:
         panel = ttk.Frame(self, padding=6)
@@ -199,6 +235,32 @@ class PhdfPlotGui(tk.Tk):
         )
         row += 1
 
+        comparison = ttk.LabelFrame(panel, text="Comparison run (B)", padding=4)
+        comparison.grid(row=row, column=0, columnspan=2, sticky="ew", pady=(8, 2))
+        comparison.columnconfigure((0, 1), weight=1)
+        ttk.Button(
+            comparison, text="Open second run…", command=self.choose_comparison
+        ).grid(row=0, column=0, sticky="ew", padx=(0, 2))
+        ttk.Button(comparison, text="Clear", command=self.clear_comparison).grid(
+            row=0, column=1, sticky="ew", padx=(2, 0)
+        )
+        ttk.Label(
+            comparison, textvariable=self.comparison_label_var, wraplength=260
+        ).grid(row=1, column=0, columnspan=2, sticky="w", pady=(3, 0))
+        ttk.Checkbutton(
+            comparison,
+            text="Show side-by-side",
+            variable=self.compare_var,
+            command=self._comparison_toggled,
+        ).grid(row=2, column=0, columnspan=2, sticky="w")
+        ttk.Checkbutton(
+            comparison,
+            text="Match B to A by time (else by index)",
+            variable=self.sync_time_var,
+            command=self._comparison_toggled,
+        ).grid(row=3, column=0, columnspan=2, sticky="w")
+        row += 1
+
         ttk.Label(panel, text="Variable").grid(
             row=row, column=0, sticky="w", pady=(8, 2)
         )
@@ -218,6 +280,71 @@ class PhdfPlotGui(tk.Tk):
         row += 1
         ttk.Label(panel, text="Example: component,z = 4,0", foreground="#666666").grid(
             row=row, column=0, columnspan=2, sticky="w"
+        )
+        row += 1
+
+        slicing = ttk.LabelFrame(panel, text="3-D slice", padding=4)
+        slicing.grid(row=row, column=0, columnspan=2, sticky="ew", pady=(6, 2))
+        slicing.columnconfigure(1, weight=1)
+        ttk.Label(slicing, text="Plane").grid(row=0, column=0, sticky="w")
+        self.slice_plane_combo = ttk.Combobox(
+            slicing,
+            textvariable=self.slice_plane_var,
+            values=("xy", "xz", "yz"),
+            state="disabled",
+            width=6,
+        )
+        self.slice_plane_combo.grid(row=0, column=1, sticky="w")
+        self.slice_plane_combo.bind("<<ComboboxSelected>>", self._slice_plane_changed)
+        self.slice_swap_check = ttk.Checkbutton(
+            slicing,
+            text="Swap displayed axes",
+            variable=self.slice_swap_var,
+            command=self._slice_changed,
+            state="disabled",
+        )
+        self.slice_swap_check.grid(row=0, column=2, sticky="w")
+        ttk.Label(slicing, textvariable=self.slice_axis_label).grid(
+            row=1, column=0, sticky="w"
+        )
+        self.slice_scale = ttk.Scale(
+            slicing,
+            variable=self.slice_position_var,
+            command=self._slice_scale_moved,
+            state="disabled",
+        )
+        self.slice_scale.grid(row=1, column=1, columnspan=2, sticky="ew", padx=3)
+        slice_navigation = ttk.Frame(slicing)
+        slice_navigation.grid(row=2, column=0, columnspan=3, sticky="ew")
+        self.slice_previous_button = ttk.Button(
+            slice_navigation,
+            text="− cell",
+            command=lambda: self._slice_step(-1),
+            state="disabled",
+        )
+        self.slice_previous_button.pack(side=tk.LEFT)
+        self.slice_position_entry = ttk.Entry(
+            slice_navigation,
+            textvariable=self.slice_position_text,
+            width=12,
+            state="disabled",
+        )
+        self.slice_position_entry.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=3)
+        self.slice_position_entry.bind("<Return>", self._slice_entry_set)
+        self.slice_next_button = ttk.Button(
+            slice_navigation,
+            text="+ cell",
+            command=lambda: self._slice_step(1),
+            state="disabled",
+        )
+        self.slice_next_button.pack(side=tk.LEFT)
+        self._slice_widgets = (
+            self.slice_plane_combo,
+            self.slice_swap_check,
+            self.slice_scale,
+            self.slice_previous_button,
+            self.slice_position_entry,
+            self.slice_next_button,
         )
         row += 1
 
@@ -301,6 +428,18 @@ class PhdfPlotGui(tk.Tk):
         ttk.Checkbutton(
             checks, text="Equal aspect", variable=self.equal_aspect_var
         ).pack(anchor="w")
+        ttk.Checkbutton(
+            checks,
+            text="Lock value scale across dumps",
+            variable=self.lock_colorscale_var,
+            command=self._lock_toggled,
+        ).pack(anchor="w")
+        ttk.Checkbutton(
+            checks,
+            text="Fast rendering (one image per panel)",
+            variable=self.fast_render_var,
+            command=self.plot,
+        ).pack(anchor="w")
         row += 1
 
         ttk.Separator(panel).grid(row=row, column=0, columnspan=2, sticky="ew", pady=8)
@@ -317,7 +456,7 @@ class PhdfPlotGui(tk.Tk):
         buttons = ttk.Frame(panel)
         buttons.grid(row=row, column=0, columnspan=2, sticky="ew", pady=(10, 2))
         buttons.columnconfigure((0, 1), weight=1)
-        ttk.Button(buttons, text="Plot", command=self.plot).grid(
+        ttk.Button(buttons, text="Plot", command=self._replot_fresh).grid(
             row=0, column=0, sticky="ew", padx=(0, 2)
         )
         ttk.Button(buttons, text="Auto ranges", command=self.auto_ranges).grid(
@@ -354,6 +493,8 @@ class PhdfPlotGui(tk.Tk):
         # binding that resizes the Matplotlib figure with the Tk widget.
         # Replacing that binding leaves a fixed 600x500 figure in a large canvas.
         self.canvas_widget.bind("<Configure>", self._canvas_resized, add="+")
+        self.canvas.mpl_connect("button_release_event", self._view_changed)
+        self.canvas.mpl_connect("scroll_event", self._view_changed)
         toolbar = NavigationToolbar2Tk(self.canvas, right, pack_toolbar=False)
         toolbar.update()
         toolbar.pack(fill=tk.X)
@@ -525,6 +666,96 @@ class PhdfPlotGui(tk.Tk):
         if self.dump_path:
             self.load_dump(self.dump_path)
 
+    def choose_comparison(self) -> None:
+        self.pause_playback()
+        filename = filedialog.askopenfilename(
+            title="Open comparison PHDF dump (run B)",
+            filetypes=(("PHDF dumps", "*.phdf"), ("All files", "*")),
+        )
+        if filename:
+            self._open_comparison(Path(filename), replot=True)
+
+    def _open_comparison(self, path: Path, replot: bool) -> None:
+        try:
+            info = self.comparison_session.open(path)
+            self.comparison_paths = list(info.neighboring_dumps)
+            self._comparison_times.clear()
+            self.compare_var.set(True)
+            self.comparison_label_var.set(f"Run B: {info.path.name}")
+            if self.session.dataset is not None:
+                self._sync_comparison(initial=info.path)
+                if replot:
+                    self.auto_ranges(redraw=False)
+                    self.plot()
+        except Exception as exc:
+            self._show_error("Could not open comparison run", exc)
+
+    def clear_comparison(self) -> None:
+        self.pause_playback()
+        self.comparison_session.close()
+        self.comparison_paths = []
+        self._comparison_times.clear()
+        self.compare_var.set(False)
+        self.comparison_label_var.set("Run B: (none)")
+        if self.session.dataset is not None:
+            self.auto_ranges(redraw=False)
+            self.plot()
+
+    def _comparison_active(self) -> bool:
+        return self.compare_var.get() and self.comparison_session.dataset is not None
+
+    def _comparison_toggled(self) -> None:
+        if self.session.dataset is None:
+            return
+        try:
+            self._locked_ranges.clear()
+            self._sync_comparison()
+            self.auto_ranges(redraw=False)
+            self.plot()
+        except Exception as exc:
+            self._show_error("Could not update comparison", exc)
+
+    def _comparison_time(self, path: Path) -> float | None:
+        if path not in self._comparison_times:
+            self._comparison_times[path] = dump_time(path)
+        return self._comparison_times[path]
+
+    def _comparison_path_for(self, primary_path: Path, primary_time=None) -> Path:
+        if not self.comparison_paths:
+            raise ValueError("No comparison dump series is open")
+        if self.sync_time_var.get():
+            target_time = dump_time(primary_path) if primary_time is None else primary_time
+            timed = [
+                (path, self._comparison_time(path)) for path in self.comparison_paths
+            ]
+            timed = [(path, time) for path, time in timed if time is not None]
+            if target_time is not None and timed:
+                return min(timed, key=lambda item: abs(item[1] - target_time))[0]
+        try:
+            index = self.dump_paths.index(primary_path)
+        except ValueError:
+            index = 0
+        return self.comparison_paths[min(index, len(self.comparison_paths) - 1)]
+
+    def _sync_comparison(self, initial: Path | None = None) -> None:
+        if not self.compare_var.get() or not self.comparison_paths:
+            return
+        target = initial or self._comparison_path_for(
+            self.dump_path, self.session.dump_info.time
+        )
+        candidates = [target] + [path for path in self.comparison_paths if path != target]
+        problems = []
+        for candidate in candidates:
+            try:
+                info = self.comparison_session.open(candidate)
+                if info.dimension is not self.session.dump_info.dimension:
+                    raise ValueError("run B has a different dimensionality")
+                self.comparison_label_var.set(f"Run B: {info.path.name}")
+                return
+            except Exception as exc:
+                problems.append(f"{candidate.name}: {exc}")
+        raise ValueError("No readable comparison dump: " + "; ".join(problems))
+
     def load_dump(self, path: Path) -> None:
         try:
             path = Path(path).expanduser().resolve()
@@ -546,6 +777,9 @@ class PhdfPlotGui(tk.Tk):
             )
             self.field_data = None
             self.load_variable()
+            self._update_slice_range(reset=not self._slice_initialized)
+            if self.compare_var.get() and self.comparison_paths:
+                self._sync_comparison()
             self.auto_ranges(redraw=False)
             self.plot()
         except Exception as exc:
@@ -555,6 +789,70 @@ class PhdfPlotGui(tk.Tk):
         self.load_variable()
         self.auto_ranges(redraw=False)
         self.plot()
+
+    def _set_slice_controls_enabled(self, enabled: bool) -> None:
+        for widget in self._slice_widgets:
+            if widget is self.slice_plane_combo:
+                widget.configure(state="readonly" if enabled else "disabled")
+            else:
+                widget.configure(state="normal" if enabled else "disabled")
+
+    def _update_slice_range(self, reset: bool = False) -> None:
+        dataset = self.session.dataset
+        if dataset is None or dataset.info.dimension is not PlotDimension.THREE_D:
+            self._set_slice_controls_enabled(False)
+            self.slice_axis_label.set("Position")
+            self.slice_position_text.set("")
+            self._slice_initialized = False
+            return
+        self._set_slice_controls_enabled(True)
+        plane = SlicePlane(self.slice_plane_var.get())
+        low, high, self._slice_step_size = dataset.slice_bounds(plane)
+        self.slice_scale.configure(from_=low, to=high)
+        position = float(self.slice_position_var.get())
+        if reset or not low <= position <= high:
+            position = 0.5 * (low + high)
+        self._slice_initialized = True
+        self.slice_position_var.set(position)
+        normal = {"xy": "z", "xz": "y", "yz": "x"}[plane.value]
+        self.slice_axis_label.set(f"{normal} =")
+        self.slice_position_text.set(f"{position:.8g}")
+
+    def _slice_plane_changed(self, _event=None) -> None:
+        self._update_slice_range(reset=True)
+        self._slice_changed()
+
+    def _slice_changed(self) -> None:
+        self._slice_job = None
+        if self.session.dataset is None:
+            return
+        try:
+            self._locked_ranges.clear()
+            self.auto_ranges(redraw=False)
+            self.plot()
+        except Exception as exc:
+            self._show_error("Could not update slice", exc)
+
+    def _slice_scale_moved(self, value: str) -> None:
+        self.slice_position_text.set(f"{float(value):.8g}")
+        if hasattr(self, "_slice_job") and self._slice_job is not None:
+            self.after_cancel(self._slice_job)
+        self._slice_job = self.after(80, self._slice_changed)
+
+    def _slice_entry_set(self, _event=None) -> None:
+        try:
+            self.slice_position_var.set(float(self.slice_position_text.get()))
+            self._slice_changed()
+        except Exception as exc:
+            self._show_error("Invalid slice position", exc)
+
+    def _slice_step(self, cells: int) -> None:
+        low = float(self.slice_scale.cget("from"))
+        high = float(self.slice_scale.cget("to"))
+        position = float(self.slice_position_var.get()) + cells * self._slice_step_size
+        self.slice_position_var.set(min(max(position, low), high))
+        self.slice_position_text.set(f"{self.slice_position_var.get():.8g}")
+        self._slice_changed()
 
     def add_line_panel(self) -> None:
         self._open_panel_dialog(None)
@@ -697,6 +995,7 @@ class PhdfPlotGui(tk.Tk):
     def _log_toggled(self) -> None:
         """Apply log color scaling in 2-D or a log y axis in 1-D."""
         if self.dump is not None and self.variable_var.get():
+            self._locked_ranges.clear()
             self.auto_ranges(redraw=True)
 
     def _colormap_changed(self, _event=None) -> None:
@@ -774,7 +1073,27 @@ class PhdfPlotGui(tk.Tk):
     def auto_ranges(self, redraw=True) -> None:
         try:
             selection = self._field_selection(self.variable_var.get(), self.indices_var.get())
-            ranges = suggest_ranges(self.session.dataset, selection, self.log_var.get(), float(self.floor_var.get()))
+            comparison = (
+                (self.comparison_session.dataset,) if self._comparison_active() else ()
+            )
+            ranges = suggest_ranges(
+                self.session.dataset,
+                selection,
+                self.log_var.get(),
+                float(self.floor_var.get()),
+                comparison,
+            )
+            if self.lock_colorscale_var.get():
+                key = (selection, self.log_var.get())
+                locked = self._locked_ranges.setdefault(
+                    key, (ranges.limits.value_min, ranges.limits.value_max)
+                )
+                ranges = replace(
+                    ranges,
+                    limits=replace(
+                        ranges.limits, value_min=locked[0], value_max=locked[1]
+                    ),
+                )
             self._apply_suggested_ranges(ranges)
             if redraw:
                 self.plot()
@@ -783,7 +1102,18 @@ class PhdfPlotGui(tk.Tk):
 
     def _field_selection(self, variable: str, indices_text: str) -> FieldSelection:
         info = self.session.dataset.variable_info(variable)
-        return FieldSelection(variable, parse_indices(indices_text, len(info.selectable_shape)))
+        slice_spec = None
+        if self.session.dataset.info.dimension is PlotDimension.THREE_D:
+            slice_spec = SliceSpec(
+                SlicePlane(self.slice_plane_var.get()),
+                float(self.slice_position_var.get()),
+                self.slice_swap_var.get(),
+            )
+        return FieldSelection(
+            variable,
+            parse_indices(indices_text, len(info.selectable_shape)),
+            slice_spec,
+        )
 
     def _plot_request_from_controls(self) -> PlotRequest:
         layout = {
@@ -791,12 +1121,33 @@ class PhdfPlotGui(tk.Tk):
             "Left–right": PanelLayout.HORIZONTAL,
             "Top–bottom": PanelLayout.VERTICAL,
         }[self.panel_layout_var.get()]
+        primary = self._field_selection(self.variable_var.get(), self.indices_var.get())
         additional = tuple(
             self._field_selection(panel["variable"], panel["indices"])
             for panel in self.line_panels
         )
+        value_ranges = []
+        if self.lock_colorscale_var.get():
+            datasets = [self.session.dataset]
+            if self._comparison_active():
+                datasets.append(self.comparison_session.dataset)
+            for selection in (primary, *additional):
+                key = (selection, self.log_var.get())
+                if key not in self._locked_ranges:
+                    blocks = tuple(
+                        block
+                        for dataset in datasets
+                        for block in dataset.select_blocks(selection)
+                    )
+                    self._locked_ranges[key] = finite_range(
+                        blocks,
+                        self.log_var.get(),
+                        float(self.floor_var.get()),
+                    )
+                low, high = self._locked_ranges[key]
+                value_ranges.append((selection, low, high))
         return PlotRequest(
-            primary=self._field_selection(self.variable_var.get(), self.indices_var.get()),
+            primary=primary,
             additional_panels=additional,
             limits=AxisLimits(
                 optional_float(self.xmin_var.get()), optional_float(self.xmax_var.get()),
@@ -808,8 +1159,24 @@ class PhdfPlotGui(tk.Tk):
                 log_floor=float(self.floor_var.get()), show_block_outlines=self.mesh_var.get(),
                 equal_aspect=self.equal_aspect_var.get(), auto_scale_style=self.auto_style_var.get(),
                 base_font_size=float(self.font_size_var.get()), panel_layout=layout,
+                fast_render=self.fast_render_var.get(),
             ),
+            value_ranges=tuple(value_ranges),
         )
+
+    def _lock_toggled(self) -> None:
+        self._locked_ranges.clear()
+        if self.session.dataset is not None:
+            self.auto_ranges(redraw=True)
+
+    def _view_changed(self, _event=None) -> None:
+        if self.fast_render_var.get():
+            self.renderer.refresh_rasters(self.figure)
+            self.canvas.draw_idle()
+
+    def _replot_fresh(self) -> None:
+        self.renderer.reset_layout(self.figure)
+        self.plot()
 
     def _apply_suggested_ranges(self, ranges) -> None:
         limits = ranges.limits
@@ -1105,9 +1472,20 @@ class PhdfPlotGui(tk.Tk):
             result = self.renderer.render(
                 self.figure, self.session.dataset, self._plot_request_from_controls(),
                 (self.canvas_widget.winfo_width(), self.canvas_widget.winfo_height()),
+                comparison_dataset=(
+                    self.comparison_session.dataset
+                    if self._comparison_active()
+                    else None
+                ),
             )
             self.canvas.draw_idle()
-            kind = "line panel" if result.dimension is PlotDimension.ONE_D else "2-D panel"
+            kind = (
+                "line panel"
+                if result.dimension is PlotDimension.ONE_D
+                else "slice panel"
+                if result.dimension is PlotDimension.THREE_D
+                else "2-D panel"
+            )
             self.status_var.set(f"{result.panel_count} {kind}{'s' if result.panel_count != 1 else ''}  |  {self.dump_path.name}")
         except Exception as exc:
             self._show_error("Could not plot field", exc)
@@ -1119,24 +1497,32 @@ class PhdfPlotGui(tk.Tk):
             f"{self.dump_path.stem}_{self.variable_var.get().replace('.', '_')}.pdf"
         )
         filename = filedialog.asksaveasfilename(
-            title="Save figure",
+            title="Save figure or movie",
             initialfile=suggested,
             defaultextension=".pdf",
             filetypes=(
                 ("PDF vector figure", "*.pdf"),
                 ("SVG vector figure", "*.svg"),
                 ("PNG image", "*.png"),
+                ("MP4 movie", "*.mp4"),
+                ("Animated GIF", "*.gif"),
                 ("All files", "*"),
             ),
         )
         if filename:
+            if Path(filename).suffix.lower() in {".mp4", ".gif"}:
+                self.export_movie(filename)
+                return
             try:
+                self.renderer.refresh_rasters(
+                    self.figure, dpi=float(mpl.rcParams["savefig.dpi"])
+                )
                 save_figure_file(self.figure, Path(filename))
                 self.status_var.set(f"Saved {filename}")
             except Exception as exc:
                 self._show_error("Could not save figure", exc)
 
-    def export_movie(self) -> None:
+    def export_movie(self, filename: str | None = None) -> None:
         """Render all dumps in the selected directory to MP4 or animated GIF."""
         if self.dump_path is None:
             return
@@ -1150,21 +1536,28 @@ class PhdfPlotGui(tk.Tk):
             return
 
         variable_slug = self.variable_var.get().replace(".", "_")
-        filename = filedialog.asksaveasfilename(
-            title="Export all dumps as a movie",
-            initialfile=f"{variable_slug}.mp4",
-            defaultextension=".mp4",
-            filetypes=(("MP4 movie", "*.mp4"), ("Animated GIF", "*.gif")),
-        )
+        if filename is None:
+            filename = filedialog.asksaveasfilename(
+                title="Export all dumps as a movie",
+                initialfile=f"{variable_slug}.mp4",
+                defaultextension=".mp4",
+                filetypes=(("MP4 movie", "*.mp4"), ("Animated GIF", "*.gif")),
+            )
         if not filename:
             return
 
         self.exporting = True
         try:
+            comparison_paths = None
+            if self._comparison_active():
+                comparison_paths = tuple(
+                    self._comparison_path_for(path) for path in self.dump_paths
+                )
             export_movie_file(
                 self.dump_paths, Path(filename), fps, self.figure,
                 self._plot_request_from_controls(), self.renderer,
                 on_progress=self._movie_progress,
+                comparison_paths=comparison_paths,
             )
             self.status_var.set(f"Saved movie: {filename}")
             self.plot()
@@ -1184,6 +1577,7 @@ class PhdfPlotGui(tk.Tk):
     def close(self) -> None:
         self.pause_playback()
         self.session.close()
+        self.comparison_session.close()
         self.destroy()
 
 
@@ -1192,9 +1586,10 @@ def main(argv=None) -> int:
 
     parser = argparse.ArgumentParser(description="Interactive PHDF plot viewer")
     parser.add_argument("phdf", nargs="?")
+    parser.add_argument("comparison_phdf", nargs="?")
     args = parser.parse_args(argv)
     configure_publication_style()
-    app = PhdfPlotGui(args.phdf)
+    app = PhdfPlotGui(args.phdf, args.comparison_phdf)
     app.mainloop()
     return 0
 
