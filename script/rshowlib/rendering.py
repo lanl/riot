@@ -1,4 +1,4 @@
-#========================================================================================
+# ========================================================================================
 # (C) (or copyright) 2026-2026. Triad National Security, LLC. All rights reserved.
 #
 # This program was produced under U.S. Government contract 89233218CNA000001 for Los
@@ -9,7 +9,7 @@
 # itself and others acting on its behalf a nonexclusive, paid-up, irrevocable worldwide
 # license in this material to reproduce, prepare derivative works, distribute copies to
 # the public, perform publicly and display publicly, and to permit others to do so.
-#========================================================================================
+# ========================================================================================
 
 """Matplotlib rendering onto a caller-owned figure."""
 
@@ -303,9 +303,7 @@ class RshowRenderer:
                     "selection": selection,
                     "dataset": selected_dataset,
                     "blocks": (
-                        ()
-                        if scene_mode
-                        else selected_dataset.select_blocks(selection)
+                        () if scene_mode else selected_dataset.select_blocks(selection)
                     ),
                     "primary": selection is request.primary,
                     "run": run,
@@ -1006,9 +1004,7 @@ class RshowRenderer:
         for spec in specs:
             slice_groups = []
             for scene_slice in scene_slices:
-                selection = replace(
-                    spec["selection"], slice_spec=scene_slice.spec
-                )
+                selection = replace(spec["selection"], slice_spec=scene_slice.spec)
                 if hasattr(spec["dataset"], "slice_data"):
                     blocks = spec["dataset"].slice_data(selection)
                 else:
@@ -1019,9 +1015,7 @@ class RshowRenderer:
         axes, colorbars = [], []
         for panel_index, (spec, slice_groups) in enumerate(prepared):
             row, column = divmod(panel_index, columns)
-            axis = self._new_axis(
-                figure, grid[row, column], context, projection="3d"
-            )
+            axis = self._new_axis(figure, grid[row, column], context, projection="3d")
             axes.append(axis)
             selection = spec["selection"]
             group_blocks = tuple(
@@ -1031,9 +1025,7 @@ class RshowRenderer:
                 for _scene_slice, _slice_selection, blocks in candidate_groups
                 for block in blocks
             )
-            norm = self._norm(
-                group_blocks, request, spec["primary"], selection
-            )
+            norm = self._norm(group_blocks, request, spec["primary"], selection)
             mappable = mpl.cm.ScalarMappable(norm=norm, cmap=context.colormap)
             scene_vertices = []
             scene_colors = []
@@ -1056,16 +1048,12 @@ class RshowRenderer:
                     coordinates[block.vertical_axis] = vertical
                     colors = context.colormap(norm(block.values))
                     colors[..., 3] *= scene_slice.opacity
-                    colors = self._light_3d_colors(
-                        colors, block.normal_axis, context
-                    )
+                    colors = self._light_3d_colors(colors, block.normal_axis, context)
                     vertices, facecolors = self._surface_faces(coordinates, colors)
                     face_offset = len(scene_vertices)
                     scene_vertices.extend(vertices)
                     scene_colors.extend(facecolors)
-                    scene_edgecolors.extend(
-                        np.zeros((len(vertices), 4), dtype=float)
-                    )
+                    scene_edgecolors.extend(np.zeros((len(vertices), 4), dtype=float))
                     scene_sort_parents.extend((-1,) * len(vertices))
                     scene_antialiased.extend((False,) * len(vertices))
                     if request.style.show_block_outlines:
@@ -1111,20 +1099,20 @@ class RshowRenderer:
             axis.set_xlabel("x")
             axis.set_ylabel("y")
             axis.set_zlabel("z")
-            axis.locator_params(
-                axis="both", nbins=context.three_dimensional_max_ticks
-            )
+            axis.locator_params(axis="both", nbins=context.three_dimensional_max_ticks)
             axis.zaxis.set_major_locator(
                 mpl.ticker.MaxNLocator(context.three_dimensional_max_ticks)
             )
             if request.style.equal_aspect:
                 extents = tuple(
                     limits[1] - limits[0]
-                    for limits in (axis.get_xlim3d(), axis.get_ylim3d(), axis.get_zlim3d())
+                    for limits in (
+                        axis.get_xlim3d(),
+                        axis.get_ylim3d(),
+                        axis.get_zlim3d(),
+                    )
                 )
-                axis.set_box_aspect(
-                    extents, zoom=context.three_dimensional_zoom
-                )
+                axis.set_box_aspect(extents, zoom=context.three_dimensional_zoom)
             camera = request.camera
             try:
                 axis.view_init(camera.elevation, camera.azimuth, camera.roll)
@@ -1357,9 +1345,7 @@ class RshowRenderer:
                 self._fit_inset_colorbars(figure, axes, colorbars)
             size = tuple(round(value, 3) for value in figure.get_size_inches())
             projections = tuple(getattr(axis, "name", None) for axis in axes)
-            axis_layout = tuple(
-                (axis.get_xlabel(), axis.get_ylabel()) for axis in axes
-            )
+            axis_layout = tuple((axis.get_xlabel(), axis.get_ylabel()) for axis in axes)
             structure = (
                 id(figure),
                 projections,

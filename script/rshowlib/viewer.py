@@ -1,3 +1,16 @@
+#========================================================================================
+# (C) (or copyright) 2026-2026. Triad National Security, LLC. All rights reserved.
+#
+# This program was produced under U.S. Government contract 89233218CNA000001 for Los
+# Alamos National Laboratory (LANL), which is operated by Triad National Security, LLC
+# for the U.S. Department of Energy/National Nuclear Security Administration. All rights
+# in the program are reserved by Triad National Security, LLC, and the U.S. Department
+# of Energy/National Nuclear Security Administration. The Government is granted for
+# itself and others acting on its behalf a nonexclusive, paid-up, irrevocable worldwide
+# license in this material to reproduce, prepare derivative works, distribute copies to
+# the public, perform publicly and display publicly, and to permit others to do so.
+#========================================================================================
+
 """Toolkit-independent viewer state and orchestration."""
 
 from dataclasses import replace
@@ -87,15 +100,22 @@ class RshowViewer:
 
     @property
     def primary_selection(self) -> FieldSelection | None:
-        return None if self._primary is None else self._resolved_selection(self._primary)
+        return (
+            None if self._primary is None else self._resolved_selection(self._primary)
+        )
 
     @property
     def additional_panels(self) -> tuple[FieldSelection, ...]:
-        return tuple(self._resolved_selection(panel) for panel in self._additional_panels)
+        return tuple(
+            self._resolved_selection(panel) for panel in self._additional_panels
+        )
 
     @property
     def slice_state(self) -> SliceState | None:
-        if self.dataset is None or self.dump_info.dimension is not PlotDimension.THREE_D:
+        if (
+            self.dataset is None
+            or self.dump_info.dimension is not PlotDimension.THREE_D
+        ):
             return None
         low, high, step = self.dataset.slice_bounds(self._slice_spec.plane)
         position = self._slice_spec.position
@@ -185,7 +205,9 @@ class RshowViewer:
 
     def set_additional_panels(self, panels) -> tuple[FieldSelection, ...]:
         normalized = tuple(
-            self._validate_selection(FieldSelection(panel.variable, tuple(panel.indices)))
+            self._validate_selection(
+                FieldSelection(panel.variable, tuple(panel.indices))
+            )
             for panel in panels
         )
         if normalized != self._additional_panels:
@@ -201,9 +223,15 @@ class RshowViewer:
         reset_position: bool = False,
     ) -> SliceState | None:
         selected_plane = self._slice_spec.plane if plane is None else SlicePlane(plane)
-        selected_swap = self._slice_spec.swap_axes if swap_axes is None else bool(swap_axes)
+        selected_swap = (
+            self._slice_spec.swap_axes if swap_axes is None else bool(swap_axes)
+        )
         selected_position = None if reset_position else position
-        if position is None and not reset_position and selected_plane is self._slice_spec.plane:
+        if (
+            position is None
+            and not reset_position
+            and selected_plane is self._slice_spec.plane
+        ):
             selected_position = self._slice_spec.position
         previous = self._slice_spec
         self._slice_spec = SliceSpec(selected_plane, selected_position, selected_swap)
@@ -242,7 +270,9 @@ class RshowViewer:
         state = self.slice_state
         selected = spec if spec is not None else (None if state is None else state.spec)
         if selected is None:
-            raise InvalidSelectionError("3-D scene slices require a three-dimensional dump")
+            raise InvalidSelectionError(
+                "3-D scene slices require a three-dimensional dump"
+            )
         item = self._validate_scene_slice(SceneSlice(selected, opacity))
         self.set_scene_slices((*self._scene_slices, item))
         return self._scene_slices[-1]
@@ -350,9 +380,7 @@ class RshowViewer:
             )
             limits = replace(limits, value_min=low, value_max=high)
         if self._value_scale_locked:
-            low, high = self._range_for(
-                selected, limits.value_min, limits.value_max
-            )
+            low, high = self._range_for(selected, limits.value_min, limits.value_max)
             limits = replace(limits, value_min=low, value_max=high)
         if preserve_spatial_limits:
             if self.dump_info.dimension is PlotDimension.ONE_D:
@@ -461,7 +489,11 @@ class RshowViewer:
             raise DumpOpenError("No comparison dump series is open")
         primary_path = Path(primary_path).expanduser().resolve()
         if self._comparison_mode is ComparisonMode.TIME:
-            target_time = self._time_reader(primary_path) if primary_time is None else primary_time
+            target_time = (
+                self._time_reader(primary_path)
+                if primary_time is None
+                else primary_time
+            )
             timed = tuple(
                 (path, self._comparison_time(path)) for path in self._comparison_paths
             )
@@ -546,9 +578,7 @@ class RshowViewer:
                     self.dump_info is not None
                     and info.dimension is not self.dump_info.dimension
                 ):
-                    raise InvalidSelectionError(
-                        "run B has a different dimensionality"
-                    )
+                    raise InvalidSelectionError("run B has a different dimensionality")
                 return info
             except Exception as exc:
                 problems.append(f"{candidate.name}: {exc}")
@@ -626,7 +656,10 @@ class RshowViewer:
             self._slice_spec = state.spec
 
     def _normalize_scene_slices(self) -> None:
-        if self.dataset is None or self.dump_info.dimension is not PlotDimension.THREE_D:
+        if (
+            self.dataset is None
+            or self.dump_info.dimension is not PlotDimension.THREE_D
+        ):
             return
         if not self._scene_slices:
             self._scene_slices = (SceneSlice(self.slice_state.spec),)
@@ -637,9 +670,7 @@ class RshowViewer:
             if position is None:
                 position = 0.5 * (low + high)
             position = min(max(float(position), low), high)
-            normalized.append(
-                replace(item, spec=replace(item.spec, position=position))
-            )
+            normalized.append(replace(item, spec=replace(item.spec, position=position)))
         self._scene_slices = tuple(normalized)
 
     @staticmethod

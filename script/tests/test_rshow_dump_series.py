@@ -1,3 +1,16 @@
+#========================================================================================
+# (C) (or copyright) 2026-2026. Triad National Security, LLC. All rights reserved.
+#
+# This program was produced under U.S. Government contract 89233218CNA000001 for Los
+# Alamos National Laboratory (LANL), which is operated by Triad National Security, LLC
+# for the U.S. Department of Energy/National Nuclear Security Administration. All rights
+# in the program are reserved by Triad National Security, LLC, and the U.S. Department
+# of Energy/National Nuclear Security Administration. The Government is granted for
+# itself and others acting on its behalf a nonexclusive, paid-up, irrevocable worldwide
+# license in this material to reproduce, prepare derivative works, distribute copies to
+# the public, perform publicly and display publicly, and to permit others to do so.
+#========================================================================================
+
 from pathlib import Path
 import tempfile
 import unittest
@@ -55,7 +68,9 @@ class DumpSeriesTests(unittest.TestCase):
             phdf_series_key(Path("my.problem.out1.00000.phdf")),
             "my.problem.out1",
         )
-        self.assertEqual(phdf_series_key(Path("problem.out1.final.phdf")), "problem.out1")
+        self.assertEqual(
+            phdf_series_key(Path("problem.out1.final.phdf")), "problem.out1"
+        )
         self.assertEqual(phdf_series_key(Path("problem.out1.now.phdf")), "problem.out1")
         self.assertIsNone(phdf_series_key(Path("snapshot.phdf")))
         self.assertIsNone(phdf_series_key(Path("problem.out1.latest.phdf")))
@@ -72,7 +87,9 @@ class DumpSeriesTests(unittest.TestCase):
         )
         expected = tuple(sorted((current, next_frame, final_frame, now_frame)))
         self.assertEqual(neighboring_dumps(current), expected)
-        self.assertEqual(len(neighboring_dumps(current)), len(set(neighboring_dumps(current))))
+        self.assertEqual(
+            len(neighboring_dumps(current)), len(set(neighboring_dumps(current)))
+        )
 
     def test_dotted_basename_groups_correctly(self):
         current, next_frame, unrelated = self.touch(

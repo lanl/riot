@@ -1,3 +1,16 @@
+#========================================================================================
+# (C) (or copyright) 2026-2026. Triad National Security, LLC. All rights reserved.
+#
+# This program was produced under U.S. Government contract 89233218CNA000001 for Los
+# Alamos National Laboratory (LANL), which is operated by Triad National Security, LLC
+# for the U.S. Department of Energy/National Nuclear Security Administration. All rights
+# in the program are reserved by Triad National Security, LLC, and the U.S. Department
+# of Energy/National Nuclear Security Administration. The Government is granted for
+# itself and others acting on its behalf a nonexclusive, paid-up, irrevocable worldwide
+# license in this material to reproduce, prepare derivative works, distribute copies to
+# the public, perform publicly and display publicly, and to permit others to do so.
+#========================================================================================
+
 from pathlib import Path
 from types import SimpleNamespace
 import unittest
@@ -67,12 +80,12 @@ class ThreeDimensionalComparisonTests(unittest.TestCase):
     def test_slice_selects_only_the_amr_block_on_one_side_of_boundary(self):
         with self.dataset() as dataset:
             self.assertIs(dataset.info.dimension, PlotDimension.THREE_D)
-            selection = FieldSelection(
-                "rho", slice_spec=SliceSpec(SlicePlane.XY, 2.0)
-            )
+            selection = FieldSelection("rho", slice_spec=SliceSpec(SlicePlane.XY, 2.0))
             blocks = dataset.select_blocks(selection)
             self.assertEqual(len(blocks), 1)
-            self.assertTrue(np.array_equal(blocks[0], np.array([[8.0, 9.0], [10.0, 11.0]])))
+            self.assertTrue(
+                np.array_equal(blocks[0], np.array([[8.0, 9.0], [10.0, 11.0]]))
+            )
             edges = dataset.plane_edges(selection)
             self.assertEqual(len(edges), 1)
             self.assertEqual(dataset.axis_labels(selection), ("x", "y"))
@@ -88,9 +101,7 @@ class ThreeDimensionalComparisonTests(unittest.TestCase):
 
     def test_ranges_use_cell_edges_for_a_three_dimensional_slice(self):
         with self.dataset() as dataset:
-            selection = FieldSelection(
-                "rho", slice_spec=SliceSpec(SlicePlane.XY, 0.5)
-            )
+            selection = FieldSelection("rho", slice_spec=SliceSpec(SlicePlane.XY, 0.5))
             limits = suggest_ranges(dataset, selection, False, 0.0).limits
             self.assertEqual((limits.x_min, limits.x_max), (0.0, 2.0))
             self.assertEqual((limits.y_min, limits.y_max), (0.0, 2.0))
@@ -103,9 +114,7 @@ class ThreeDimensionalComparisonTests(unittest.TestCase):
     def test_comparison_uses_one_shared_scale_and_one_raster_per_panel(self):
         captured = []
         renderer = RshowRenderer(lambda artifacts, _request: captured.append(artifacts))
-        selection = FieldSelection(
-            "rho", slice_spec=SliceSpec(SlicePlane.XY, 0.5)
-        )
+        selection = FieldSelection("rho", slice_spec=SliceSpec(SlicePlane.XY, 0.5))
         request = PlotRequest(selection, style=PlotStyle(fast_render=True))
         with self.dataset(offset=0.0) as primary, self.dataset(
             "other.out0.00000.phdf", 100.0
@@ -215,9 +224,7 @@ class ThreeDimensionalComparisonTests(unittest.TestCase):
             self.assertEqual(sum(axis.collections[0].get_antialiaseds()), 8)
 
     def test_rectangle_zoom_keeps_slice_planes_inside_depth_limits(self):
-        selection = FieldSelection(
-            "rho", slice_spec=SliceSpec(SlicePlane.XY, 0.5)
-        )
+        selection = FieldSelection("rho", slice_spec=SliceSpec(SlicePlane.XY, 0.5))
         request = PlotRequest(
             selection,
             render_mode=RenderMode.SCENE_3D,
@@ -236,9 +243,7 @@ class ThreeDimensionalComparisonTests(unittest.TestCase):
                 left + 0.45 * width,
                 bottom + 0.65 * height,
             )
-            self.assertTrue(
-                RshowRenderer.zoom_3d_axis_to_rectangle(axis, bounds)
-            )
+            self.assertTrue(RshowRenderer.zoom_3d_axis_to_rectangle(axis, bounds))
             plot.canvas.draw()
             lower, upper = axis.get_zlim3d()
             self.assertLess(lower, 0.5)
@@ -258,9 +263,7 @@ class ThreeDimensionalComparisonTests(unittest.TestCase):
                 (SlicePlane.XY, 0.5),
             ):
                 request = PlotRequest(
-                    FieldSelection(
-                        "rho", slice_spec=SliceSpec(plane, position)
-                    ),
+                    FieldSelection("rho", slice_spec=SliceSpec(plane, position)),
                     style=PlotStyle(fast_render=True),
                 )
                 renderer.render(plot, dataset, request, canvas_size=(600, 400))
@@ -275,9 +278,7 @@ class ThreeDimensionalComparisonTests(unittest.TestCase):
         self.assertTrue(np.allclose(positions[0], positions[-1]))
 
     def test_switching_from_slice_to_scene_does_not_reuse_2d_axes_bounds(self):
-        selection = FieldSelection(
-            "rho", slice_spec=SliceSpec(SlicePlane.XY, 0.5)
-        )
+        selection = FieldSelection("rho", slice_spec=SliceSpec(SlicePlane.XY, 0.5))
         scene_request = PlotRequest(
             selection,
             render_mode=RenderMode.SCENE_3D,

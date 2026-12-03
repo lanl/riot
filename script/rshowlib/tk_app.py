@@ -60,7 +60,6 @@ from .ranges import parse_indices
 from .rendering import RshowRenderer
 from .viewer import RshowViewer
 
-
 PUBLICATION_SAVE_DPI = 600.0
 
 
@@ -536,7 +535,9 @@ class PhdfPlotGui(tk.Tk):
         self.update_idletasks()
         self.controls_canvas.configure(width=panel.winfo_reqwidth())
         self._controls_scroll_tag = f"RshowControlsScroll{id(self)}"
-        self.bind_class(self._controls_scroll_tag, "<MouseWheel>", self._scroll_controls)
+        self.bind_class(
+            self._controls_scroll_tag, "<MouseWheel>", self._scroll_controls
+        )
         self.bind_class(self._controls_scroll_tag, "<Button-4>", self._scroll_controls)
         self.bind_class(self._controls_scroll_tag, "<Button-5>", self._scroll_controls)
         try:
@@ -575,9 +576,7 @@ class PhdfPlotGui(tk.Tk):
             if delta == 0.0:
                 return None
             units = (
-                -int(delta / 120.0)
-                if abs(delta) >= 120.0
-                else (-1 if delta > 0 else 1)
+                -int(delta / 120.0) if abs(delta) >= 120.0 else (-1 if delta > 0 else 1)
             )
         self.controls_canvas.yview_scroll(units, "units")
         return "break"
@@ -589,9 +588,7 @@ class PhdfPlotGui(tk.Tk):
             self.tk.call("tk::PreciseScrollDeltas", event.delta)
         )
         if int(delta_y) != 0:
-            self.tk.call(
-                "tk::ScrollByPixels", self.controls_canvas, 0, int(delta_y)
-            )
+            self.tk.call("tk::ScrollByPixels", self.controls_canvas, 0, int(delta_y))
         return "break"
 
     def _pointer_over_controls(self) -> bool:
@@ -652,7 +649,6 @@ class PhdfPlotGui(tk.Tk):
             self.auto_style_var.get() or self.panel_layout_var.get() == "Auto"
         ):
             self.plot()
-
 
     def choose_dump(self) -> None:
         self.pause_playback()
@@ -752,7 +748,9 @@ class PhdfPlotGui(tk.Tk):
     def _open_comparison(self, path: Path, replot: bool) -> None:
         try:
             self.viewer.set_comparison_mode(
-                ComparisonMode.TIME if self.sync_time_var.get() else ComparisonMode.INDEX
+                ComparisonMode.TIME
+                if self.sync_time_var.get()
+                else ComparisonMode.INDEX
             )
             info = self.viewer.open_comparison(path)
             self.compare_var.set(True)
@@ -778,7 +776,9 @@ class PhdfPlotGui(tk.Tk):
             return
         try:
             self.viewer.set_comparison_mode(
-                ComparisonMode.TIME if self.sync_time_var.get() else ComparisonMode.INDEX
+                ComparisonMode.TIME
+                if self.sync_time_var.get()
+                else ComparisonMode.INDEX
             )
             self.viewer.set_comparison_enabled(self.compare_var.get())
             if self.viewer.comparison_info is not None:
@@ -813,12 +813,8 @@ class PhdfPlotGui(tk.Tk):
         self._refresh_line_panel_list()
         self._refresh_scene_slice_list()
         self.load_variable()
-        same_series = (
-            self.viewer.last_result_transition is ResultTransition.SAME_SERIES
-        )
-        self._update_slice_range(
-            reset=not same_series or not self._slice_initialized
-        )
+        same_series = self.viewer.last_result_transition is ResultTransition.SAME_SERIES
+        self._update_slice_range(reset=not same_series or not self._slice_initialized)
         if self.viewer.comparison_info is not None:
             self.comparison_label_var.set(
                 f"Run B: {self.viewer.comparison_info.path.name}"
@@ -1157,9 +1153,7 @@ class PhdfPlotGui(tk.Tk):
             self.slice_swap_var.get(),
         )
         self.viewer.set_render_mode(
-            RenderMode.SCENE_3D
-            if self.scene_mode_var.get()
-            else RenderMode.SLICE_2D
+            RenderMode.SCENE_3D if self.scene_mode_var.get() else RenderMode.SLICE_2D
         )
         self.viewer.configure(
             primary=primary,
@@ -1273,9 +1267,11 @@ class PhdfPlotGui(tk.Tk):
                 else (
                     "3-D scene"
                     if self.viewer.render_mode is RenderMode.SCENE_3D
-                    else "slice panel"
-                    if result.dimension is PlotDimension.THREE_D
-                    else "2-D panel"
+                    else (
+                        "slice panel"
+                        if result.dimension is PlotDimension.THREE_D
+                        else "2-D panel"
+                    )
                 )
             )
             self.status_var.set(
@@ -1308,12 +1304,8 @@ class PhdfPlotGui(tk.Tk):
                 self.export_movie(filename)
                 return
             try:
-                self.renderer.refresh_rasters(
-                    self.figure, dpi=PUBLICATION_SAVE_DPI
-                )
-                save_figure_file(
-                    self.figure, Path(filename), dpi=PUBLICATION_SAVE_DPI
-                )
+                self.renderer.refresh_rasters(self.figure, dpi=PUBLICATION_SAVE_DPI)
+                save_figure_file(self.figure, Path(filename), dpi=PUBLICATION_SAVE_DPI)
                 self.status_var.set(f"Saved {filename}")
             except Exception as exc:
                 self._show_error("Could not save figure", exc)

@@ -1,3 +1,16 @@
+#========================================================================================
+# (C) (or copyright) 2026-2026. Triad National Security, LLC. All rights reserved.
+#
+# This program was produced under U.S. Government contract 89233218CNA000001 for Los
+# Alamos National Laboratory (LANL), which is operated by Triad National Security, LLC
+# for the U.S. Department of Energy/National Nuclear Security Administration. All rights
+# in the program are reserved by Triad National Security, LLC, and the U.S. Department
+# of Energy/National Nuclear Security Administration. The Government is granted for
+# itself and others acting on its behalf a nonexclusive, paid-up, irrevocable worldwide
+# license in this material to reproduce, prepare derivative works, distribute copies to
+# the public, perform publicly and display publicly, and to permit others to do so.
+#========================================================================================
+
 from contextlib import nullcontext
 from dataclasses import replace
 from pathlib import Path
@@ -167,9 +180,7 @@ class AppearanceTests(unittest.TestCase):
 
         fixed = replace(
             PlotAppearance(),
-            layout=replace(
-                PlotLayoutStyle(), three_dimensional_auto_zoom=False
-            ),
+            layout=replace(PlotLayoutStyle(), three_dimensional_auto_zoom=False),
         )
         request = replace(request, style=PlotStyle(appearance=fixed))
         self.assertEqual(
@@ -197,7 +208,9 @@ class AppearanceTests(unittest.TestCase):
 
     def test_distinctive_appearance_and_artifacts(self):
         appearances = []
-        renderer = RshowRenderer(lambda artifacts, request: appearances.append((artifacts, request)))
+        renderer = RshowRenderer(
+            lambda artifacts, request: appearances.append((artifacts, request))
+        )
         request = PlotRequest(
             FieldSelection("rho"),
             style=PlotStyle(
@@ -223,7 +236,9 @@ class AppearanceTests(unittest.TestCase):
                 self.assertEqual(axis.xaxis.label.get_color(), "cyan")
                 self.assertEqual(axis.spines["left"].get_edgecolor(), to_rgba("lime"))
                 self.assertAlmostEqual(axis.spines["left"].get_linewidth(), 4)
-                self.assertTrue(any(line.get_visible() for line in axis.get_xgridlines()))
+                self.assertTrue(
+                    any(line.get_visible() for line in axis.get_xgridlines())
+                )
                 if dimension is PlotDimension.ONE_D:
                     self.assertEqual(artifacts.colorbars, ())
                     self.assertEqual(axis.lines[0].get_color(), "#abcdef")
@@ -234,7 +249,9 @@ class AppearanceTests(unittest.TestCase):
                     self.assertFalse(mesh.get_rasterized())
                     self.assertTrue(np.allclose(mesh.cmap.get_bad(), to_rgba("black")))
                     self.assertTrue(np.allclose(mesh.cmap.get_under(), to_rgba("navy")))
-                    self.assertTrue(np.allclose(mesh.cmap.get_over(), to_rgba("maroon")))
+                    self.assertTrue(
+                        np.allclose(mesh.cmap.get_over(), to_rgba("maroon"))
+                    )
                     colorbar = artifacts.colorbars[0]
                     self.assertEqual(colorbar.outline.get_edgecolor(), to_rgba("white"))
                     self.assertAlmostEqual(colorbar.outline.get_linewidth(), 5)
@@ -292,7 +309,9 @@ class AppearanceTests(unittest.TestCase):
         axis = figure.add_subplot(111)
         axis.set_title("keep me")
         invalid_appearances = (
-            replace(PlotAppearance(), colors=replace(PlotColors(), title="not-a-color")),
+            replace(
+                PlotAppearance(), colors=replace(PlotColors(), title="not-a-color")
+            ),
             replace(PlotAppearance(), colors=replace(PlotColors(), line_palette=())),
             replace(PlotAppearance(), grid=replace(GridStyle(), alpha=2)),
             replace(
@@ -301,9 +320,7 @@ class AppearanceTests(unittest.TestCase):
             ),
             replace(
                 PlotAppearance(),
-                numbers=replace(
-                    PlotAppearance().numbers, scientific_limits=(4, -3)
-                ),
+                numbers=replace(PlotAppearance().numbers, scientific_limits=(4, -3)),
             ),
             replace(
                 PlotAppearance(),
@@ -354,7 +371,9 @@ class AppearanceTests(unittest.TestCase):
             ),
         )
         customized_frames = []
-        renderer = RshowRenderer(lambda artifacts, _request: customized_frames.append(artifacts))
+        renderer = RshowRenderer(
+            lambda artifacts, _request: customized_frames.append(artifacts)
+        )
         grabbed_colors = []
 
         class Writer:
@@ -362,12 +381,19 @@ class AppearanceTests(unittest.TestCase):
                 return nullcontext()
 
             def grab_frame(self):
-                grabbed_colors.append((figure.get_facecolor(), figure.axes[0].get_facecolor()))
+                grabbed_colors.append(
+                    (figure.get_facecolor(), figure.axes[0].get_facecolor())
+                )
 
         with (
-            patch("rshowlib.exporting.animation.writers.is_available", return_value=True),
+            patch(
+                "rshowlib.exporting.animation.writers.is_available", return_value=True
+            ),
             patch("rshowlib.exporting.animation.PillowWriter", return_value=Writer()),
-            patch("rshowlib.exporting.DumpDataset", side_effect=lambda *_args: FakeDataset()),
+            patch(
+                "rshowlib.exporting.DumpDataset",
+                side_effect=lambda *_args: FakeDataset(),
+            ),
         ):
             export_movie(
                 (Path("one.phdf"), Path("two.phdf")),

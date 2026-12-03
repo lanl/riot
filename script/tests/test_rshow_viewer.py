@@ -1,3 +1,16 @@
+#========================================================================================
+# (C) (or copyright) 2026-2026. Triad National Security, LLC. All rights reserved.
+#
+# This program was produced under U.S. Government contract 89233218CNA000001 for Los
+# Alamos National Laboratory (LANL), which is operated by Triad National Security, LLC
+# for the U.S. Department of Energy/National Nuclear Security Administration. All rights
+# in the program are reserved by Triad National Security, LLC, and the U.S. Department
+# of Energy/National Nuclear Security Administration. The Government is granted for
+# itself and others acting on its behalf a nonexclusive, paid-up, irrevocable worldwide
+# license in this material to reproduce, prepare derivative works, distribute copies to
+# the public, perform publicly and display publicly, and to permit others to do so.
+#========================================================================================
+
 from pathlib import Path
 import tempfile
 import unittest
@@ -109,10 +122,14 @@ class ViewerTests(unittest.TestCase):
             viewer.select_primary("velocity", (1,))
             state = viewer.set_slice(SlicePlane.XZ, 99.0, True)
             self.assertEqual(state.spec.position, state.maximum)
-            self.assertEqual(viewer.step_slice(-1).spec.position, state.maximum - state.step)
+            self.assertEqual(
+                viewer.step_slice(-1).spec.position, state.maximum - state.step
+            )
             viewer.step(1)
             selection = viewer.primary_selection
-            self.assertEqual((selection.variable, selection.indices), ("velocity", (1,)))
+            self.assertEqual(
+                (selection.variable, selection.indices), ("velocity", (1,))
+            )
             self.assertEqual(selection.slice_spec.plane, SlicePlane.XZ)
             self.assertTrue(selection.slice_spec.swap_axes)
 
@@ -133,16 +150,10 @@ class ViewerTests(unittest.TestCase):
         other = self.add_series("other.out0", (0.0,), offset=20.0)
         with self.viewer() as viewer:
             viewer.open(primary[0])
-            viewer.configure(
-                limits=AxisLimits(-8.0, 8.0, -4.0, 4.0, -1.0, 1.0)
-            )
+            viewer.configure(limits=AxisLimits(-8.0, 8.0, -4.0, 4.0, -1.0, 1.0))
             viewer.open(primary[1])
-            self.assertIs(
-                viewer.last_result_transition, ResultTransition.SAME_SERIES
-            )
-            limits = viewer.suggested_ranges(
-                preserve_spatial_limits=True
-            ).limits
+            self.assertIs(viewer.last_result_transition, ResultTransition.SAME_SERIES)
+            limits = viewer.suggested_ranges(preserve_spatial_limits=True).limits
             self.assertEqual(
                 (limits.x_min, limits.x_max, limits.y_min, limits.y_max),
                 (-8.0, 8.0, -4.0, 4.0),
@@ -150,9 +161,7 @@ class ViewerTests(unittest.TestCase):
             self.assertGreater(limits.value_min, 1.0)
 
             viewer.open(other[0])
-            self.assertIs(
-                viewer.last_result_transition, ResultTransition.NEW_RESULT
-            )
+            self.assertIs(viewer.last_result_transition, ResultTransition.NEW_RESULT)
             limits = viewer.suggested_ranges().limits
             self.assertNotEqual((limits.x_min, limits.x_max), (-8.0, 8.0))
 
@@ -164,9 +173,7 @@ class ViewerTests(unittest.TestCase):
             viewer.open(primary[0])
             viewer.configure(limits=AxisLimits(-8.0, 8.0, -1.0, 1.0))
             viewer.open(primary[1])
-            limits = viewer.suggested_ranges(
-                preserve_spatial_limits=True
-            ).limits
+            limits = viewer.suggested_ranges(preserve_spatial_limits=True).limits
             self.assertEqual((limits.x_min, limits.x_max), (-8.0, 8.0))
             self.assertGreater(limits.y_min, 1.0)
 
@@ -294,7 +301,9 @@ class ViewerTests(unittest.TestCase):
             viewer.open(primary[0])
             viewer.open_comparison(comparison[0])
             viewer.select_primary("rho")
-            viewer.configure(limits=AxisLimits(x_min=-1.0), style=PlotStyle(fast_render=True))
+            viewer.configure(
+                limits=AxisLimits(x_min=-1.0), style=PlotStyle(fast_render=True)
+            )
             viewer.set_value_scale_locked(True)
             request = viewer.plot_request()
             self.assertEqual(request.limits.x_min, -1.0)

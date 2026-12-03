@@ -1,4 +1,4 @@
-#========================================================================================
+# ========================================================================================
 # (C) (or copyright) 2026-2026. Triad National Security, LLC. All rights reserved.
 #
 # This program was produced under U.S. Government contract 89233218CNA000001 for Los
@@ -9,7 +9,7 @@
 # itself and others acting on its behalf a nonexclusive, paid-up, irrevocable worldwide
 # license in this material to reproduce, prepare derivative works, distribute copies to
 # the public, perform publicly and display publicly, and to permit others to do so.
-#========================================================================================
+# ========================================================================================
 
 """PHDF discovery and field selection without GUI dependencies."""
 
@@ -333,7 +333,9 @@ class DumpDataset:
 
     def slice_data(self, selection: FieldSelection) -> tuple[SliceBlockData, ...]:
         if self._dimension is not PlotDimension.THREE_D:
-            raise InvalidSelectionError("3-D slice data requires a three-dimensional dump")
+            raise InvalidSelectionError(
+                "3-D slice data requires a three-dimensional dump"
+            )
         spec = self._resolved_slice(selection.slice_spec)
         horizontal, vertical, normal = self.plane_axes(spec)
         blocks = self.select_blocks(selection)

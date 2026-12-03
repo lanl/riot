@@ -4,8 +4,9 @@ Rshow PHDF plot viewer
 ``rshow.py`` is an interactive viewer for one-, two-, and three-dimensional
 Parthenon PHDF output. It supports multiple plot panels, dump playback,
 side-by-side run comparison, publication-quality figure output, and MP4 or GIF
-movie export. Three-dimensional output is displayed as an interactive planar
-slice.
+movie export. Three-dimensional output can be viewed as a selected planar
+slice or as one or more physical slices in an interactive three-dimensional
+scene.
 
 Requirements
 ------------
@@ -48,10 +49,12 @@ Basic plotting
 
 1. Select **Open dump...** and choose a PHDF file.
 2. Choose a field from **Variable**.
-3. If the field has component or slice dimensions, enter one comma-separated
-   integer per dimension in **Selector indices**. For example, ``4,0`` selects
-   component 4 and z-plane 0. The field shape and number of selectable axes
-   are displayed above the entry.
+3. If the field has non-spatial dimensions, enter one comma-separated integer
+   per dimension in **Selector indices**. For example, an indexed vector or
+   material field may require a component or material index. Spatial slicing
+   of a three-dimensional mesh is controlled separately with **Plane** and the
+   physical slice position. The field shape and number of selectable axes are
+   displayed above the entry.
 4. Adjust the limits or plotting options, then select **Plot**.
 
 The viewer detects the mesh dimensionality. A one-dimensional mesh is drawn
@@ -69,12 +72,37 @@ reverses the horizontal and vertical axes without changing the slice plane.
 
 Only blocks intersected by the selected plane are read from a cell-centered
 PHDF field. Slices on AMR block boundaries select one side consistently, so
-cells are not duplicated.
+cells are not duplicated. Slice and domain bounds are derived from coordinate
+edges, so the displayed extent includes the full cells rather than stopping at
+their centers.
 
-Enable **Render slices in interactive 3-D** to place slices in their physical
-positions inside one three-dimensional axes. Use **Add**, **Update**, and
-**Remove** to manage the slice collection. Drag in the plot to rotate or zoom;
-the camera is retained while stepping through the same output series.
+Every opened three-dimensional dump starts with its current slice stored in
+the slice list. **Add**, **Update**, and **Remove** manage this collection
+whether or not three-dimensional rendering is enabled. Changing the plane,
+position, or displayed-axis order updates the selected list entry. In normal
+two-dimensional slice mode, click any stored slice to make it the active slice
+and redraw the plot.
+
+Enable **Render slices in interactive 3-D** to place every stored slice at its
+physical position inside one three-dimensional axes. The scene uses simple
+two-sided lighting to distinguish differently oriented planes. **Block
+outlines** draws antialiased block boundaries with depth ordering, so opaque
+slices hide boundaries behind them.
+
+The three-dimensional mouse and toolbar controls are:
+
+* Drag with the left mouse button to rotate.
+* Drag with the middle mouse button to pan.
+* Drag with the right mouse button, or use the mouse wheel or trackpad, to
+  zoom.
+* Use the toolbar's rectangle tool to zoom to a screen-space region. Because a
+  two-dimensional rectangle has no depth information, rshow preserves the
+  depths required to keep the stored slice planes visible.
+* Use **Home** to restore the original view; **Back** and **Forward** traverse
+  the interaction history.
+
+Camera orientation and limits are retained while stepping through the same
+output series. A genuinely new result resets automatic camera limits.
 
 Run comparison
 --------------
@@ -102,8 +130,9 @@ Blank limit fields use automatically determined values.
 logarithmic y-axis in one dimension. Values at or below **Log floor** are not
 used to determine an automatic logarithmic range.
 
-**Block outlines** draws the boundary of each mesh block. **Equal aspect**
-uses equal physical scaling in x and y. **Auto-scale plot styling** adjusts
+**Block outlines** draws the boundary of each mesh block in two-dimensional
+plots and on three-dimensional slice planes. **Equal aspect** uses equal
+physical scaling in the displayed axes. **Auto-scale plot styling** adjusts
 fonts, tick marks, axes frames, and line widths as the window is resized. The
 **Base font size** controls the reference size.
 
@@ -172,6 +201,9 @@ For example::
    result = viewer.render(renderer, figure, (canvas_width, canvas_height))
 
 Use ``viewer.slice_state`` to populate and step slice controls,
+``viewer.scene_slices`` to populate the stored-slice list,
+``viewer.activate_scene_slice(index)`` to make a stored slice active in
+two-dimensional mode,
 ``viewer.suggested_ranges()`` for automatic limit controls,
 ``viewer.next_path(loop=True)`` from a frontend timer, and
 ``viewer.comparison_paths_for(viewer.dump_info.neighboring_dumps)`` when
@@ -179,11 +211,20 @@ calling ``rshowlib.export_movie``. ``viewer.session`` and
 ``viewer.comparison_session`` remain available for incremental migration of
 existing integrations that already use ``RshowSession``.
 
+For a three-dimensional dataset, ``viewer.open()`` guarantees that
+``viewer.scene_slices`` contains at least the normalized default slice, even
+when the current render mode is ``SLICE_2D``. ``viewer.add_scene_slice()``,
+``viewer.update_scene_slice()``, and ``viewer.remove_scene_slice()`` manage the
+stored collection independently of the active render mode.
+
 ``viewer.scene_slices`` and ``viewer.camera`` expose serializable,
 frontend-neutral three-dimensional scene state. A frontend updates the camera
 from its canvas interaction callbacks with ``viewer.set_camera()``; the same
-state is consumed by still rendering and movie export. The
-``three_dimensional_scene_v1`` capability advertises this API.
+state is consumed by still rendering and movie export. Frontends using
+Matplotlib can call ``RshowRenderer.zoom_3d_axis()`` for wheel gestures and
+``RshowRenderer.zoom_3d_axis_to_rectangle()`` for rectangle zoom with slice
+depth preservation. The ``three_dimensional_scene_v1`` capability advertises
+the scene API.
 
 Three-dimensional sizing is controlled by ``PlotAppearance.layout`` rather
 than a frontend widget toolkit. Customize ``three_dimensional`` margins,
