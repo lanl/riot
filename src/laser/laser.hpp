@@ -83,12 +83,12 @@ struct CellInfo {
 
     if constexpr (parthenon::IsCoord<parthenon::UniformCartesian>()) {
       i = get_index(x, coords.template Xf<X1DIR>(0), coords.template Dxf<X1DIR>(0));
-      j = ndim > 1 ? get_index(y, coords.template Xf<X2DIR>(0),
-                               coords.template Dxf<X2DIR>(0))
-                   : 0;
-      k = ndim > 2 ? get_index(z, coords.template Xf<X3DIR>(0),
-                               coords.template Dxf<X3DIR>(0))
-                   : 0;
+      j = ndim > 1
+              ? get_index(y, coords.template Xf<X2DIR>(0), coords.template Dxf<X2DIR>(0))
+              : 0;
+      k = ndim > 2
+              ? get_index(z, coords.template Xf<X3DIR>(0), coords.template Dxf<X3DIR>(0))
+              : 0;
     } else if constexpr (parthenon::IsCoord<parthenon::UniformCylindrical>()) {
       auto r = std::sqrt(x * x + y * y);
       i = get_index(r, coords.template Xf<X1DIR>(0), coords.template Dxf<X1DIR>(0));
@@ -353,8 +353,8 @@ class ParticlePusher {
     if constexpr (parthenon::IsCoord<parthenon::UniformCylindrical>()) {
       const Real amag = hdir == 0 ? std::sqrt(accel[0] * accel[0] + accel[1] * accel[1])
                                   : std::abs(accel[2]);
-      const Real vmag = hdir == 0 ? std::sqrt(p.v[0] * p.v[0] + p.v[1] * p.v[1])
-                                  : std::abs(p.v[2]);
+      const Real vmag =
+          hdir == 0 ? std::sqrt(p.v[0] * p.v[0] + p.v[1] * p.v[1]) : std::abs(p.v[2]);
       max_a = vmag > 0.0 ? std::abs(hk * amag / vmag) : 0.0;
     } else {
       max_a = std::abs(hk * accel[hdir] / p.v[hdir]);
@@ -377,8 +377,7 @@ class ParticlePusher {
         hnew = std::min(hnew, radial_face_time(p, vsx, vsy));
         const Real vsz = p.v[2] + 0.5 * hk * accel[2];
         Real h = (c.xb[2 + (vsz > 0)] - p.x[2]) / vsz;
-        hnew = std::min(
-            hnew, (vsz == 0 ? std::numeric_limits<Real>::max() : h));
+        hnew = std::min(hnew, (vsz == 0 ? std::numeric_limits<Real>::max() : h));
       } else {
         PARTHENON_FAIL("Unsupported coordinate system in lasers.");
       }

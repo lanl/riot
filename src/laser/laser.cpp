@@ -768,20 +768,19 @@ class LaserIntegrator : public RayTrace::IntegratorBase<Pack> {
     sync_cart_to_coord();
     snap_to_face();
 
-    Real kappa =
-        ci.ne() * (ci.ne() / ncrit) *
-        packs.variables(block, ccbulk::ionization_zbar(), ci.k, ci.j, ci.i) *
-        collision_coeff *
-        std::pow(std::max(packs.variables(block, ccbulk::electron_temperature(), ci.k,
-                                          ci.j, ci.i),
-                          1.0),
-                 -1.5) /
-        std::sqrt(1.0 - ci.ne() / ncrit);
+    Real kappa = ci.ne() * (ci.ne() / ncrit) *
+                 packs.variables(block, ccbulk::ionization_zbar(), ci.k, ci.j, ci.i) *
+                 collision_coeff *
+                 std::pow(std::max(packs.variables(block, ccbulk::electron_temperature(),
+                                                   ci.k, ci.j, ci.i),
+                                   1.0),
+                          -1.5) /
+                 std::sqrt(1.0 - ci.ne() / ncrit);
     const Real tau = kappa * path_length;
-    Kokkos::atomic_max(
-        &packs.variables(block, ccbulk::laser_tau_max(), ci.k, ci.j, ci.i), tau);
-    const Real delta_energy = enable_deposition * energy *
-                              (tau < 1.e-10 ? tau : (1.0 - std::exp(-tau)));
+    Kokkos::atomic_max(&packs.variables(block, ccbulk::laser_tau_max(), ci.k, ci.j, ci.i),
+                       tau);
+    const Real delta_energy =
+        enable_deposition * energy * (tau < 1.e-10 ? tau : (1.0 - std::exp(-tau)));
     energy -= delta_energy;
     Kokkos::atomic_add(
         &packs.dudt(block, ccbulk::total_material_energy(), ci.k, ci.j, ci.i),
@@ -835,14 +834,10 @@ TaskStatus Update(MeshData<Real> *md, MeshData<Real> *md_dudt, const Real t0,
       riot::MakePack<ccbulk::total_material_energy, ccbulk::electron_internal_energy>(
           md_dudt);
 
-  static auto desc_ps =
-      parthenon::MakeSwarmPackDescriptor<swarm_position::x, swarm_position::y,
-                                         swarm_position::z, PL::t,
-                                         particles::ray_tracer::vx,
-                                         particles::ray_tracer::vy,
-                                         particles::ray_tracer::vz, PL::energy,
-                                         PL::wavelength>(
-          PL::particles::name());
+  static auto desc_ps = parthenon::MakeSwarmPackDescriptor<
+      swarm_position::x, swarm_position::y, swarm_position::z, PL::t,
+      particles::ray_tracer::vx, particles::ray_tracer::vy, particles::ray_tracer::vz,
+      PL::energy, PL::wavelength>(PL::particles::name());
   auto ps = desc_ps.GetPack(md);
 
   const auto enable_laser_deposition =
