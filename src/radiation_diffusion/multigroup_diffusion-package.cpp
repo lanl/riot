@@ -29,6 +29,7 @@
 #include "radiation_diffusion/multigroup_diffusion.hpp"
 #include "riot_driver.hpp"
 #include "riot_utils/riot_loops.hpp"
+#include "riot_utils/riot_utils.hpp"
 
 using namespace parthenon::driver::prelude;
 
@@ -584,12 +585,7 @@ TaskCollection MultiGroup<temperature>::Step(Mesh *pmesh, parthenon::SimTime &tm
     namespace mdname = riot::container_names;
     auto &md = pmesh->mesh_data.AddShallow(
         mdname::u0, md_base, pmesh->mesh_data.GetCreationFields(mdname::u0));
-    auto int_derived = tl.AddTask(
-        update_fluid, parthenon::Update::PreCommFillDerived<MeshData<Real>>, md.get());
-    auto set_bc = AddBoundaryExchangeTasks<parthenon::BoundaryType::any>(int_derived, tl,
-                                                                         md, multilevel);
-    auto derive =
-        tl.AddTask(set_bc, parthenon::Update::FillDerived<MeshData<Real>>, md.get());
+    RiotUtils::AddOperatorSplitFinalizeTasks(tl, update_fluid, md, md);
     c2p_time->StopCollectingTasks();
   }
 

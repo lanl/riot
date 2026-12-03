@@ -294,17 +294,7 @@ parthenon::TaskCollection ElectronIonCouplingStep(Mesh *pm, parthenon::SimTime &
     auto &tl = tr[i];
     auto &mdpart = pm->mesh_data.GetOrAdd("base", i);
     auto couple = tl.AddTask(none, ElectronIonEquilibration, mdpart.get(), dt);
-    auto int_derived = tl.AddTask(
-        couple, parthenon::Update::PreCommFillDerived<MeshData<Real>>, mdpart.get());
-
-    namespace mdname = riot::container_names;
-    auto &mu0 = pm->mesh_data.AddShallow(mdname::u0, mdpart,
-                                         pm->mesh_data.GetCreationFields(mdname::u0));
-    bool multilevel = pm->multilevel;
-    auto set_bc = parthenon::AddBoundaryExchangeTasks<parthenon::BoundaryType::any>(
-        int_derived, tl, mu0, multilevel);
-    auto derive =
-        tl.AddTask(set_bc, parthenon::Update::FillDerived<MeshData<Real>>, mdpart.get());
+    RiotUtils::AddOperatorSplitFinalizeTasks(tl, couple, mdpart);
   }
 
   return tc;
@@ -679,13 +669,8 @@ parthenon::TaskCollection ConductionStep(Mesh *pmesh, parthenon::SimTime &tm,
     auto &md_rhs = pmesh->mesh_data.Add(conduction_rhs_container, md, {delta::name()});
 
     // Build the solver base container from base on the multigrid partitions too
-    for (int level = pmesh->GetGMGMinLevel(); level <= pmesh->GetGMGMaxLevel(); ++level) {
-      auto partitions = pmesh->GetMultigridBlockPartitions(level);
-      if (i >= partitions.size()) continue;
-      auto &md_base_mg = pmesh->mesh_data.Add("base", partitions[i]);
-      pmesh->mesh_data.Add(conduction_base_container, md_base_mg,
-                           parthenon::GetNames<all_vars_tl>());
-    }
+    RiotUtils::AddMultigridSolverContainers(pmesh, i, conduction_base_container,
+                                            parthenon::GetNames<all_vars_tl>());
 
     parthenon::TaskID compute_conductivity;
     if constexpr (Species == TransportSpecies::Electron) {
@@ -723,18 +708,7 @@ parthenon::TaskCollection ConductionStep(Mesh *pmesh, parthenon::SimTime &tm,
     // Update electron temperature and energy
     auto update = tl.AddTask(solve, UpdateStateFromConduction<Species>, md_base.get(),
                              md_u.get(), dt);
-
-    auto int_derived = tl.AddTask(
-        update, parthenon::Update::PreCommFillDerived<MeshData<Real>>, md_base.get());
-
-    namespace mdname = riot::container_names;
-    auto &mu0 = pmesh->mesh_data.AddShallow(
-        mdname::u0, md_base, pmesh->mesh_data.GetCreationFields(mdname::u0));
-    bool multilevel = pmesh->multilevel;
-    auto set_bc = parthenon::AddBoundaryExchangeTasks<parthenon::BoundaryType::any>(
-        int_derived, tl, mu0, multilevel);
-    auto derive =
-        tl.AddTask(set_bc, parthenon::Update::FillDerived<MeshData<Real>>, md_base.get());
+    RiotUtils::AddOperatorSplitFinalizeTasks(tl, update, md_base);
   }
 
   return tc;

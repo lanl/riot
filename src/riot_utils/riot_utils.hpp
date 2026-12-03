@@ -15,13 +15,16 @@
 // This file was made in part with generative AI.
 
 #include <algorithm>
+#include <memory>
 #include <ranges>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include "kokkos_abstraction.hpp"
 #include <globals.hpp>
 #include <parthenon/package.hpp>
+#include <tasks/tasks.hpp>
 
 // TODO(JMM): This is a circular dependency waiting to happen
 #include "variables.hpp"
@@ -192,6 +195,26 @@ std::shared_ptr<MeshData<Real>> &GetOrAddSubsetPartition(Mesh *pmesh, const Pkg_
                                                          const int i) {
   return GetOrAddPartition(pmesh, pkg->GetMeshDataSubsetFullname(subset), i);
 }
+
+//----------------------------------------------------------------------------------------
+//! \fn  void RiotUtils::AddMultigridSolverContainers
+//! \brief Add the solver container label, holding fields, on partition i of each
+//! multigrid level, built from the "base" container of that partition
+void AddMultigridSolverContainers(Mesh *pmesh, const int i, const std::string &label,
+                                  const std::vector<std::string> &fields);
+
+//----------------------------------------------------------------------------------------
+//! \fn  parthenon::TaskID RiotUtils::AddOperatorSplitFinalizeTasks
+//! \brief Add the tasks that end an operator split step on md_derived:
+//! PreCommFillDerived, a boundary exchange of md_comm, then FillDerived
+parthenon::TaskID
+AddOperatorSplitFinalizeTasks(parthenon::TaskList &tl, parthenon::TaskID dependency,
+                              std::shared_ptr<MeshData<Real>> &md_derived,
+                              std::shared_ptr<MeshData<Real>> &md_comm);
+// As above, exchanging the u0 fields of md_base
+parthenon::TaskID AddOperatorSplitFinalizeTasks(parthenon::TaskList &tl,
+                                                parthenon::TaskID dependency,
+                                                std::shared_ptr<MeshData<Real>> &md_base);
 
 //----------------------------------------------------------------------------------------
 //! \fn  parthenon::MeshDataDescriptor RiotUtils::MakePackageDudtRequirements

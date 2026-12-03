@@ -93,6 +93,18 @@ constexpr char block_active_flag[] = CELL_DELTA_NAME;
     static constexpr bool is_sparse() { return sparse; }                                 \
   }
 
+#define VARIABLE_EDGE(ns, varname, sparse)                                               \
+  struct varname : public parthenon::variable_names::base_w_tt_t<                        \
+                       false, parthenon::TopologicalType::Edge> {                        \
+    template <class... Ts>                                                               \
+    KOKKOS_INLINE_FUNCTION varname(Ts &&...args)                                         \
+        : parthenon::variable_names::base_w_tt_t<false,                                  \
+                                                 parthenon::TopologicalType::Edge>(      \
+              std::forward<Ts>(args)...) {}                                              \
+    static std::string name() { return #ns "." #varname; }                               \
+    static constexpr bool is_sparse() { return sparse; }                                 \
+  }
+
 #define PARTICLE_VARIABLE(type, ns, varname)                                             \
   struct varname : public parthenon::swarm_variable_names::base_t<type> {                \
     template <class... Ts>                                                               \
@@ -146,6 +158,8 @@ VARIABLE_SCALAR(c.c.bulk, laser_tau_max, false);
 // face_variables::face_averaged::bulk::bfield) and its divergence.
 VARIABLE_VECTOR(c.c.bulk, bfield, false, 3);
 VARIABLE_SCALAR(c.c.bulk, divb, false);
+// Resistivity: magnetic diffusivity eta from the resistivity model
+VARIABLE_SCALAR(c.c.bulk, eta, false);
 } // namespace bulk
 
 namespace mat {
@@ -228,12 +242,26 @@ VARIABLE_FACE(f.f.bulk, bfield, false);
 VARIABLE_FACE(f.f.bulk, bnormal, false);
 VARIABLE_FACE(f.f.bulk, vrho, false);
 VARIABLE_FACE_VECTOR(f.f.bulk, emf, false, 2);
+// Resistivity: eta on the faces (the mean of the two cells, for the grad div term), and
+// the face field solved for in the implicit resistive step
+VARIABLE_FACE(f.f.bulk, eta, false);
+VARIABLE_FACE(f.f.bulk, resistive_bfield, false);
 } // namespace bulk
 } // namespace face_averaged
 namespace mat {
 VARIABLE_FACE(f.m, diffusive_fluxes, true);
 } // namespace mat
 } // namespace face_variables
+// Edge-centered quantities
+namespace edge_variables {
+namespace edge_averaged {
+namespace bulk {
+// Resistivity: eta on the edges (the harmonic mean of the cells sharing the edge, for
+// the curl curl term)
+VARIABLE_EDGE(e.e.bulk, eta, false);
+} // namespace bulk
+} // namespace edge_averaged
+} // namespace edge_variables
 namespace node_variables {
 VARIABLE_SCALAR(n, electron_number_density, false);
 } // namespace node_variables
