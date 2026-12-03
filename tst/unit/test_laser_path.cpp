@@ -94,6 +94,29 @@ Laser::LaserParticle make_ray(const Real x, const Real v) {
 
 } // namespace
 
+TEST_CASE("Radial intersections pass through the cylindrical axis", "[ray][geometry]") {
+  const Real inward = RayTrace::radial_in(1.0, -0.5, 0.25, 0.25);
+  const Real through_axis = RayTrace::radial_out(1.0, -0.5, 0.25, 1.0);
+  CHECK(inward == Approx(0.25));
+  CHECK(through_axis == Approx(1.5));
+
+  const Real misses_inner_face = RayTrace::radial_in(1.0, -0.5, 1.0, 0.25);
+  CHECK(misses_inner_face == std::numeric_limits<Real>::max());
+}
+
+TEST_CASE("ParticlePusher crosses the cylindrical axis", "[laser][pusher][geometry]") {
+  if (!parthenon::IsCoord<parthenon::UniformCylindrical>())
+    SKIP("This test requires cylindrical coordinates");
+
+  MockCell cell(0.0, kCell, 0.0);
+  auto ray = make_ray(0.5 * kCell, -1.0);
+  Laser::ParticlePusher pusher(ray, cell);
+  const auto [path, speed] = pusher.step_to_boundary(1.0e300);
+  CHECK(path == Approx(1.5 * kCell).epsilon(1.0e-12));
+  CHECK(speed == Approx(1.0));
+  CHECK(ray.x[0] == Approx(-kCell).epsilon(1.0e-12));
+}
+
 TEST_CASE("ParticlePusher path length is the distance travelled, no force",
           "[laser][pusher]") {
   if (!parthenon::IsCoord<parthenon::UniformCartesian>())

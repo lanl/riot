@@ -23,14 +23,12 @@ using namespace parthenon::driver::prelude;
 using pc = parthenon::constants::PhysicalConstants<parthenon::constants::CGS>;
 
 #include "laser_props.hpp"
+#include "riot_utils/ray_trace.hpp"
 #include "riot_utils/riot_loops.hpp"
 #include "riot_utils/riot_utils.hpp"
 #include "variables.hpp"
 
 namespace Laser {
-
-KOKKOS_FORCEINLINE_FUNCTION
-Real sign(const Real val) { return (val > 0) - (val < 0); };
 
 KOKKOS_FORCEINLINE_FUNCTION
 Real ne_crit(const Real lambda) {
@@ -58,27 +56,6 @@ struct LaserParticle : public PhaseArray {
   KOKKOS_FUNCTION
   LaserParticle() = default;
 
-  template <typename T>
-  KOKKOS_FUNCTION LaserParticle(T &s, const int b, const int n)
-      : PhaseArray(s(b, particles::laser::t(), n), s(b, swarm_position::x(), n),
-                   s(b, swarm_position::y(), n), s(b, swarm_position::z(), n),
-                   s(b, particles::laser::vx(), n), s(b, particles::laser::vy(), n),
-                   s(b, particles::laser::vz(), n)),
-        energy(s(b, particles::laser::energy(), n)),
-        lambda(s(b, particles::laser::wavelength(), n)) {}
-
-  template <typename T>
-  KOKKOS_INLINE_FUNCTION void apply_update(T &p, const int b, const int n) {
-    p(b, particles::laser::t(), n) = t;
-    p(b, swarm_position::x(), n) = x[0];
-    p(b, swarm_position::y(), n) = x[1];
-    p(b, swarm_position::z(), n) = x[2];
-    p(b, particles::laser::vx(), n) = v[0];
-    p(b, particles::laser::vy(), n) = v[1];
-    p(b, particles::laser::vz(), n) = v[2];
-    p(b, particles::laser::energy(), n) = energy;
-  }
-
   KOKKOS_INLINE_FUNCTION
   LaserParticle &operator=(const PhaseArray &p) {
     PhaseArray::operator=(p);
@@ -95,29 +72,27 @@ struct CellInfo {
   using ne_t = cell_variables::cell_averaged::bulk::electron_number_density;
   using nen_t = node_variables::electron_number_density;
   KOKKOS_FUNCTION
-  CellInfo(T &vin, const int cb, const Real x, const Real y, const Real z, const Real vx,
-           const Real vy, const Real vz, const int cdj, const int cdk, const int nghost)
+  CellInfo(T &vin, const int cb, const Real x, const Real y, const Real z, const int cdj,
+           const int cdk)
       : v(vin), b(cb), dj(cdj), dk(cdk), ndim(1 + cdj + cdk) {
     // assume Dxf is constant
     auto &coords = v.GetCoordinates(b);
-    auto get_index = [&](const Real x0, const Real v0, const Real xlo, const Real dx) {
-      int idx = (x0 - xlo) / dx;
-      return idx;
+    auto get_index = [&](const Real x0, const Real xlo, const Real dx) {
+      return static_cast<int>((x0 - xlo) / dx);
     };
 
     if constexpr (parthenon::IsCoord<parthenon::UniformCartesian>()) {
-      i = get_index(x, vx, coords.template Xf<X1DIR>(0), coords.template Dxf<X1DIR>(0));
-      j = ndim > 1 ? get_index(y, vy, coords.template Xf<X2DIR>(0),
+      i = get_index(x, coords.template Xf<X1DIR>(0), coords.template Dxf<X1DIR>(0));
+      j = ndim > 1 ? get_index(y, coords.template Xf<X2DIR>(0),
                                coords.template Dxf<X2DIR>(0))
                    : 0;
-      k = ndim > 2 ? get_index(z, vz, coords.template Xf<X3DIR>(0),
+      k = ndim > 2 ? get_index(z, coords.template Xf<X3DIR>(0),
                                coords.template Dxf<X3DIR>(0))
                    : 0;
     } else if constexpr (parthenon::IsCoord<parthenon::UniformCylindrical>()) {
       auto r = std::sqrt(x * x + y * y);
-      auto vr = (x * vx + y * vy) / r;
-      i = get_index(r, vr, coords.template Xf<X1DIR>(0), coords.template Dxf<X1DIR>(0));
-      j = get_index(z, vz, coords.template Xf<X2DIR>(0), coords.template Dxf<X2DIR>(0));
+      i = get_index(r, coords.template Xf<X1DIR>(0), coords.template Dxf<X1DIR>(0));
+      j = get_index(z, coords.template Xf<X2DIR>(0), coords.template Dxf<X2DIR>(0));
       k = 0;
     } else {
       PARTHENON_FAIL("Unsupported coordinate system for the laser package.");
@@ -166,11 +141,12 @@ struct CellInfo {
 
   KOKKOS_INLINE_FUNCTION
   Real ne(const Real x, const Real y, const Real z) const {
-    Real wxb = (x - xlo<X1DIR>()) * inv_dx;
+    const auto xc = cart_to_coord(x, y, z);
+    Real wxb = (xc[0] - xlo<X1DIR>()) * inv_dx;
     wxb = std::max(0.0, std::min(wxb, 1.0));
-    Real wyb = (ndim > 1) * (y - xlo<X2DIR>()) * inv_dy;
+    Real wyb = (ndim > 1) * (xc[1] - xlo<X2DIR>()) * inv_dy;
     wyb = std::max(0.0, std::min(wyb, 1.0));
-    Real wzb = (ndim > 2) * (z - xlo<X3DIR>()) * inv_dz;
+    Real wzb = (ndim > 2) * (xc[2] - xlo<X3DIR>()) * inv_dz;
     wzb = std::max(0.0, std::min(wzb, 1.0));
 
     Real val = 0.0;
@@ -190,9 +166,10 @@ struct CellInfo {
 
   KOKKOS_INLINE_FUNCTION
   std::array<Real, 3> grad_ne(const Real x, const Real y, const Real z) const {
-    Real wxb = (x - xlo<X1DIR>()) * inv_dx;
-    Real wyb = (ndim > 1) * (y - xlo<X2DIR>()) * inv_dy;
-    Real wzb = (ndim > 2) * (z - xlo<X3DIR>()) * inv_dz;
+    const auto xc = cart_to_coord(x, y, z);
+    Real wxb = (xc[0] - xlo<X1DIR>()) * inv_dx;
+    Real wyb = (ndim > 1) * (xc[1] - xlo<X2DIR>()) * inv_dy;
+    Real wzb = (ndim > 2) * (xc[2] - xlo<X3DIR>()) * inv_dz;
     std::array<Real, 3> gne{0.0, 0.0, 0.0};
     for (int d = 0; d < ndim; d++) {
       for (int kk = 0; kk <= (ndim > 2); kk++) {
@@ -213,13 +190,21 @@ struct CellInfo {
     if constexpr (parthenon::IsCoord<parthenon::UniformCylindrical>()) {
       // we have {dn/dr, dn/dz, and dn/phi} from above, but we want
       // {dn/dx, dn/dy, dn/dz}, so transform
-      const Real r = std::sqrt(x * x + y * y);
       gne[2] = gne[1];
-      const Real gnr = gne[0] / r;
-      gne[0] = gnr * x;
-      gne[1] = gnr * y;
+      const Real inv_r = xc[0] > 0.0 ? 1.0 / xc[0] : 0.0;
+      const Real gnr = gne[0];
+      gne[0] = gnr * x * inv_r;
+      gne[1] = gnr * y * inv_r;
     }
     return gne;
+  }
+
+  KOKKOS_INLINE_FUNCTION
+  static std::array<Real, 3> cart_to_coord(const Real x, const Real y, const Real z) {
+    if constexpr (parthenon::IsCoord<parthenon::UniformCylindrical>()) {
+      return {std::sqrt(x * x + y * y), z, 0.0};
+    }
+    return {x, y, z};
   }
 
   int b, i, j, k;
@@ -272,9 +257,6 @@ class ParticlePusher {
     // finish it off
     path += rk1(lp, accel, vmag1);
 
-    // and make it exactly on a boundary
-    snap_to_face(lp);
-
     return {path, speed};
   }
 
@@ -284,40 +266,16 @@ class ParticlePusher {
   Real accel_coeff;
 
   KOKKOS_INLINE_FUNCTION
-  void snap_to_face(LaserParticle &p) {
-    // both of these fuzz factors deal with finite precision related to face/particle
-    // position comparisons and calculations.  The nudge pushes the particle just a bit
-    // more into the cell it is entering to ensure the index calc comes out right in
-    // the next cell the particle enters
-    constexpr Real fuzzy_face = 2 * std::numeric_limits<Real>::epsilon();
-    constexpr Real fuzzy_nudge = 20 * std::numeric_limits<Real>::epsilon();
-    if constexpr (parthenon::IsCoord<parthenon::UniformCartesian>()) {
-      for (int i = 0; i < c.ndim; i++) {
-        if (std::abs(p.x[i] - c.xb[2 * i]) < fuzzy_face)
-          p.x[i] = c.xb[2 * i] + 10 * sign(p.v[i]) * fuzzy_nudge;
-        if (std::abs(p.x[i] - c.xb[2 * i + 1]) < fuzzy_face)
-          p.x[i] = c.xb[2 * i + 1] + 10 * sign(p.v[i]) * fuzzy_nudge;
-      }
-    } else if constexpr (parthenon::IsCoord<parthenon::UniformCylindrical>()) {
-      Real r0 = std::sqrt(p.x[0] * p.x[0] + p.x[1] * p.x[1]);
-      Real vr = (p.x[0] * p.v[0] + p.x[1] * p.v[1]) / r0;
-      if (std::abs(r0 - c.xb[0]) < fuzzy_face) {
-        auto r = c.xb[0] + 10 * sign(vr) * fuzzy_nudge;
-        p.x[0] *= (r / r0);
-        p.x[1] *= (r / r0);
-      }
-      if (std::abs(r0 - c.xb[1]) < fuzzy_face) {
-        auto r = c.xb[1] + 10 * sign(vr) * fuzzy_nudge;
-        p.x[0] *= (r / r0);
-        p.x[1] *= (r / r0);
-      }
-      if (std::abs(p.x[2] - c.xb[2]) < fuzzy_face)
-        p.x[2] = c.xb[2] + 10 * sign(p.v[2]) * fuzzy_nudge;
-      if (std::abs(p.x[2] - c.xb[3]) < fuzzy_face)
-        p.x[2] = c.xb[3] + 10 * sign(p.v[2]) * fuzzy_nudge;
-    } else {
-      PARTHENON_FAIL("Unsupported coordinate system in lasers.");
+  Real radial_face_time(const LaserParticle &p, const Real vx, const Real vy) const {
+    const Real aq = vx * vx + vy * vy;
+    if (aq == 0.0) return std::numeric_limits<Real>::max();
+    const Real bq = p.x[0] * vx + p.x[1] * vy;
+    const Real r2 = p.x[0] * p.x[0] + p.x[1] * p.x[1];
+    if (c.xb[0] > 0.0 && bq < 0.0) {
+      const Real h = RayTrace::radial_in(aq, bq, r2, c.xb[0]);
+      if (h < std::numeric_limits<Real>::max()) return h;
     }
+    return RayTrace::radial_out(aq, bq, r2, c.xb[1]);
   }
 
   KOKKOS_INLINE_FUNCTION
@@ -330,11 +288,9 @@ class ParticlePusher {
         hmin = std::min(h, hmin);
       }
     } else if constexpr (parthenon::IsCoord<parthenon::UniformCylindrical>()) {
-      const Real r = std::sqrt(p.x[0] * p.x[0] + p.x[1] * p.x[1]);
-      const Real vr = (p.x[0] * p.v[0] + p.x[1] * p.v[1]) / r;
-      Real h = (c.xb[(vr > 0)] - r) / vr;
-      hmin = std::min(h, hmin);
-      h = (c.xb[2 + (p.v[2] > 0)] - p.x[2]) / p.v[2];
+      hmin = std::min(radial_face_time(p, p.v[0], p.v[1]), hmin);
+      Real h = (c.xb[2 + (p.v[2] > 0)] - p.x[2]) / p.v[2];
+      h = p.v[2] == 0.0 ? std::numeric_limits<Real>::max() : h;
       hmin = std::min(h, hmin);
     } else {
       PARTHENON_FAIL("Unsupported coordinate system in lasers.");
@@ -356,14 +312,13 @@ class ParticlePusher {
         }
       }
     } else if constexpr (parthenon::IsCoord<parthenon::UniformCylindrical>()) {
-      const Real r = std::sqrt(p.x[0] * p.x[0] + p.x[1] * p.x[1]);
-      const Real vr = (p.x[0] * p.v[0] + p.x[1] * p.v[1]) / r;
-      Real h = (c.xb[(vr > 0)] - r) / vr;
+      Real h = radial_face_time(p, p.v[0], p.v[1]);
       if (h < hmin) {
         hmin = h;
         hdir = 0;
       }
       h = (c.xb[2 + (p.v[2] > 0)] - p.x[2]) / p.v[2];
+      h = p.v[2] == 0.0 ? std::numeric_limits<Real>::max() : h;
       if (h < hmin) {
         hmin = h;
         hdir = 1;
@@ -394,14 +349,21 @@ class ParticlePusher {
     // simple estimate of step size
     auto [hk, hdir] = get_rk1_hdir(p);
     // only iterate if v will change appreciably
-    Real max_a = std::abs(hk * accel[hdir] / p.v[hdir]);
+    Real max_a;
+    if constexpr (parthenon::IsCoord<parthenon::UniformCylindrical>()) {
+      const Real amag = hdir == 0 ? std::sqrt(accel[0] * accel[0] + accel[1] * accel[1])
+                                  : std::abs(accel[2]);
+      const Real vmag = hdir == 0 ? std::sqrt(p.v[0] * p.v[0] + p.v[1] * p.v[1])
+                                  : std::abs(p.v[2]);
+      max_a = vmag > 0.0 ? std::abs(hk * amag / vmag) : 0.0;
+    } else {
+      max_a = std::abs(hk * accel[hdir] / p.v[hdir]);
+    }
     if (max_a < a_tol) return hk;
-    // re-use max_a for radius if cylindrical
-    if constexpr (parthenon::IsCoord<parthenon::UniformCylindrical>())
-      max_a = std::sqrt(p.x[0] * p.x[0] + p.x[1] * p.x[1]);
     // now iterate using a simple fixed point
     // hnew = dx / (v + 0.5 hold a)
     do {
+      hnew = std::numeric_limits<Real>::max();
       if constexpr (parthenon::IsCoord<parthenon::UniformCartesian>()) {
         for (int i = 0; i < c.ndim; i++) {
           const Real vs = p.v[i] + 0.5 * hk * accel[i];
@@ -412,11 +374,11 @@ class ParticlePusher {
       } else if constexpr (parthenon::IsCoord<parthenon::UniformCylindrical>()) {
         const Real vsx = p.v[0] + 0.5 * hk * accel[0];
         const Real vsy = p.v[1] + 0.5 * hk * accel[1];
-        const Real vr = (p.x[0] * vsx + p.x[1] * vsy) / max_a;
-        Real h = (c.xb[(vr > 0)] - max_a) / vr;
-        hnew = std::min(hnew, (vr == 0 ? std::numeric_limits<Real>::max() : h));
-        h = (c.xb[2 + (p.v[2] > 0)] - p.x[2]) / p.v[2];
-        hnew = std::min(hnew, (p.v[2] == 0 ? std::numeric_limits<Real>::max() : h));
+        hnew = std::min(hnew, radial_face_time(p, vsx, vsy));
+        const Real vsz = p.v[2] + 0.5 * hk * accel[2];
+        Real h = (c.xb[2 + (vsz > 0)] - p.x[2]) / vsz;
+        hnew = std::min(
+            hnew, (vsz == 0 ? std::numeric_limits<Real>::max() : h));
       } else {
         PARTHENON_FAIL("Unsupported coordinate system in lasers.");
       }
