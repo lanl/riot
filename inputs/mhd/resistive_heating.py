@@ -25,7 +25,6 @@
 
 import argparse
 import numpy as np
-import riot
 
 
 def ohmic_heating(x, t, eta, b1):
@@ -125,5 +124,9 @@ class resistive_heating:
 
 
 if __name__ == "__main__":
+    # Imported here so the regression test can import the analytic solution above
+    # without loading singularity_eos
+    import riot
+
     make_input()
     riot.input.generate_input()

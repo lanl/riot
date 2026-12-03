@@ -25,7 +25,6 @@
 
 import argparse
 import numpy as np
-import riot
 
 
 def layer_eta(nx, eta, contrast):
@@ -172,5 +171,9 @@ class resistive_layers:
 
 
 if __name__ == "__main__":
+    # Imported here so the regression test can import the analytic solution above
+    # without loading singularity_eos
+    import riot
+
     make_input()
     riot.input.generate_input()

@@ -38,7 +38,6 @@
 
 import argparse
 import numpy as np
-import riot
 from scipy.optimize import brentq
 from scipy.special import j0, j1
 
@@ -198,5 +197,9 @@ class resistive_rz_soak(resistive_rz_gas):
 
 
 if __name__ == "__main__":
+    # Imported here so the regression test can import the analytic solution above
+    # without loading singularity_eos
+    import riot
+
     make_input()
     riot.input.generate_input()
