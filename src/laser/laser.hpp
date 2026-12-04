@@ -35,6 +35,50 @@ Real ne_crit(const Real lambda) {
   return M_PI * pc::me * pc::c * pc::c / (lambda * lambda * pc::qe * pc::qe);
 }
 
+KOKKOS_INLINE_FUNCTION
+Real ImplicitAbsorbedEnergy(const Real incident_energy, const Real tau0,
+                            const Real electron_temperature,
+                            const Real electron_heat_capacity, const Real cell_volume) {
+  if (incident_energy <= 0.0 || tau0 <= 0.0) return 0.0;
+
+  const Real explicit_fraction = tau0 < 1.e-10 ? tau0 : 1.0 - std::exp(-tau0);
+  if (electron_temperature <= 0.0 || electron_heat_capacity <= 0.0 ||
+      cell_volume <= 0.0)
+    return incident_energy * explicit_fraction;
+
+  const Real temperature_rise =
+      incident_energy / (electron_heat_capacity * cell_volume);
+  const Real relative_temperature_rise = temperature_rise / electron_temperature;
+  if (relative_temperature_rise <= 1.e-12)
+    return incident_energy * explicit_fraction;
+
+  Real lower = 0.0;
+  Real upper = explicit_fraction;
+  Real fraction = upper;
+  for (int iteration = 0; iteration < 16; ++iteration) {
+    const Real temperature_ratio = 1.0 + relative_temperature_rise * fraction;
+    const Real tau = tau0 / (temperature_ratio * std::sqrt(temperature_ratio));
+    const Real transmission = std::exp(-tau);
+    const Real residual = fraction - 1.0 + transmission;
+    if (std::abs(residual) <= 1.e-12 * (1.0 + fraction))
+      return incident_energy * fraction;
+    if (residual > 0.0) {
+      upper = fraction;
+    } else {
+      lower = fraction;
+    }
+
+    const Real derivative =
+        1.0 + transmission * 1.5 * tau * relative_temperature_rise /
+                  temperature_ratio;
+    const Real newton_fraction = fraction - residual / derivative;
+    fraction = (newton_fraction > lower && newton_fraction < upper)
+                   ? newton_fraction
+                   : 0.5 * (lower + upper);
+  }
+  return incident_energy * fraction;
+}
+
 constexpr Real fuzzy_check_nudge = 0.0;
 
 struct PhaseArray {
@@ -219,7 +263,8 @@ template <typename T>
 class ParticlePusher {
  public:
   KOKKOS_FUNCTION
-  ParticlePusher(LaserParticle &lpin, T &ci) : lp(lpin), c(ci) {
+  ParticlePusher(LaserParticle &lpin, T &ci, const bool enable_refraction = true)
+      : lp(lpin), c(ci), enable_refraction(enable_refraction) {
     using pc = parthenon::constants::PhysicalConstants<parthenon::constants::CGS>;
     accel_coeff = lp.lambda * lp.lambda * pc::qe * pc::qe / (2.0 * M_PI * pc::me);
   }
@@ -231,11 +276,26 @@ class ParticlePusher {
     // get initial accleration and velocity magnitude
     auto accel = c.grad_ne(lp.x[0], lp.x[1], lp.x[2]);
     for (int i = 0; i < 3; i++)
-      accel[i] *= -accel_coeff;
+      accel[i] = enable_refraction ? -accel_coeff * accel[i] : 0.0;
     auto vmag0 = lp.vmag();
 
     // compute step size to put particle close to boundary
-    Real h = get_converged_h(lp, accel, 5);
+    auto [h, converged] = get_converged_h(lp, accel, 5);
+    const Real h_accel = get_acceleration_limited_h(accel);
+    if (!converged || h > h_accel) {
+      h = get_safe_h(lp, h, h_accel);
+      converged = false;
+    }
+    if (h > dtmax) {
+      h = dtmax;
+      converged = false;
+    }
+    const Real h_critical = critical_surface_time(accel, h);
+    if (h_critical <= h) {
+      h = h_critical;
+      critical_event = true;
+      converged = false;
+    }
     lp.t += h;
     for (int i = 0; i < 3; i++) {
       // kick
@@ -246,7 +306,7 @@ class ParticlePusher {
     // get new acceleration
     accel = c.grad_ne(lp.x[0], lp.x[1], lp.x[2]);
     for (int i = 0; i < 3; i++) {
-      accel[i] *= -accel_coeff;
+      accel[i] = enable_refraction ? -accel_coeff * accel[i] : 0.0;
       // kick
       lp.v[i] += 0.5 * h * accel[i];
     }
@@ -254,16 +314,121 @@ class ParticlePusher {
     auto speed = 0.5 * (vmag0 + vmag1);
     Real path = h * speed;
 
-    // finish it off
-    path += rk1(lp, accel, vmag1);
+    // A converged Verlet step should be close enough to the face that a first-order
+    // correction safely finishes the crossing. An unconverged step may already have
+    // passed a face, in which case the computed correction can be negative.
+    if (converged) {
+      constexpr Real backward_correction_tol = 1.e-3;
+      const Real h_rk1 = get_rk1_h(lp);
+      if (std::isfinite(h_rk1) && h_rk1 >= -backward_correction_tol * h &&
+          h_rk1 <= h) {
+        path += rk1(lp, accel, vmag1, h_rk1);
+      }
+    }
+
+    PARTHENON_REQUIRE(std::isfinite(path) && path >= 0.0,
+                      "Laser particle produced an invalid path length.");
 
     return {path, speed};
+  }
+
+  KOKKOS_INLINE_FUNCTION
+  bool reached_critical_surface() const { return critical_event; }
+
+  KOKKOS_INLINE_FUNCTION
+  bool move_to_higher_density_cell() {
+    auto direction = c.grad_ne(lp.x[0], lp.x[1], lp.x[2]);
+    Real magnitude2 = 0.0;
+    for (int d = 0; d < 3; d++)
+      magnitude2 += direction[d] * direction[d];
+    if (!(magnitude2 > 0.0 && std::isfinite(magnitude2))) return false;
+
+    const Real inv_magnitude = 1.0 / std::sqrt(magnitude2);
+    for (int d = 0; d < 3; d++)
+      lp.v[d] = direction[d] * inv_magnitude;
+    return move_to_next_cell();
+  }
+
+  KOKKOS_INLINE_FUNCTION
+  bool move_to_next_cell() {
+    const Real h = get_rk1_h(lp);
+    if (!(h > 0.0 && std::isfinite(h))) return false;
+    for (int d = 0; d < 3; d++)
+      lp.x[d] += h * lp.v[d];
+    return true;
   }
 
  private:
   LaserParticle &lp;
   T &c;
   Real accel_coeff;
+  const bool enable_refraction;
+  bool critical_event = false;
+
+  template <typename Array_t>
+  KOKKOS_INLINE_FUNCTION Real density_during_drift(const Array_t &accel,
+                                                    const Real h) const {
+    std::array<Real, 3> trial;
+    for (int d = 0; d < 3; d++)
+      trial[d] = lp.x[d] + h * lp.v[d] + 0.5 * h * h * accel[d];
+    return c.ne(trial[0], trial[1], trial[2]);
+  }
+
+  template <typename Array_t>
+  KOKKOS_INLINE_FUNCTION Real critical_surface_time(const Array_t &accel,
+                                                    const Real h) const {
+    constexpr Real critical_margin = 1.e-10;
+    constexpr int root_iterations = 32;
+    const Real target = (1.0 - critical_margin) * ne_crit(lp.lambda);
+    if (c.ne(lp.x[0], lp.x[1], lp.x[2]) >= target) return 0.0;
+
+    Real search_end = h;
+    Real v_dot_a = 0.0;
+    Real a2 = 0.0;
+    for (int d = 0; d < 3; d++) {
+      v_dot_a += lp.v[d] * accel[d];
+      a2 += accel[d] * accel[d];
+    }
+    if (v_dot_a < 0.0 && a2 > 0.0) {
+      const Real turn_time = -v_dot_a / a2;
+      if (turn_time < search_end) search_end = turn_time;
+    }
+    if (density_during_drift(accel, search_end) < target)
+      return std::numeric_limits<Real>::max();
+
+    Real hlo = 0.0;
+    Real hhi = search_end;
+    for (int iter = 0; iter < root_iterations; iter++) {
+      const Real hmid = 0.5 * (hlo + hhi);
+      if (density_during_drift(accel, hmid) < target)
+        hlo = hmid;
+      else
+        hhi = hmid;
+    }
+    return hhi;
+  }
+
+  template <typename Array_t>
+  KOKKOS_INLINE_FUNCTION Real get_acceleration_limited_h(const Array_t &accel) const {
+    Real min_dx = c.xb[1] - c.xb[0];
+    if (c.ndim > 1) min_dx = std::min(min_dx, c.xb[3] - c.xb[2]);
+    if (c.ndim > 2) min_dx = std::min(min_dx, c.xb[5] - c.xb[4]);
+
+    const Real amag =
+        std::sqrt(accel[0] * accel[0] + accel[1] * accel[1] + accel[2] * accel[2]);
+    return amag > 0.0 ? std::sqrt(0.25 * min_dx / amag)
+                      : std::numeric_limits<Real>::max();
+  }
+
+  KOKKOS_INLINE_FUNCTION Real get_safe_h(LaserParticle &p, const Real h_guess,
+                                         const Real h_accel) const {
+    const Real h_ballistic = get_rk1_h(p);
+    Real h = std::min(0.25 * h_ballistic, h_accel);
+    if (!(std::isfinite(h) && h > 0.0)) h = 0.25 * h_guess;
+    PARTHENON_REQUIRE(std::isfinite(h) && h > 0.0,
+                      "Unable to find a positive laser particle substep.");
+    return h;
+  }
 
   KOKKOS_INLINE_FUNCTION
   Real radial_face_time(const LaserParticle &p, const Real vx, const Real vy) const {
@@ -279,7 +444,7 @@ class ParticlePusher {
   }
 
   KOKKOS_INLINE_FUNCTION
-  Real get_rk1_h(LaserParticle &p) {
+  Real get_rk1_h(LaserParticle &p) const {
     Real hmin = std::numeric_limits<Real>::max();
     if constexpr (parthenon::IsCoord<parthenon::UniformCartesian>()) {
       for (int i = 0; i < c.ndim; i++) {
@@ -298,40 +463,9 @@ class ParticlePusher {
     return hmin;
   }
 
-  KOKKOS_INLINE_FUNCTION
-  std::pair<Real, int> get_rk1_hdir(LaserParticle &p) {
-    Real hmin = std::numeric_limits<Real>::max();
-    int hdir;
-    if constexpr (parthenon::IsCoord<parthenon::UniformCartesian>()) {
-      for (int i = 0; i < c.ndim; i++) {
-        Real h = (c.xb[2 * i + (p.v[i] > 0)] - p.x[i]) / p.v[i];
-        h = (p.v[i] == 0.0 ? std::numeric_limits<Real>::max() : h);
-        if (h < hmin) {
-          hmin = h;
-          hdir = i;
-        }
-      }
-    } else if constexpr (parthenon::IsCoord<parthenon::UniformCylindrical>()) {
-      Real h = radial_face_time(p, p.v[0], p.v[1]);
-      if (h < hmin) {
-        hmin = h;
-        hdir = 0;
-      }
-      h = (c.xb[2 + (p.v[2] > 0)] - p.x[2]) / p.v[2];
-      h = p.v[2] == 0.0 ? std::numeric_limits<Real>::max() : h;
-      if (h < hmin) {
-        hmin = h;
-        hdir = 1;
-      }
-    } else {
-      PARTHENON_FAIL("Unsupported coordinate system in lasers.");
-    }
-    return {hmin, hdir};
-  }
-
   template <typename Array_t>
-  KOKKOS_INLINE_FUNCTION Real get_converged_h(LaserParticle &p, Array_t &accel,
-                                              const int max_iter) {
+  KOKKOS_INLINE_FUNCTION std::pair<Real, bool>
+  get_converged_h(LaserParticle &p, Array_t &accel, const int max_iter) {
     // This is a relative tolerance parameter on step size convergence.
     // Results don't seem sensitive to this as long as it's "small" but
     // this function gets expensive when it gets too small.  1.e-3 seems
@@ -347,19 +481,31 @@ class ParticlePusher {
     Real dh = std::numeric_limits<Real>::max();
     int iter = 0;
     // simple estimate of step size
-    auto [hk, hdir] = get_rk1_hdir(p);
-    // only iterate if v will change appreciably
-    Real max_a;
+    Real hk = get_rk1_h(p);
+    // only iterate if no velocity component will change appreciably
+    Real max_a = 0.0;
     if constexpr (parthenon::IsCoord<parthenon::UniformCylindrical>()) {
-      const Real amag = hdir == 0 ? std::sqrt(accel[0] * accel[0] + accel[1] * accel[1])
-                                  : std::abs(accel[2]);
-      const Real vmag =
-          hdir == 0 ? std::sqrt(p.v[0] * p.v[0] + p.v[1] * p.v[1]) : std::abs(p.v[2]);
-      max_a = vmag > 0.0 ? std::abs(hk * amag / vmag) : 0.0;
+      const Real ar = std::sqrt(accel[0] * accel[0] + accel[1] * accel[1]);
+      const Real vr = std::sqrt(p.v[0] * p.v[0] + p.v[1] * p.v[1]);
+      max_a = ar > 0.0 ? (vr > 0.0 ? std::abs(hk * ar / vr)
+                                   : std::numeric_limits<Real>::max())
+                        : 0.0;
+      if (c.ndim > 1 && accel[2] != 0.0) {
+        const Real az_change =
+            p.v[2] != 0.0 ? std::abs(hk * accel[2] / p.v[2])
+                          : std::numeric_limits<Real>::max();
+        max_a = std::max(max_a, az_change);
+      }
     } else {
-      max_a = std::abs(hk * accel[hdir] / p.v[hdir]);
+      for (int i = 0; i < c.ndim; i++) {
+        if (accel[i] == 0.0) continue;
+        const Real component_change =
+            p.v[i] != 0.0 ? std::abs(hk * accel[i] / p.v[i])
+                          : std::numeric_limits<Real>::max();
+        max_a = std::max(max_a, component_change);
+      }
     }
-    if (max_a < a_tol) return hk;
+    if (max_a < a_tol) return {hk, true};
     // now iterate using a simple fixed point
     // hnew = dx / (v + 0.5 hold a)
     do {
@@ -385,12 +531,12 @@ class ParticlePusher {
       hk = hnew;
       iter++;
     } while (iter < max_iter && dh > h_tol);
-    return hnew;
+    return {hnew, dh <= h_tol};
   }
 
   template <typename Array_t>
-  KOKKOS_INLINE_FUNCTION Real rk1(LaserParticle &p, Array_t &accel, const Real vmag) {
-    Real h = get_rk1_h(p);
+  KOKKOS_INLINE_FUNCTION Real rk1(LaserParticle &p, Array_t &accel, const Real vmag,
+                                  const Real h) {
     Real path_length = vmag * h;
     p.t += h;
     for (int i = 0; i < 3; i++) {
@@ -488,8 +634,10 @@ TaskStatus InitializeLaserSweep(MeshData<Real> *md, MeshData<Real> *md_dudt,
 TaskStatus Update(MeshData<Real> *md, MeshData<Real> *md_dudt, const Real t0,
                   const Real dt); //, AllReduce<int> &num_active);
 TaskStatus SetElectrons(MeshData<Real> *md);
+TaskStatus SetElectronHeatCapacity(MeshData<Real> *md);
 TaskStatus UpdateMatEnergy(MeshData<Real> *md, const Real dt);
 bool CheckDt(Mesh *pm, Real *dt);
+void RescaleSources(Mesh *pm, const Real t0, const Real dt_trial, const Real dt_used);
 Real EstimateTimestepMesh(MeshData<Real> *md);
 
 } // namespace Laser

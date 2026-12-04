@@ -116,6 +116,8 @@ class IntegratorBase : public CellInfo {
         context(context) {
     init_cell(xc[0], xc[1], xc[2]);
     x = coord_to_cart(xc[0], xc[1], xc[2]);
+    snap_to_face();
+    init_cell(xc[0], xc[1], xc[2]);
   }
 
   KOKKOS_INLINE_FUNCTION

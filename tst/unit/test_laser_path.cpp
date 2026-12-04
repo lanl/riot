@@ -15,8 +15,9 @@
 // Unit tests for the path length returned by Laser::ParticlePusher::step_to_boundary
 // (src/laser/laser.hpp).
 //
-// step_to_boundary advances a laser ray to the boundary of the cell it is in and returns
-// {path, speed}. The caller (src/laser/laser.cpp) uses the path in two places:
+// step_to_boundary advances a laser ray toward the boundary of the cell it is in and
+// returns {path, speed}. In a sufficiently strong gradient it may instead take a bounded
+// interior substep. The caller (src/laser/laser.cpp) uses the path in two places:
 //
 //   * the optical depth of the cell,        tau = kappa * path,
 //   * the cell energy density diagnostic,   (E / (speed * dt)) * path / volume.
@@ -58,15 +59,31 @@ namespace {
 // Minimal stand-in for Laser::CellInfo: one cell [xlo, xhi] in x with a constant
 // electron-density gradient dn/dx = gx. Only the members used by ParticlePusher exist.
 struct MockCell {
-  static constexpr int ndim = 1;
+  int ndim;
   std::array<Real, 6> xb;
-  Real gx;
+  std::array<Real, 3> gradient;
+  Real density0;
+  bool interpolate_density;
 
-  MockCell(const Real xlo, const Real xhi, const Real gradient)
-      : xb{xlo, xhi, -1.0, 1.0, -1.0, 1.0}, gx(gradient) {}
+  MockCell(const Real xlo, const Real xhi, const Real gradient,
+           const Real density0 = 0.0)
+      : ndim(1), xb{xlo, xhi, -1.0, 1.0, -1.0, 1.0},
+        gradient{gradient, 0.0, 0.0}, density0(density0),
+        interpolate_density(density0 != 0.0) {}
+
+  MockCell(const int ndim, const std::array<Real, 6> &bounds,
+           const std::array<Real, 3> &gradient)
+      : ndim(ndim), xb(bounds), gradient(gradient), density0(0.0),
+        interpolate_density(false) {}
+
+  Real ne(const Real x, const Real y, const Real z) const {
+    return density0 + interpolate_density *
+                          (gradient[0] * (x - xb[0]) + gradient[1] * (y - xb[2]) +
+                           gradient[2] * (z - xb[4]));
+  }
 
   std::array<Real, 3> grad_ne(const Real, const Real, const Real) const {
-    return {gx, 0.0, 0.0};
+    return gradient;
   }
 };
 
@@ -81,7 +98,6 @@ constexpr Real kCell = 1.0e-2;         // cm
 Real gradient_for(const Real dv2_over_c2) {
   return dv2_over_c2 * Laser::ne_crit(kLambda) / kCell;
 }
-
 Laser::LaserParticle make_ray(const Real x, const Real v) {
   Laser::LaserParticle lp;
   lp.t = 0.0;
@@ -115,6 +131,57 @@ TEST_CASE("ParticlePusher crosses the cylindrical axis", "[laser][pusher][geomet
   CHECK(path == Approx(1.5 * kCell).epsilon(1.0e-12));
   CHECK(speed == Approx(1.0));
   CHECK(ray.x[0] == Approx(-kCell).epsilon(1.0e-12));
+}
+
+TEST_CASE("ParticlePusher bounds an unconverged cylindrical turnaround",
+          "[laser][pusher][geometry]") {
+  if (!parthenon::IsCoord<parthenon::UniformCylindrical>())
+    SKIP("This test requires cylindrical coordinates");
+
+  constexpr Real rlo = 7.1765625e-3;
+  constexpr Real rhi = 8.970703125e-3;
+  const Real dr = rhi - rlo;
+  MockCell cell(rlo, rhi, gradient_for(-4.0) * kCell / dr);
+  auto ray = make_ray(8.182e-3, -2.5e9);
+
+  const Real t0 = ray.t;
+  Laser::ParticlePusher pusher(ray, cell);
+  const auto [path, speed] = pusher.step_to_boundary(1.0e300);
+
+  CHECK(ray.t > t0);
+  CHECK(path > 0.0);
+  CHECK(speed > 0.0);
+  CHECK(std::abs(ray.x[0]) >= rlo - dr);
+  CHECK(std::abs(ray.x[0]) <= rhi + dr);
+}
+
+TEST_CASE("ParticlePusher limits acceleration transverse to the first face",
+          "[laser][pusher][geometry]") {
+  if (!parthenon::IsCoord<parthenon::UniformCylindrical>())
+    SKIP("This test requires cylindrical coordinates");
+
+  constexpr Real rlo = 0.0246694;
+  constexpr Real rhi = 0.0251180;
+  constexpr Real zlo = -0.0394711;
+  constexpr Real zhi = -0.0390226;
+  constexpr Real az = -1.42706e25;
+  const Real grad_z = -2.0 * az * Laser::ne_crit(kLambda) / (kLight * kLight);
+  MockCell cell(2, {rlo, rhi, zlo, zhi, -1.0, 1.0}, {0.0, 0.0, grad_z});
+  auto ray = make_ray(0.0246830, 2.97e10);
+  ray.x[2] = zlo;
+  ray.v[2] = 2.97e10;
+
+  Laser::ParticlePusher pusher(ray, cell);
+  const auto [path, speed] = pusher.step_to_boundary(1.0e300);
+  const Real radius = std::sqrt(ray.x[0] * ray.x[0] + ray.x[1] * ray.x[1]);
+
+  CHECK(ray.t > 0.0);
+  CHECK(path > 0.0);
+  CHECK(speed > 0.0);
+  CHECK(radius >= rlo);
+  CHECK(radius <= rhi);
+  CHECK(ray.x[2] >= zlo);
+  CHECK(ray.x[2] <= zhi);
 }
 
 TEST_CASE("ParticlePusher path length is the distance travelled, no force",
@@ -162,9 +229,20 @@ TEST_CASE("ParticlePusher path length is the distance travelled, with a force",
       const Real x0 = c.rightward ? 0.0 : kCell;
       const Real v0 = (c.rightward ? 1.0 : -1.0) * c.v0 * kLight;
       auto lp = make_ray(x0, v0);
-      Laser::ParticlePusher pusher(lp, cell);
-      const auto [path, speed] = pusher.step_to_boundary(1.0e300);
-      CHECK(path == Approx(kCell).epsilon(1.0e-9));
+      Real path = 0.0;
+      Real speed = 0.0;
+      int steps = 0;
+      do {
+        Laser::ParticlePusher pusher(lp, cell);
+        const auto result = pusher.step_to_boundary(1.0e300);
+        path += result.first;
+        speed = result.second;
+        steps++;
+      } while (steps < 1000 &&
+               (c.rightward ? lp.x[0] < kCell * (1.0 - 1.0e-12)
+                            : lp.x[0] > kCell * 1.0e-12));
+      REQUIRE(steps < 1000);
+      CHECK(path == Approx(kCell).epsilon(1.0e-8));
       // the mean of the entry and exit speeds lies between them
       const Real vexit = std::abs(lp.v[0]);
       CHECK(speed > std::min(c.v0 * kLight, vexit) * (1.0 - 1.0e-12));
@@ -187,4 +265,71 @@ TEST_CASE("ParticlePusher path lengths of adjacent cells add up", "[laser][pushe
     total += pusher.step_to_boundary(1.0e300).first;
   }
   CHECK(total == Approx(2.0 * kCell).epsilon(1.0e-9));
+}
+
+TEST_CASE("ParticlePusher disables refraction in cold cells", "[laser][pusher]") {
+  if (!parthenon::IsCoord<parthenon::UniformCartesian>())
+    SKIP("These tests use a Cartesian mock cell");
+
+  MockCell cell(0.0, kCell, gradient_for(0.6));
+  auto ray = make_ray(0.0, 0.5 * kLight);
+  const Real initial_velocity = ray.v[0];
+  Laser::ParticlePusher pusher(ray, cell, false);
+  const auto [path, speed] = pusher.step_to_boundary(1.0e300);
+
+  CHECK(ray.x[0] == Approx(kCell).epsilon(1.0e-12));
+  CHECK(ray.v[0] == Approx(initial_velocity).epsilon(1.0e-12));
+  CHECK(path == Approx(kCell).epsilon(1.0e-12));
+  CHECK(speed == Approx(initial_velocity).epsilon(1.0e-12));
+}
+
+TEST_CASE("ParticlePusher detects the critical surface before turning",
+          "[laser][pusher][critical]") {
+  if (!parthenon::IsCoord<parthenon::UniformCartesian>())
+    SKIP("These tests use a Cartesian mock cell");
+
+  const Real ncrit = Laser::ne_crit(kLambda);
+  MockCell cell(0.0, kCell, 2.0 * ncrit / kCell, 0.01 * ncrit);
+  auto ray = make_ray(0.0, kLight * std::sqrt(0.99));
+  Real path = 0.0;
+  Real speed = 0.0;
+  bool reached_critical = false;
+  for (int step = 0; step < 100 && !reached_critical; step++) {
+    Laser::ParticlePusher pusher(ray, cell);
+    const auto result = pusher.step_to_boundary(1.0e300);
+    path += result.first;
+    speed = result.second;
+    reached_critical = pusher.reached_critical_surface();
+  }
+
+  CHECK(reached_critical);
+  CHECK(cell.ne(ray.x[0], ray.x[1], ray.x[2]) == Approx(ncrit).epsilon(2.0e-10));
+  CHECK(ray.x[0] == Approx(0.495 * kCell).epsilon(2.0e-10));
+  CHECK(path == Approx(ray.x[0]).epsilon(2.0e-10));
+  CHECK(speed > 0.0);
+  Laser::ParticlePusher downstream(ray, cell);
+  CHECK(downstream.move_to_higher_density_cell());
+  CHECK(ray.x[0] == Approx(kCell).epsilon(2.0e-10));
+  CHECK(ray.v[0] > 0.0);
+}
+
+TEST_CASE("ParticlePusher preserves oblique subcritical turning",
+          "[laser][pusher][critical]") {
+  if (!parthenon::IsCoord<parthenon::UniformCartesian>())
+    SKIP("These tests use a Cartesian mock cell");
+
+  const Real ncrit = Laser::ne_crit(kLambda);
+  MockCell cell(0.0, kCell, 2.0 * ncrit / kCell, 0.01 * ncrit);
+  auto ray = make_ray(0.0, 0.2 * kLight);
+  ray.v[1] = kLight * std::sqrt(0.95);
+  bool reached_critical = false;
+  for (int step = 0; step < 100 && ray.x[0] >= 0.0 && ray.x[0] <= kCell; step++) {
+    Laser::ParticlePusher pusher(ray, cell);
+    pusher.step_to_boundary(1.0e300);
+    reached_critical = reached_critical || pusher.reached_critical_surface();
+  }
+
+  CHECK_FALSE(reached_critical);
+  CHECK(ray.v[0] < 0.0);
+  CHECK(ray.x[0] <= 0.0);
 }
