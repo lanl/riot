@@ -390,9 +390,9 @@ void RescaleSources(Mesh *pm, const Real t0, const Real dt_trial, const Real dt_
   if (scale == 1.0) return;
 
   auto md = pm->mesh_data.Get("base").get();
-  auto md_dudt = pm->mesh_data
-                     .Get(pm->packages.Get("laser")->GetMeshDataSubsetFullname("dudt"))
-                     .get();
+  auto md_dudt =
+      pm->mesh_data.Get(pm->packages.Get("laser")->GetMeshDataSubsetFullname("dudt"))
+          .get();
   auto variables =
       riot::MakePack<ccbulk::laser_deposition, ccbulk::laser_energy_density>(md);
   auto dudt =
@@ -436,9 +436,8 @@ TaskCollection LaserUpdateTasks(Mesh *pm, const Real t0, const Real dt) {
 
     auto ne_gradne = tl.AddTask(none, SetElectrons, md);
     auto electron_heat_capacity = tl.AddTask(none, SetElectronHeatCapacity, md);
-    auto init_particles =
-        tl.AddTask(ne_gradne | electron_heat_capacity, InitializeLaserSweep, md, md_dudt,
-                   t0, dt);
+    auto init_particles = tl.AddTask(ne_gradne | electron_heat_capacity,
+                                     InitializeLaserSweep, md, md_dudt, t0, dt);
 
     // keep pushing particles until there are none left
     auto [itl, push] = tl.AddSublist(init_particles | ne_gradne, {1, 100000});
@@ -497,10 +496,10 @@ TaskStatus SetElectronHeatCapacity(MeshData<Real> *md) {
       materials->Param<parthenon::ParArray1D<int>>("d.EOS_from_matid");
   const auto &nphase = materials->Param<parthenon::ParArray1D<int>>("d.nphase");
 
-  auto v = riot::MakePack<cm::lT_cache, cm::lr_cache, cm::ionization_zbar, cm::rho,
-                          ccmat::rho, ccmat::volume_fraction,
-                          ccbulk::electron_temperature,
-                          ccbulk::laser_electron_heat_capacity>(md);
+  auto v =
+      riot::MakePack<cm::lT_cache, cm::lr_cache, cm::ionization_zbar, cm::rho, ccmat::rho,
+                     ccmat::volume_fraction, ccbulk::electron_temperature,
+                     ccbulk::laser_electron_heat_capacity>(md);
   using lt = RiotUtils::LoopType<>;
   auto idx_space = lt::GetIndexSpace(IndexDomain::interior, 0, v.GetNBlocks(), md,
                                      parthenon::TopologicalElement::CC);
@@ -510,17 +509,16 @@ TaskStatus SetElectronHeatCapacity(MeshData<Real> *md) {
         std::array<int, RiotLimits::MAX_MATERIALS> eos_map;
         RiotEOS::FillEosMap<ccmat::rho>(v, b, nmat, eos_from_matid, nphase, eos_map);
         RiotLoop::inner(idx_range, [&](const int k, const int j, const int i) {
-          const Real electron_temperature =
-              v(b, ccbulk::electron_temperature(), k, j, i);
+          const Real electron_temperature = v(b, ccbulk::electron_temperature(), k, j, i);
           Real heat_capacity = 0.0;
           RiotEOS::LambdaIndexerMulti<decltype(v)> lambda(v, b, k, j, i);
           for (int m = 0; m < nmat; ++m) {
             const Real material_density = v(b, cm::rho(m), k, j, i);
             const Real volume_fraction = v(b, ccmat::volume_fraction(m), k, j, i);
-            const Real specific_heat = electron_eos(eos_map[m])
-                                           .SpecificHeatFromDensityTemperature(
-                                               material_density, electron_temperature,
-                                               lambda[m]);
+            const Real specific_heat =
+                electron_eos(eos_map[m])
+                    .SpecificHeatFromDensityTemperature(material_density,
+                                                        electron_temperature, lambda[m]);
             heat_capacity += volume_fraction * material_density * specific_heat;
           }
           v(b, ccbulk::laser_electron_heat_capacity(), k, j, i) = heat_capacity;
@@ -803,8 +801,8 @@ class LaserIntegrator : public RayTrace::IntegratorBase<Pack> {
         time(swarm(block, particles::laser::t(), particle)),
         energy(swarm(block, particles::laser::energy(), particle)),
         wavelength(swarm(block, particles::laser::wavelength(), particle)),
-        deposit_next_cell(
-            swarm(block, particles::laser::deposit_next_cell(), particle) != 0) {}
+        deposit_next_cell(swarm(block, particles::laser::deposit_next_cell(), particle) !=
+                          0) {}
 
   KOKKOS_FORCEINLINE_FUNCTION
   bool stop() const { return done || Base::stop(); }
@@ -839,8 +837,8 @@ class LaserIntegrator : public RayTrace::IntegratorBase<Pack> {
 
     const Real electron_temperature =
         packs.variables(block, ccbulk::electron_temperature(), ci.k, ci.j, ci.i);
-    ParticlePusher pusher(
-        particle, ci, electron_temperature >= refraction_temperature_cutoff);
+    ParticlePusher pusher(particle, ci,
+                          electron_temperature >= refraction_temperature_cutoff);
     if (deposit_next_cell) {
       deposit_next_cell = pusher.move_to_next_cell();
       x = particle.x;
@@ -866,9 +864,7 @@ class LaserIntegrator : public RayTrace::IntegratorBase<Pack> {
 
     Real kappa = ci.ne() * (ci.ne() / ncrit) *
                  packs.variables(block, ccbulk::ionization_zbar(), ci.k, ci.j, ci.i) *
-                 collision_coeff *
-                 std::pow(std::max(electron_temperature, 1.0),
-                          -1.5) /
+                 collision_coeff * std::pow(std::max(electron_temperature, 1.0), -1.5) /
                  std::sqrt(1.0 - ci.ne() / ncrit);
     const Real tau = kappa * path_length;
     Kokkos::atomic_max(&packs.variables(block, ccbulk::laser_tau_max(), ci.k, ci.j, ci.i),
@@ -876,9 +872,8 @@ class LaserIntegrator : public RayTrace::IntegratorBase<Pack> {
     const Real electron_heat_capacity =
         packs.variables(block, ccbulk::laser_electron_heat_capacity(), ci.k, ci.j, ci.i);
     const Real delta_energy =
-        enable_deposition *
-        ImplicitAbsorbedEnergy(energy, tau, electron_temperature,
-                               electron_heat_capacity, ci.volume());
+        enable_deposition * ImplicitAbsorbedEnergy(energy, tau, electron_temperature,
+                                                   electron_heat_capacity, ci.volume());
     energy -= delta_energy;
     deposit_energy(ci, delta_energy);
     Kokkos::atomic_add(
@@ -937,8 +932,7 @@ class LaserIntegrator : public RayTrace::IntegratorBase<Pack> {
 
   Pack &packs;
   const int block, ndim;
-  const Real dt, tstop, enable_deposition, collision_coeff,
-      refraction_temperature_cutoff;
+  const Real dt, tstop, enable_deposition, collision_coeff, refraction_temperature_cutoff;
   Real time, energy, wavelength;
   bool deposit_next_cell;
   bool done = false;
@@ -981,9 +975,9 @@ TaskStatus Update(MeshData<Real> *md, MeshData<Real> *md_dudt, const Real t0,
   Real tstop = 1.e300; // t0 + dt;
 
   LaserPacks packs{v, dudt};
-  const auto status = RayTrace::Trace<LaserIntegrator>(
-      ps, packs, pm, dt, tstop, enable_laser_deposition, ei_coll_coeff,
-      refraction_temperature_cutoff);
+  const auto status =
+      RayTrace::Trace<LaserIntegrator>(ps, packs, pm, dt, tstop, enable_laser_deposition,
+                                       ei_coll_coeff, refraction_temperature_cutoff);
 
   for (int b = 0; b < md->NumBlocks(); b++) {
     md->GetSwarmData(b)->Get(PL::particles::name())->RemoveMarkedParticles();

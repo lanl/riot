@@ -42,15 +42,12 @@ Real ImplicitAbsorbedEnergy(const Real incident_energy, const Real tau0,
   if (incident_energy <= 0.0 || tau0 <= 0.0) return 0.0;
 
   const Real explicit_fraction = tau0 < 1.e-10 ? tau0 : 1.0 - std::exp(-tau0);
-  if (electron_temperature <= 0.0 || electron_heat_capacity <= 0.0 ||
-      cell_volume <= 0.0)
+  if (electron_temperature <= 0.0 || electron_heat_capacity <= 0.0 || cell_volume <= 0.0)
     return incident_energy * explicit_fraction;
 
-  const Real temperature_rise =
-      incident_energy / (electron_heat_capacity * cell_volume);
+  const Real temperature_rise = incident_energy / (electron_heat_capacity * cell_volume);
   const Real relative_temperature_rise = temperature_rise / electron_temperature;
-  if (relative_temperature_rise <= 1.e-12)
-    return incident_energy * explicit_fraction;
+  if (relative_temperature_rise <= 1.e-12) return incident_energy * explicit_fraction;
 
   Real lower = 0.0;
   Real upper = explicit_fraction;
@@ -69,8 +66,7 @@ Real ImplicitAbsorbedEnergy(const Real incident_energy, const Real tau0,
     }
 
     const Real derivative =
-        1.0 + transmission * 1.5 * tau * relative_temperature_rise /
-                  temperature_ratio;
+        1.0 + transmission * 1.5 * tau * relative_temperature_rise / temperature_ratio;
     const Real newton_fraction = fraction - residual / derivative;
     fraction = (newton_fraction > lower && newton_fraction < upper)
                    ? newton_fraction
@@ -320,8 +316,7 @@ class ParticlePusher {
     if (converged) {
       constexpr Real backward_correction_tol = 1.e-3;
       const Real h_rk1 = get_rk1_h(lp);
-      if (std::isfinite(h_rk1) && h_rk1 >= -backward_correction_tol * h &&
-          h_rk1 <= h) {
+      if (std::isfinite(h_rk1) && h_rk1 >= -backward_correction_tol * h && h_rk1 <= h) {
         path += rk1(lp, accel, vmag1, h_rk1);
       }
     }
@@ -367,7 +362,7 @@ class ParticlePusher {
 
   template <typename Array_t>
   KOKKOS_INLINE_FUNCTION Real density_during_drift(const Array_t &accel,
-                                                    const Real h) const {
+                                                   const Real h) const {
     std::array<Real, 3> trial;
     for (int d = 0; d < 3; d++)
       trial[d] = lp.x[d] + h * lp.v[d] + 0.5 * h * h * accel[d];
@@ -487,21 +482,19 @@ class ParticlePusher {
     if constexpr (parthenon::IsCoord<parthenon::UniformCylindrical>()) {
       const Real ar = std::sqrt(accel[0] * accel[0] + accel[1] * accel[1]);
       const Real vr = std::sqrt(p.v[0] * p.v[0] + p.v[1] * p.v[1]);
-      max_a = ar > 0.0 ? (vr > 0.0 ? std::abs(hk * ar / vr)
-                                   : std::numeric_limits<Real>::max())
-                        : 0.0;
+      max_a = ar > 0.0
+                  ? (vr > 0.0 ? std::abs(hk * ar / vr) : std::numeric_limits<Real>::max())
+                  : 0.0;
       if (c.ndim > 1 && accel[2] != 0.0) {
-        const Real az_change =
-            p.v[2] != 0.0 ? std::abs(hk * accel[2] / p.v[2])
-                          : std::numeric_limits<Real>::max();
+        const Real az_change = p.v[2] != 0.0 ? std::abs(hk * accel[2] / p.v[2])
+                                             : std::numeric_limits<Real>::max();
         max_a = std::max(max_a, az_change);
       }
     } else {
       for (int i = 0; i < c.ndim; i++) {
         if (accel[i] == 0.0) continue;
-        const Real component_change =
-            p.v[i] != 0.0 ? std::abs(hk * accel[i] / p.v[i])
-                          : std::numeric_limits<Real>::max();
+        const Real component_change = p.v[i] != 0.0 ? std::abs(hk * accel[i] / p.v[i])
+                                                    : std::numeric_limits<Real>::max();
         max_a = std::max(max_a, component_change);
       }
     }

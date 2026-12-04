@@ -65,11 +65,9 @@ struct MockCell {
   Real density0;
   bool interpolate_density;
 
-  MockCell(const Real xlo, const Real xhi, const Real gradient,
-           const Real density0 = 0.0)
-      : ndim(1), xb{xlo, xhi, -1.0, 1.0, -1.0, 1.0},
-        gradient{gradient, 0.0, 0.0}, density0(density0),
-        interpolate_density(density0 != 0.0) {}
+  MockCell(const Real xlo, const Real xhi, const Real gradient, const Real density0 = 0.0)
+      : ndim(1), xb{xlo, xhi, -1.0, 1.0, -1.0, 1.0}, gradient{gradient, 0.0, 0.0},
+        density0(density0), interpolate_density(density0 != 0.0) {}
 
   MockCell(const int ndim, const std::array<Real, 6> &bounds,
            const std::array<Real, 3> &gradient)
@@ -77,9 +75,9 @@ struct MockCell {
         interpolate_density(false) {}
 
   Real ne(const Real x, const Real y, const Real z) const {
-    return density0 + interpolate_density *
-                          (gradient[0] * (x - xb[0]) + gradient[1] * (y - xb[2]) +
-                           gradient[2] * (z - xb[4]));
+    return density0 +
+           interpolate_density * (gradient[0] * (x - xb[0]) + gradient[1] * (y - xb[2]) +
+                                  gradient[2] * (z - xb[4]));
   }
 
   std::array<Real, 3> grad_ne(const Real, const Real, const Real) const {
@@ -238,9 +236,8 @@ TEST_CASE("ParticlePusher path length is the distance travelled, with a force",
         path += result.first;
         speed = result.second;
         steps++;
-      } while (steps < 1000 &&
-               (c.rightward ? lp.x[0] < kCell * (1.0 - 1.0e-12)
-                            : lp.x[0] > kCell * 1.0e-12));
+      } while (steps < 1000 && (c.rightward ? lp.x[0] < kCell * (1.0 - 1.0e-12)
+                                            : lp.x[0] > kCell * 1.0e-12));
       REQUIRE(steps < 1000);
       CHECK(path == Approx(kCell).epsilon(1.0e-8));
       // the mean of the entry and exit speeds lies between them

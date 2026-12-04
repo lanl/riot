@@ -1,10 +1,23 @@
+//========================================================================================
+// (C) (or copyright) 2026-2026. Triad National Security, LLC. All rights reserved.
+//
+// This program was produced under U.S. Government contract 89233218CNA000001 for Los
+// Alamos National Laboratory (LANL), which is operated by Triad National Security, LLC
+// for the U.S. Department of Energy/National Nuclear Security Administration. All rights
+// in the program are reserved by Triad National Security, LLC, and the U.S. Department
+// of Energy/National Nuclear Security Administration. The Government is granted for
+// itself and others acting on its behalf a nonexclusive, paid-up, irrevocable worldwide
+// license in this material to reproduce, prepare derivative works, distribute copies to
+// the public, perform publicly and display publicly, and to permit others to do so.
+//========================================================================================
+
 #include <vector>
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
-#include "laser/laser_props.hpp"
 #include "laser/laser.hpp"
+#include "laser/laser_props.hpp"
 
 using Catch::Approx;
 using parthenon::Real;
@@ -33,8 +46,7 @@ TEST_CASE("Laser source rescaling preserves integrated pulse energy") {
     used_energy += laser.GetEnergy(time, time + dt_used);
   }
 
-  const Real scale =
-      Laser::SourceRescaleFactor(lasers, time, dt_trial, dt_used);
+  const Real scale = Laser::SourceRescaleFactor(lasers, time, dt_trial, dt_used);
   const Real applied_energy = scale * trial_energy / dt_trial * dt_used;
   REQUIRE(scale == Approx(0.125));
   REQUIRE(applied_energy == Approx(used_energy));
@@ -89,16 +101,13 @@ TEST_CASE("Implicit laser absorption accounts for local electron heating") {
   const Real electron_heat_capacity = 1.0;
   const Real cell_volume = 1.0;
 
-  const Real absorbed =
-      Laser::ImplicitAbsorbedEnergy(incident_energy, tau0, electron_temperature,
-                                    electron_heat_capacity, cell_volume);
+  const Real absorbed = Laser::ImplicitAbsorbedEnergy(
+      incident_energy, tau0, electron_temperature, electron_heat_capacity, cell_volume);
   const Real final_temperature =
       electron_temperature + absorbed / (electron_heat_capacity * cell_volume);
-  const Real expected = incident_energy *
-                        (1.0 - std::exp(-tau0 * std::pow(
-                                                   electron_temperature /
-                                                       final_temperature,
-                                                   1.5)));
+  const Real expected =
+      incident_energy *
+      (1.0 - std::exp(-tau0 * std::pow(electron_temperature / final_temperature, 1.5)));
 
   CHECK(absorbed == Approx(expected).epsilon(1.0e-10));
   CHECK(absorbed < incident_energy * (1.0 - std::exp(-tau0)));

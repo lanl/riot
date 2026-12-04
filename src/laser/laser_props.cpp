@@ -35,9 +35,8 @@ LaserEnergy::LaserEnergy(const std::vector<Real> &input_time,
     if (i > 0) {
       PARTHENON_REQUIRE(time[i] > time[i - 1],
                         "Laser times must be strictly increasing.");
-      cumulative_energy[i] =
-          cumulative_energy[i - 1] +
-          0.5 * (time[i] - time[i - 1]) * (power[i - 1] + power[i]);
+      cumulative_energy[i] = cumulative_energy[i - 1] +
+                             0.5 * (time[i] - time[i - 1]) * (power[i - 1] + power[i]);
     }
   }
 }
