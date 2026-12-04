@@ -12,6 +12,8 @@
 //========================================================================================
 
 #include "laser.hpp"
+#include "materials/materials.hpp"
+#include "microphysics/eos_riot.hpp"
 #include "riot_utils/riot_utils.hpp"
 #include "variables.hpp"
 
@@ -280,6 +282,8 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
   params.Add("laser_dt_safety", pin->GetOrAddReal("laser", "dt_safety", 0.95));
   params.Add("laser_dt_edot_floor", pin->GetOrAddReal("laser", "dt_edot_floor", 0.2));
   params.Add("laser_dt_tau_cutoff", pin->GetOrAddReal("laser", "dt_tau_cutoff", 0.2));
+  params.Add("refraction_temperature_cutoff",
+             pin->GetOrAddReal("laser", "refraction_temperature_cutoff", 3000.0));
 
   params.Add("laser_info", laser_info);
 
@@ -299,6 +303,7 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
   laser->AddField<ccbulk::laser_deposition>(m);
   laser->AddField<ccbulk::laser_energy_density>(m);
   laser->AddField<ccbulk::laser_tau_max>(m);
+  laser->AddField<ccbulk::laser_electron_heat_capacity>(m);
   laser->AddField<ccbulk::ionization_zbar>(m);
   m = Metadata(std::vector<parthenon::MetadataFlag>{Metadata::Node, Metadata::OneCopy,
                                                     Metadata::CellMemAligned});
@@ -309,10 +314,11 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
   Metadata m_real({Metadata::Real});
   laser->AddSwarmValue<pl::t, pl::particles>(m_real);
   laser->AddSwarmValue<pl::energy, pl::particles>(m_real);
-  laser->AddSwarmValue<pl::vx, pl::particles>(m_real);
-  laser->AddSwarmValue<pl::vy, pl::particles>(m_real);
-  laser->AddSwarmValue<pl::vz, pl::particles>(m_real);
+  laser->AddSwarmValue<particles::ray_tracer::vx, pl::particles>(m_real);
+  laser->AddSwarmValue<particles::ray_tracer::vy, pl::particles>(m_real);
+  laser->AddSwarmValue<particles::ray_tracer::vz, pl::particles>(m_real);
   laser->AddSwarmValue<pl::wavelength, pl::particles>(m_real);
+  laser->AddSwarmValue<pl::deposit_next_cell, pl::particles>(m_real);
 
   laser->EstimateTimestepMesh = EstimateTimestepMesh;
 
@@ -340,8 +346,6 @@ bool CheckDt(Mesh *pm, Real *dt) {
   IndexRange kb = md->GetBoundsK(IndexDomain::interior);
 
   auto fixed_fluid = pm->packages.Get("riot")->Param<bool>("fixed_fluid");
-  auto edot_floor = pm->packages.Get("laser")->Param<Real>("laser_dt_edot_floor");
-  auto tau_cutoff = pm->packages.Get("laser")->Param<Real>("laser_dt_tau_cutoff");
   const int ndim = pm->ndim;
   const Real dt0 = *dt;
 
@@ -350,16 +354,8 @@ bool CheckDt(Mesh *pm, Real *dt) {
       parthenon::loop_pattern_flatrange_tag, PARTHENON_AUTO_LABEL, DevExecSpace(), 0,
       v.GetNBlocks() - 1, kb.s, kb.e, jb.s, jb.e, ib.s, ib.e,
       KOKKOS_LAMBDA(const int b, const int k, const int j, const int i, Real &dtmin) {
-        // time step necessary to ensure thermal waves propagate at the right speed
-        Real tau = v(b, ccbulk::laser_tau_max(), k, j, i);
-        Real tau_2_3 = std::pow(tau, 2.0 / 3.0);
-        // Real tau_fact = tau > tau_fact0 ? (tau_2_3 - 1.0): (tau_fact0 * (tau0/tau));
-        Real tau_fact = std::max(std::max(tau_2_3, 1.0) - 1.0, edot_floor);
-        tau_fact *= (tau > tau_cutoff ? 1.0 : 1.e100);
         Real u_e = v(b, ccbulk::electron_internal_energy(), k, j, i);
-        Real dt_prop =
-            tau_fact * u_e / (v(b, ccbulk::laser_deposition(), k, j, i) + 1.e-12 * u_e);
-        // now time step necessary to avoid cfl violations in the subsequent hydro step
+        // time step necessary to avoid cfl violations in the subsequent hydro step
         Real cmax = 0.0;
         auto &coord = v.GetCoordinates(b);
         for (int d = 0; d < ndim; d++) {
@@ -372,7 +368,7 @@ bool CheckDt(Mesh *pm, Real *dt) {
             fixed_fluid ? 1.e300
                         : (cmax * cmax / c0sq - 1.0) * u_e /
                               (v(b, ccbulk::laser_deposition(), k, j, i) + 1.e-12 * u_e);
-        dtmin = std::min(dtmin, std::min(dt_prop, dt_cfl));
+        dtmin = std::min(dtmin, dt_cfl);
       },
       Kokkos::Min<Real>(min_dt));
 
@@ -385,6 +381,36 @@ bool CheckDt(Mesh *pm, Real *dt) {
     return true;
   }
   return false;
+}
+
+void RescaleSources(Mesh *pm, const Real t0, const Real dt_trial, const Real dt_used) {
+  namespace ccbulk = cell_variables::cell_averaged::bulk;
+  const auto &laser_info = pm->packages.Get("laser")->Param<LaserInfo>("laser_info");
+  const Real scale = SourceRescaleFactor(laser_info.energy, t0, dt_trial, dt_used);
+  if (scale == 1.0) return;
+
+  auto md = pm->mesh_data.Get("base").get();
+  auto md_dudt =
+      pm->mesh_data.Get(pm->packages.Get("laser")->GetMeshDataSubsetFullname("dudt"))
+          .get();
+  auto variables =
+      riot::MakePack<ccbulk::laser_deposition, ccbulk::laser_energy_density>(md);
+  auto dudt =
+      riot::MakePack<ccbulk::total_material_energy, ccbulk::electron_internal_energy>(
+          md_dudt);
+
+  const IndexRange ib = md->GetBoundsI(IndexDomain::interior);
+  const IndexRange jb = md->GetBoundsJ(IndexDomain::interior);
+  const IndexRange kb = md->GetBoundsK(IndexDomain::interior);
+  parthenon::par_for(
+      parthenon::loop_pattern_flatrange_tag, PARTHENON_AUTO_LABEL, DevExecSpace(), 0,
+      variables.GetNBlocks() - 1, kb.s, kb.e, jb.s, jb.e, ib.s, ib.e,
+      KOKKOS_LAMBDA(const int b, const int k, const int j, const int i) {
+        variables(b, ccbulk::laser_deposition(), k, j, i) *= scale;
+        variables(b, ccbulk::laser_energy_density(), k, j, i) *= scale;
+        dudt(b, ccbulk::total_material_energy(), k, j, i) *= scale;
+        dudt(b, ccbulk::electron_internal_energy(), k, j, i) *= scale;
+      });
 }
 
 TaskCollection LaserUpdateTasks(Mesh *pm, const Real t0, const Real dt) {
@@ -409,16 +435,18 @@ TaskCollection LaserUpdateTasks(Mesh *pm, const Real t0, const Real dt) {
     auto md_dudt = pm->mesh_data.Get(laser->GetMeshDataSubsetFullname("dudt")).get();
 
     auto ne_gradne = tl.AddTask(none, SetElectrons, md);
-    auto init_particles =
-        tl.AddTask(ne_gradne, InitializeLaserSweep, md, md_dudt, t0, dt);
+    auto electron_heat_capacity = tl.AddTask(none, SetElectronHeatCapacity, md);
+    auto init_particles = tl.AddTask(ne_gradne | electron_heat_capacity,
+                                     InitializeLaserSweep, md, md_dudt, t0, dt);
 
     // keep pushing particles until there are none left
     auto [itl, push] = tl.AddSublist(init_particles | ne_gradne, {1, 100000});
-    auto transport =
-        itl.AddTask(TQ::completion | TQ::global_sync, none, Update, md, md_dudt, t0, dt);
     auto reset_comms = itl.AddTask(none, parthenon::ResetSwarmsCommunicationMesh, md_sp);
     auto send = itl.AddTask(reset_comms, parthenon::SendSwarmsMesh, md_sp);
-    auto recv = itl.AddTask(reset_comms, parthenon::ReceiveSwarmsMesh, md_sp);
+    auto recv = itl.AddTask(send | reset_comms, parthenon::ReceiveSwarmsMesh, md_sp);
+    auto defrag = itl.AddTask(recv, parthenon::DefragSwarmsMesh, md_sp, 0.25);
+    auto transport = itl.AddTask(TQ::completion | TQ::global_sync, defrag, Update, md,
+                                 md_dudt, t0, dt);
   }
   return tc;
 }
@@ -454,6 +482,50 @@ TaskStatus SetElectrons(MeshData<Real> *md) {
   } else {
     PARTHENON_FAIL("Specified laser/node_interp_order not supported.");
   }
+}
+
+TaskStatus SetElectronHeatCapacity(MeshData<Real> *md) {
+  namespace ccbulk = cell_variables::cell_averaged::bulk;
+  namespace ccmat = cell_variables::cell_averaged::mat;
+  namespace cm = cell_variables::material_averaged;
+
+  auto pm = md->GetMeshPointer();
+  auto &materials = pm->packages.Get("materials");
+  const auto &electron_eos = materials->Param<RiotEOS::EOS_Array_t>("d.d.electron_EOS");
+  const auto &eos_from_matid =
+      materials->Param<parthenon::ParArray1D<int>>("d.EOS_from_matid");
+  const auto &nphase = materials->Param<parthenon::ParArray1D<int>>("d.nphase");
+
+  auto v =
+      riot::MakePack<cm::lT_cache, cm::lr_cache, cm::ionization_zbar, cm::rho, ccmat::rho,
+                     ccmat::volume_fraction, ccbulk::electron_temperature,
+                     ccbulk::laser_electron_heat_capacity>(md);
+  using lt = RiotUtils::LoopType<>;
+  auto idx_space = lt::GetIndexSpace(IndexDomain::interior, 0, v.GetNBlocks(), md,
+                                     parthenon::TopologicalElement::CC);
+  RiotLoop::outer(
+      idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
+        const int nmat = v.GetSize(b, ccmat::rho());
+        std::array<int, RiotLimits::MAX_MATERIALS> eos_map;
+        RiotEOS::FillEosMap<ccmat::rho>(v, b, nmat, eos_from_matid, nphase, eos_map);
+        RiotLoop::inner(idx_range, [&](const int k, const int j, const int i) {
+          const Real electron_temperature = v(b, ccbulk::electron_temperature(), k, j, i);
+          Real heat_capacity = 0.0;
+          RiotEOS::LambdaIndexerMulti<decltype(v)> lambda(v, b, k, j, i);
+          for (int m = 0; m < nmat; ++m) {
+            const Real material_density = v(b, cm::rho(m), k, j, i);
+            const Real volume_fraction = v(b, ccmat::volume_fraction(m), k, j, i);
+            const Real specific_heat =
+                electron_eos(eos_map[m])
+                    .SpecificHeatFromDensityTemperature(material_density,
+                                                        electron_temperature, lambda[m]);
+            heat_capacity += volume_fraction * material_density * specific_heat;
+          }
+          v(b, ccbulk::laser_electron_heat_capacity(), k, j, i) = heat_capacity;
+        });
+      });
+
+  return TaskStatus::complete;
 }
 
 TaskStatus UpdateMatEnergy(MeshData<Real> *md, const Real dt) {
@@ -641,13 +713,12 @@ TaskStatus InitializeLaserSweep(MeshData<Real> *md, MeshData<Real> *md_dudt,
     auto &x = swarm->Get<Real>(swarm_position::x::name()).Get();
     auto &y = swarm->Get<Real>(swarm_position::y::name()).Get();
     auto &z = swarm->Get<Real>(swarm_position::z::name()).Get();
-    auto &vx = swarm->Get<Real>(PL::vx::name()).Get();
-    auto &vy = swarm->Get<Real>(PL::vy::name()).Get();
-    auto &vz = swarm->Get<Real>(PL::vz::name()).Get();
+    auto &vx = swarm->Get<Real>(particles::ray_tracer::vx::name()).Get();
+    auto &vy = swarm->Get<Real>(particles::ray_tracer::vy::name()).Get();
+    auto &vz = swarm->Get<Real>(particles::ray_tracer::vz::name()).Get();
     auto &energy = swarm->Get<Real>(PL::energy::name()).Get();
     auto &lambda = swarm->Get<Real>(PL::wavelength::name()).Get();
-    const int nghost = parthenon::Globals::nghost;
-
+    auto &deposit_next_cell = swarm->Get<Real>(PL::deposit_next_cell::name()).Get();
     // set the particle properties
     parthenon::par_for(
         DEFAULT_LOOP_PATTERN, PARTHENON_AUTO_LABEL, DevExecSpace(), 0, total_number - 1,
@@ -662,9 +733,7 @@ TaskStatus InitializeLaserSweep(MeshData<Real> *md, MeshData<Real> *md_dudt,
           vz(pidx) = laser_pts(n, sample::nz);
           lambda(pidx) = laser_wavelength(laser_id(n));
 
-          auto &bcoords = v.GetCoordinates(b);
-          CellInfo ci(v, b, x(pidx), y(pidx), z(pidx), vx(pidx), vy(pidx), vz(pidx), dj,
-                      dk, nghost);
+          CellInfo ci(v, b, x(pidx), y(pidx), z(pidx), dj, dk);
 
           // interpolate ne to the initial location to determine initial speed
           const Real ne = ci.ne(x(pidx), y(pidx), z(pidx));
@@ -680,11 +749,194 @@ TaskStatus InitializeLaserSweep(MeshData<Real> *md, MeshData<Real> *md_dudt,
           vz(pidx) *= speed;
 
           energy(pidx) = laser_pts(n, sample::wgt) * laser_energy(laser_id(n));
+          deposit_next_cell(pidx) = 0;
+
+          if constexpr (parthenon::IsCoord<parthenon::UniformCylindrical>()) {
+            const Real xcart = x(pidx);
+            const Real ycart = y(pidx);
+            const Real zcart = z(pidx);
+            Real phi = std::atan2(ycart, xcart);
+            phi += (phi < 0.0) * 2.0 * M_PI;
+            x(pidx) = std::sqrt(xcart * xcart + ycart * ycart);
+            y(pidx) = zcart;
+            z(pidx) = phi;
+          }
         });
 
   } // loop over blocks in MeshData
   return TaskStatus::complete;
 }
+
+template <typename VariablePack, typename DudtPack>
+struct LaserPacks {
+  KOKKOS_INLINE_FUNCTION
+  const auto &GetCoordinates(const int b) const { return variables.GetCoordinates(b); }
+
+  VariablePack variables;
+  DudtPack dudt;
+};
+
+template <typename Pack>
+class LaserIntegrator : public RayTrace::IntegratorBase<Pack> {
+ public:
+  using Base = RayTrace::IntegratorBase<Pack>;
+  using Base::context;
+  using Base::on_mesh;
+  using Base::pidx;
+  using Base::snap_to_face;
+  using Base::sync_cart_to_coord;
+  using Base::v;
+  using Base::x;
+
+  template <typename SwarmPack>
+  KOKKOS_FUNCTION
+  LaserIntegrator(Pack &packs, SwarmPack &swarm, const int block, const int particle,
+                  const int ndim, const parthenon::SwarmDeviceContext &context,
+                  const Real dt, const Real tstop, const Real enable_deposition,
+                  const Real collision_coeff, const Real refraction_temperature_cutoff)
+      : Base(packs, swarm, block, particle, ndim, context), packs(packs), block(block),
+        ndim(ndim), dt(dt), tstop(tstop), enable_deposition(enable_deposition),
+        collision_coeff(collision_coeff),
+        refraction_temperature_cutoff(refraction_temperature_cutoff),
+        time(swarm(block, particles::laser::t(), particle)),
+        energy(swarm(block, particles::laser::energy(), particle)),
+        wavelength(swarm(block, particles::laser::wavelength(), particle)),
+        deposit_next_cell(swarm(block, particles::laser::deposit_next_cell(), particle) !=
+                          0) {}
+
+  KOKKOS_FORCEINLINE_FUNCTION
+  bool stop() const { return done || Base::stop(); }
+
+  KOKKOS_FORCEINLINE_FUNCTION
+  bool is_active() const {
+    return Base::is_active() && !done && energy > 0.0 && time < tstop;
+  }
+
+  KOKKOS_FUNCTION
+  void advance() {
+    namespace ccbulk = cell_variables::cell_averaged::bulk;
+    const int dj = ndim > 1;
+    const int dk = ndim > 2;
+    CellInfo ci(packs.variables, block, x[0], x[1], x[2], dj, dk);
+    const Real ncrit = ne_crit(wavelength);
+
+    if (ci.ne() >= ncrit) {
+      deposit_energy(ci, enable_deposition * energy);
+      energy = 0.0;
+      deposit_next_cell = false;
+      done = true;
+      return;
+    }
+
+    LaserParticle particle;
+    particle.t = time;
+    particle.x = x;
+    particle.v = v;
+    particle.energy = energy;
+    particle.lambda = wavelength;
+
+    const Real electron_temperature =
+        packs.variables(block, ccbulk::electron_temperature(), ci.k, ci.j, ci.i);
+    ParticlePusher pusher(particle, ci,
+                          electron_temperature >= refraction_temperature_cutoff);
+    if (deposit_next_cell) {
+      deposit_next_cell = pusher.move_to_next_cell();
+      x = particle.x;
+      v = particle.v;
+      sync_cart_to_coord();
+      if (deposit_next_cell) snap_to_face();
+      if (!deposit_next_cell || !on_mesh()) {
+        energy = 0.0;
+        deposit_next_cell = false;
+        done = true;
+      }
+      return;
+    }
+
+    auto [path_length, speed] = pusher.step_to_boundary(tstop);
+    const bool reached_critical_surface = pusher.reached_critical_surface();
+
+    time = particle.t;
+    x = particle.x;
+    v = particle.v;
+    sync_cart_to_coord();
+    if (!reached_critical_surface) snap_to_face();
+
+    Real kappa = ci.ne() * (ci.ne() / ncrit) *
+                 packs.variables(block, ccbulk::ionization_zbar(), ci.k, ci.j, ci.i) *
+                 collision_coeff * std::pow(std::max(electron_temperature, 1.0), -1.5) /
+                 std::sqrt(1.0 - ci.ne() / ncrit);
+    const Real tau = kappa * path_length;
+    Kokkos::atomic_max(&packs.variables(block, ccbulk::laser_tau_max(), ci.k, ci.j, ci.i),
+                       tau);
+    const Real electron_heat_capacity =
+        packs.variables(block, ccbulk::laser_electron_heat_capacity(), ci.k, ci.j, ci.i);
+    const Real delta_energy =
+        enable_deposition * ImplicitAbsorbedEnergy(energy, tau, electron_temperature,
+                                                   electron_heat_capacity, ci.volume());
+    energy -= delta_energy;
+    deposit_energy(ci, delta_energy);
+    Kokkos::atomic_add(
+        &packs.variables(block, ccbulk::laser_energy_density(), ci.k, ci.j, ci.i),
+        (energy + 0.5 * delta_energy) / (speed * dt) * path_length / ci.volume());
+
+    if (reached_critical_surface) {
+      deposit_next_cell = pusher.move_to_higher_density_cell();
+      if (deposit_next_cell) {
+        x = particle.x;
+        v = particle.v;
+        sync_cart_to_coord();
+        snap_to_face();
+      }
+      if (!deposit_next_cell || !on_mesh()) {
+        deposit_energy(ci, enable_deposition * energy);
+        energy = 0.0;
+        deposit_next_cell = false;
+        done = true;
+      }
+      return;
+    }
+
+    done = energy <= 0.0 || time >= tstop || !on_mesh();
+  }
+
+  template <typename SwarmPack>
+  KOKKOS_FORCEINLINE_FUNCTION void commit(SwarmPack &swarm, const int block) {
+    swarm(block, particles::laser::t(), pidx) = time;
+    swarm(block, particles::laser::energy(), pidx) = energy;
+    swarm(block, particles::laser::wavelength(), pidx) = wavelength;
+    swarm(block, particles::laser::deposit_next_cell(), pidx) = deposit_next_cell;
+    if (done) {
+      context.MarkParticleForRemoval(pidx);
+    } else {
+      Base::commit(swarm, block);
+    }
+  }
+
+ private:
+  template <typename CellInfo_t>
+  KOKKOS_FORCEINLINE_FUNCTION void deposit_energy(const CellInfo_t &ci,
+                                                  const Real delta_energy) {
+    namespace ccbulk = cell_variables::cell_averaged::bulk;
+    const Real deposition_rate = delta_energy / (ci.volume() * dt);
+    Kokkos::atomic_add(
+        &packs.dudt(block, ccbulk::total_material_energy(), ci.k, ci.j, ci.i),
+        deposition_rate);
+    Kokkos::atomic_add(
+        &packs.dudt(block, ccbulk::electron_internal_energy(), ci.k, ci.j, ci.i),
+        deposition_rate);
+    Kokkos::atomic_add(
+        &packs.variables(block, ccbulk::laser_deposition(), ci.k, ci.j, ci.i),
+        deposition_rate);
+  }
+
+  Pack &packs;
+  const int block, ndim;
+  const Real dt, tstop, enable_deposition, collision_coeff, refraction_temperature_cutoff;
+  Real time, energy, wavelength;
+  bool deposit_next_cell;
+  bool done = false;
+};
 
 TaskStatus Update(MeshData<Real> *md, MeshData<Real> *md_dudt, const Real t0,
                   const Real dt) {
@@ -692,35 +944,27 @@ TaskStatus Update(MeshData<Real> *md, MeshData<Real> *md_dudt, const Real t0,
   namespace ccbulk = cell_variables::cell_averaged::bulk;
   using ne_t = ccbulk::electron_number_density;
   using nen_t = node_variables::electron_number_density;
-  // using nen_d_t = node_variables::grad_ne;
-  using TE = parthenon::TopologicalElement;
-
   auto pm = md->GetMeshPointer();
-  auto &mesh_xmin = pm->mesh_size.xmin_;
-  auto &mesh_xmax = pm->mesh_size.xmax_;
-  const int ndim = pm->ndim;
-  int dj = ndim > 1 ? 1 : 0;
-  int dk = ndim > 2 ? 1 : 0;
-
-  auto resolved_pkgs = pm->resolved_packages.get();
   auto v =
       riot::MakePack<ne_t, nen_t, ccbulk::electron_temperature, ccbulk::ionization_zbar,
                      ccbulk::laser_energy_density, ccbulk::total_material_energy,
-                     ccbulk::laser_deposition, ccbulk::laser_tau_max>(md);
+                     ccbulk::laser_deposition, ccbulk::laser_tau_max,
+                     ccbulk::laser_electron_heat_capacity>(md);
 
   auto dudt =
       riot::MakePack<ccbulk::total_material_energy, ccbulk::electron_internal_energy>(
           md_dudt);
 
-  static auto desc_ps =
-      parthenon::MakeSwarmPackDescriptor<swarm_position::x, swarm_position::y,
-                                         swarm_position::z, PL::t, PL::vx, PL::vy, PL::vz,
-                                         PL::energy, PL::wavelength>(
-          PL::particles::name());
+  static auto desc_ps = parthenon::MakeSwarmPackDescriptor<
+      swarm_position::x, swarm_position::y, swarm_position::z, PL::t,
+      particles::ray_tracer::vx, particles::ray_tracer::vy, particles::ray_tracer::vz,
+      PL::energy, PL::wavelength, PL::deposit_next_cell>(PL::particles::name());
   auto ps = desc_ps.GetPack(md);
 
   const auto enable_laser_deposition =
       pm->packages.Get("laser")->Param<Real>("enable_laser_deposition");
+  const auto refraction_temperature_cutoff =
+      pm->packages.Get("laser")->Param<Real>("refraction_temperature_cutoff");
 
   auto clog = pm->packages.Get("laser")->Param<Real>("coulomb_log");
   Real ei_coll_coeff = (4.0 / 3.0) * std::sqrt(2.0 * M_PI / pc::me) *
@@ -730,94 +974,16 @@ TaskStatus Update(MeshData<Real> *md, MeshData<Real> *md_dudt, const Real t0,
   // mesh every cycle setting tstop to a huge number ensures this
   Real tstop = 1.e300; // t0 + dt;
 
-  const int nghost = parthenon::Globals::nghost;
-
-  int num_not_done = 0;
-  parthenon::par_reduce(
-      parthenon::loop_pattern_flatrange_tag, PARTHENON_AUTO_LABEL, DevExecSpace(), 0,
-      ps.GetMaxFlatIndex(),
-      KOKKOS_LAMBDA(const int idx, int &num_unfinished) {
-        auto [b, n] = ps.GetBlockParticleIndices(idx);
-        const auto swarm_d = ps.GetContext(b);
-        if (!swarm_d.IsActive(n)) return;
-
-        LaserParticle p(ps, b, n);
-
-        Real ncrit = ne_crit(p.lambda);
-
-        bool on_current_block = true;
-        while (p.t < tstop && on_current_block) {
-          CellInfo ci(v, b, p.x[0], p.x[1], p.x[2], p.v[0], p.v[1], p.v[2], dj, dk,
-                      nghost);
-
-          // just deposit energy if ne > ne_crit and move on
-          if (ci.ne() >= ncrit) {
-            Kokkos::atomic_add(
-                &dudt(b, ccbulk::total_material_energy(), ci.k, ci.j, ci.i),
-                enable_laser_deposition * p.energy / (ci.volume() * dt));
-            p.energy = 0.0;
-            swarm_d.MarkParticleForRemoval(n);
-            break;
-          }
-
-          ParticlePusher pusher(p, ci);
-
-          // push to cell boundary
-          auto [path_length, speed] = pusher.step_to_boundary(tstop);
-
-          // now deposit energy in the cell
-          // TODO(JCD): Cache this on the mesh.  Use atomics.
-          Real kappa =
-              ci.ne() * (ci.ne() / ncrit) *
-              v(b, ccbulk::ionization_zbar(), ci.k, ci.j, ci.i) * ei_coll_coeff *
-              std::pow(
-                  std::max(v(b, ccbulk::electron_temperature(), ci.k, ci.j, ci.i), 1.0),
-                  -1.5) /
-              std::sqrt(1.0 - ci.ne() / ncrit);
-          Real tau = kappa * path_length;
-          Kokkos::atomic_max(&v(b, ccbulk::laser_tau_max(), ci.k, ci.j, ci.i), tau);
-          Real delta_energy = enable_laser_deposition * p.energy *
-                              (tau < 1.e-10 ? tau : (1.0 - std::exp(-tau)));
-          p.energy -= delta_energy;
-          Kokkos::atomic_add(&dudt(b, ccbulk::total_material_energy(), ci.k, ci.j, ci.i),
-                             delta_energy / (ci.volume() * dt));
-          Kokkos::atomic_add(
-              &dudt(b, ccbulk::electron_internal_energy(), ci.k, ci.j, ci.i),
-              delta_energy / (ci.volume() * dt));
-          Kokkos::atomic_add(&v(b, ccbulk::laser_deposition(), ci.k, ci.j, ci.i),
-                             delta_energy / (ci.volume() * dt));
-
-          Kokkos::atomic_add(&v(b, ccbulk::laser_energy_density(), ci.k, ci.j, ci.i),
-                             (p.energy + 0.5 * delta_energy) / (speed * dt) *
-                                 path_length / ci.volume());
-
-          swarm_d.GetNeighborBlockIndex(n, p.x[0], p.x[1], p.x[2], on_current_block);
-        }
-
-        bool outside_domain = false;
-        for (int d = 0; d < ndim; d++) {
-          if (p.x[d] < mesh_xmin[d] || p.x[d] > mesh_xmax[d]) {
-            outside_domain = true;
-            break;
-          }
-        }
-        if (outside_domain) {
-          swarm_d.MarkParticleForRemoval(n);
-        } else if (p.energy > 0) {
-          num_unfinished += (p.t < tstop);
-        }
-
-        // copy back out updated state
-        p.apply_update(ps, b, n);
-      },
-      Kokkos::Sum<int>(num_not_done));
+  LaserPacks packs{v, dudt};
+  const auto status =
+      RayTrace::Trace<LaserIntegrator>(ps, packs, pm, dt, tstop, enable_laser_deposition,
+                                       ei_coll_coeff, refraction_temperature_cutoff);
 
   for (int b = 0; b < md->NumBlocks(); b++) {
     md->GetSwarmData(b)->Get(PL::particles::name())->RemoveMarkedParticles();
   }
 
-  if (num_not_done) return TaskStatus::iterate;
-  return TaskStatus::complete;
+  return status;
 }
 
 } // namespace Laser

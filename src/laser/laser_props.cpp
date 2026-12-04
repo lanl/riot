@@ -13,105 +13,64 @@
 
 #include "laser_props.hpp"
 
+#include <algorithm>
+
 namespace Laser {
 
 //
 // LaserEnergy members
 //
+LaserEnergy::LaserEnergy(const std::vector<Real> &input_time,
+                         const std::vector<Real> &input_power)
+    : initialized(true), time(input_time.size()), power(input_power.size()),
+      cumulative_energy(input_time.size(), 0.0) {
+  PARTHENON_REQUIRE(input_time.size() == input_power.size(),
+                    "Laser time and power must be the same size.");
+  PARTHENON_REQUIRE(input_time.size() > 1,
+                    "Laser time and power must have at least two values.");
+
+  for (int i = 0; i < input_time.size(); ++i) {
+    time[i] = input_time[i] * 1.0e-9;
+    power[i] = input_power[i] * 1.0e7;
+    if (i > 0) {
+      PARTHENON_REQUIRE(time[i] > time[i - 1],
+                        "Laser times must be strictly increasing.");
+      cumulative_energy[i] = cumulative_energy[i - 1] +
+                             0.5 * (time[i] - time[i - 1]) * (power[i - 1] + power[i]);
+    }
+  }
+}
+
+Real LaserEnergy::CumulativeEnergy(const Real t) const {
+  if (t <= time.front()) return 0.0;
+  if (t >= time.back()) return cumulative_energy.back();
+
+  const auto upper = std::upper_bound(time.begin(), time.end(), t);
+  const int i = std::distance(time.begin(), upper) - 1;
+  const Real interval = time[i + 1] - time[i];
+  const Real elapsed = t - time[i];
+  const Real power_slope = (power[i + 1] - power[i]) / interval;
+  return cumulative_energy[i] + power[i] * elapsed +
+         0.5 * power_slope * elapsed * elapsed;
+}
+
 Real LaserEnergy::GetEnergy(const Real tlo, const Real thi) const {
-  Real elo, ehi;
-  // get E at tlo
-  if (tlo >= t0 && tlo < t1) {
-    int i = (tlo - t0) / dt;
-    Real wgt = (tlo - i * dt) / dt;
-    elo = (1.0 - wgt) * energy[i] + wgt * energy[i + 1];
-  } else if (tlo >= t1) {
-    elo = energy.back();
-  } else {
-    elo = 0.0;
-  }
-
-  // get E at thi
-  if (thi >= t0 && thi < t1) {
-    int i = (thi - t0) / dt;
-    Real wgt = (thi - i * dt) / dt;
-    ehi = (1.0 - wgt) * energy[i] + wgt * energy[i + 1];
-  } else if (thi < tlo) {
-    ehi = 0.0;
-  } else {
-    ehi = energy.back();
-  }
-  return ehi - elo;
+  PARTHENON_REQUIRE(thi >= tlo, "Laser energy interval must have nonnegative length.");
+  return CumulativeEnergy(thi) - CumulativeEnergy(tlo);
 }
 
-Real LaserEnergy::integral_average(std::vector<Real> &t, std::vector<Real> &p,
-                                   const Real tlo, const Real thi) {
-  int i = 0;
-  while (t[i + 1] < tlo)
-    i++;
-  int j = i;
-  while (t[j + 1] < thi)
-    j++;
-
-  if (i == j) {
-    auto plo = interp(tlo, i, t, p);
-    auto phi = interp(thi, i, t, p);
-    return 0.5 * (plo + phi);
+Real SourceRescaleFactor(const std::vector<LaserEnergy> &lasers, const Real t0,
+                         const Real dt_trial, const Real dt_used) {
+  PARTHENON_REQUIRE(dt_trial > 0.0 && dt_used > 0.0,
+                    "Laser timesteps must be positive when rescaling sources.");
+  Real trial_energy = 0.0;
+  Real used_energy = 0.0;
+  for (const auto &laser : lasers) {
+    trial_energy += laser.GetEnergy(t0, t0 + dt_trial);
+    used_energy += laser.GetEnergy(t0, t0 + dt_used);
   }
-
-  return (0.5 * (t[j] - tlo) * (p[j] + interp(tlo, i, t, p)) +
-          0.5 * (thi - t[j]) * (interp(thi, j, t, p) + p[j])) /
-         (thi - tlo);
-}
-
-void LaserEnergy::InterpToUniform(std::vector<Real> &t, std::vector<Real> &p) {
-  // tabulate the integral of p at uniformly spaced t for easy calculations of energy from
-  // t to t+dt to initialize the lasers for a time step
-  t0 = t[0];
-  t1 = t.back();
-  // find min(dt) from input
-  dt = 1.e300;
-  for (int i = 1; i < t.size(); i++) {
-    dt = std::min(dt, t[i] - t[i - 1]);
-  }
-  // make uniform grid for power/energy vs time
-  int n = static_cast<int>(std::ceil((t1 - t0) / dt));
-  dt = (t1 - t0) / n;
-  std::vector<Real> pwr(n + 1);
-  energy.resize(n + 1);
-
-  // convert powers to erg/s from watts
-  for (int i = 0; i < p.size(); i++)
-    p[i] *= 1.0e7;
-
-  // fill in power at uniform samples via integral averaging
-  pwr[0] = integral_average(t, p, t[0], t[0] + 0.5 * dt);
-  pwr.back() = integral_average(t, p, t.back() - 0.5 * dt, t.back() - 1.e-14);
-  for (int i = 1; i < pwr.size() - 1; i++) {
-    Real time = t0 + i * dt;
-    pwr[i] = integral_average(t, p, time - 0.5 * dt, time + 0.5 * dt);
-  }
-
-  // check integrals
-  Real int_orig = 0.0;
-  for (int i = 0; i < p.size() - 1; i++) {
-    int_orig += 0.5 * (t[i + 1] - t[i]) * (p[i] + p[i + 1]);
-  }
-  Real int_interp = 0.0;
-  for (int i = 0; i < pwr.size() - 1; i++) {
-    int_interp += 0.5 * dt * (pwr[i] + pwr[i + 1]);
-  }
-
-  // input times are in ns, convert to s
-  t0 *= 1.e-9;
-  t1 *= 1.e-9;
-  dt *= 1.e-9;
-
-  // now integrate to get energy vs time
-  energy[0] = 0.0;
-  for (int i = 1; i < energy.size(); i++) {
-    energy[i] = energy[i - 1] + 0.5 * dt * (pwr[i - 1] + pwr[i]);
-  }
+  if (trial_energy <= 0.0) return 1.0;
+  return used_energy / trial_energy * dt_trial / dt_used;
 }
 
 //
