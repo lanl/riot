@@ -1137,7 +1137,10 @@ class PhdfPlotGui(tk.Tk):
                     yedges,
                     data,
                     norm=norm,
-                    cmap=(self.cmap_var.get(),
+                    cmap=(
+                        self.cmap_var.get() + "_r"
+                        if self.cmap_reverse.get() else self.cmap_var.get()
+                    ),
                     shading="flat",
                     rasterized=True,
                 )
