@@ -97,6 +97,10 @@ struct MultiGroupTasks {
   static parthenon::TaskStatus
   InitializeGeometry(std::shared_ptr<parthenon::MeshData<Real>> &md_mat);
 };
+
+// Print the task timings of the diffusion step and the Parthenon solver task timings on
+// rank 0, if diffusion/report_timings is set
+void ReportTimings(Mesh *pmesh);
 } // namespace RadiationDiffusion
 
 #endif // RADIATION_DIFFUSION_MULTIGROUP_DIFFUSION_HPP_

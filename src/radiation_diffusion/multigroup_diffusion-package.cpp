@@ -14,10 +14,12 @@
 
 // C++ includes
 #include <cmath>
+#include <cstdio>
 #include <limits>
 
 // Parthenon includes
 #include <bvals/boundary_conditions_generic.hpp>
+#include <solvers/solver_base.hpp>
 
 // Riot includes
 #include "hydro/hydro.hpp"
@@ -387,11 +389,21 @@ MultiGroup<temperature>::Initialize(ParameterInput *pin, StateDescriptor *materi
   static const parthenon::MetadataFlag OperatorSplit =
       Metadata::GetOrAddFlag(riot::metadata::OperatorSplit);
 
-  auto m_egroup =
-      Metadata({Metadata::Cell, Metadata::Independent, Metadata::FillGhost,
-                Metadata::WithFluxes, Metadata::GMGRestrict, Metadata::CommunicateOne,
-                Metadata::GMGProlongate, OperatorSplit},
-               sol_shape);
+  // The BlockGS smoother updates the solution in place and reads all of its ghost
+  // layers, so they all have to be communicated
+  const std::string lsp = "diffusion/linear_solver_params";
+  auto smoother_param = [&](const std::string &name, const std::string &def) {
+    return pin->DoesParameterExist(lsp, name) ? pin->GetString(lsp, name) : def;
+  };
+  const std::string smoother = smoother_param("smoother", "SRJ2");
+  const bool block_gs = smoother_param("presmoother", smoother) == "BlockGS" ||
+                        smoother_param("postsmoother", smoother) == "BlockGS";
+  std::vector<MetadataFlag> egroup_flags{Metadata::Cell,        Metadata::Independent,
+                                         Metadata::FillGhost,   Metadata::WithFluxes,
+                                         Metadata::GMGRestrict, Metadata::GMGProlongate,
+                                         OperatorSplit};
+  if (!block_gs) egroup_flags.push_back(Metadata::CommunicateOne);
+  auto m_egroup = Metadata(egroup_flags, sol_shape);
   m_egroup.RegisterRefinementOps<ProlongatePiecewiseConstant, RestrictAverage>();
   pkg->AddField<Egroup>(m_egroup);
 
@@ -747,6 +759,21 @@ AmrTag MultiGroup<temperature>::CheckRefinement(MeshBlockData<Real> *rc) {
 
   if (minmax.max_val > amr_threshold) return AmrTag::refine;
   return AmrTag::derefine;
+}
+
+void ReportTimings(Mesh *pmesh) {
+  if (!pmesh->packages.AllPackages().count("multigroup_diffusion_package")) return;
+  auto pkg = pmesh->packages.Get("multigroup_diffusion_package");
+  if (parthenon::Globals::my_rank != 0 || !pkg->Param<bool>("report_timings")) return;
+  // Task timings are only collected on rank 0 and include the fences around each task
+  auto timings = pkg->Param<std::shared_ptr<parthenon::TimingAccumulatorDictionary>>(
+      "TimingAccumulatorDict");
+  printf("\nRadiation diffusion task timings on rank 0 (s)\n");
+  for (const auto &[label, acc] : *timings)
+    printf("  %-40s %12.6f\n", label.c_str(), acc->GetTotalTime());
+  printf("\nParthenon solver task timings on rank 0 (s)\n");
+  for (const auto &[label, acc] : parthenon::solvers::SolverBase::solver_timings)
+    printf("  %-40s %12.6f\n", label.c_str(), acc->GetTotalTime());
 }
 
 template struct MultiGroup<cell_variables::cell_averaged::bulk::temperature>;

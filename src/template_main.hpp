@@ -76,6 +76,7 @@ int main(int argc, char *argv[]) {
   // print out some diagnostics from the run
   driver.ReportBlockHistogram();
   driver.ReportMemUsage();
+  driver.ReportSolverTimings();
 
   // call MPI_Finalize and Kokkos::finalize if necessary
   pman.ParthenonFinalize();

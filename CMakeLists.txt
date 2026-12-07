@@ -208,6 +208,9 @@ add_compiler_flag_if_supported(-Wno-tautological-constant-compare)
 # away, so re-enable them while keeping the remaining fast-math optimizations.  Added
 # before the external subprojects so they inherit it; see the guard in src/variables.hpp.
 add_compiler_flag_if_supported(-fno-finite-math-only)
+# Honour `#pragma omp simd` (the raw loop backend and par_for_inner rely on it) without
+# OpenMP threading. Without it the pragmas are silently dropped (-Wno-unknown-pragmas).
+add_compiler_flag_if_supported(-fopenmp-simd)
 if (RIOT_ENABLE_WARNINGS)
   add_compiler_flag_if_supported(-Wall)
 else()

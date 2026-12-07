@@ -41,6 +41,7 @@ class RiotDriver : public EvolutionDriver {
   void ReportBlockHistogram();
   void OutputDownstreamCycleDiagnostics();
   void ReportMemUsage();
+  void ReportSolverTimings();
   static Packages_t ProcessPackages(std::unique_ptr<ParameterInput> &pin);
   static std::vector<TaskCollectionFnPtr> OperatorSplitTasks;
   static void RegisterPgens();
