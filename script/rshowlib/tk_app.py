@@ -1182,7 +1182,11 @@ class PhdfPlotGui(tk.Tk):
                 optional_float(self.vmax_var.get()),
             ),
             style=PlotStyle(
-                colormap=self.cmap_var.get(),
+                colormap=(
+                    self.cmap_var.get() + "_r"
+                    if self.cmap_reverse.get()
+                    else self.cmap_var.get()
+                ),
                 logarithmic=self.log_var.get(),
                 log_floor=float(self.floor_var.get()),
                 show_block_outlines=self.mesh_var.get(),
