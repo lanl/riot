@@ -52,10 +52,10 @@ CalculateFluxes(std::shared_ptr<parthenon::MeshData<Real>> &md_mat,
 
   for (int dim = 0; dim < ndim; ++dim) {
     const auto te = dim == 0 ? TE::F1 : (dim == 1 ? TE::F2 : TE::F3);
-    // The diffusion coefficient arrays are cell mem aligned
+    // All fields of the linear solve have the node memory layout
     using lt = RiotUtils::LoopType<>;
-    auto idx_space =
-        lt::GetIndexSpace(IndexDomain::interior, 0, pack.GetNBlocks(), md.get(), te);
+    auto idx_space = lt::GetIndexSpace(IndexDomain::interior, 0, pack.GetNBlocks(),
+                                       md.get(), te, TE::NN);
 
     const auto dir = static_cast<parthenon::CoordinateDirection>(dim + 1);
     auto offset = idx_space.GetDelta(dir);
@@ -103,7 +103,7 @@ FluxMultiplyMatrix(std::shared_ptr<parthenon::MeshData<Real>> &md_mat,
   using TE = parthenon::TopologicalElement;
   using lt = RiotUtils::LoopType<>;
   auto idx_space = lt::GetIndexSpace(IndexDomain::interior, 0, pack_in.GetNBlocks(),
-                                     md_in.get(), TE::CC);
+                                     md_in.get(), TE::CC, TE::NN);
   const auto di = idx_space.GetDelta(X1DIR);
   const auto dj = idx_space.GetDelta(X2DIR);
   const auto dk = idx_space.GetDelta(X3DIR);
@@ -155,7 +155,7 @@ CalculateLocalLinear(std::shared_ptr<parthenon::MeshData<Real>> &md_mat,
 
   using lt = RiotUtils::LoopType<>;
   auto idx_space = lt::GetIndexSpace(IndexDomain::interior, 0, pack_mat.GetNBlocks(),
-                                     md_mat.get(), TE::CC);
+                                     md_mat.get(), TE::CC, TE::NN);
   RiotLoop::outer(
       idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
         for (int g = 0; g < ngroup; ++g) {
@@ -268,7 +268,7 @@ inline parthenon::TaskStatus Scale(std::shared_ptr<parthenon::MeshData<Real>> &m
   using namespace parthenon;
   const int ndim = md->GetMeshPointer()->ndim;
 
-  auto desc = parthenon::MakePackDescriptor<var_t>(md.get());
+  static auto desc = parthenon::MakePackDescriptor<var_t>(md.get());
   auto pack = desc.GetPack(md.get());
   auto pack_matrix = desc.GetPack(md_matrix.get());
   if (pack.GetNBlocks() == 0) return TaskStatus::complete;
@@ -297,9 +297,10 @@ class LinearizedRadiationDiffusionEquation {
     using namespace parthenon;
     const int ndim = md->GetMeshPointer()->ndim;
 
-    std::set<PDOpt> opts{};
-    if (coarse) opts.emplace(PDOpt::Coarse);
-    auto desc = parthenon::MakePackDescriptor<var_t>(md.get(), {}, opts);
+    static auto desc_same = parthenon::MakePackDescriptor<var_t>(md.get());
+    static auto desc_coarse =
+        parthenon::MakePackDescriptor<var_t>(md.get(), {}, {PDOpt::Coarse});
+    const auto &desc = coarse ? desc_coarse : desc_same;
     auto pack = desc.GetPack(md.get(), GetBlockSelector::OnPhysicalBoundary());
     if (pack.GetNBlocks() > 0) {
       CellLevel cl = coarse ? CellLevel::coarse : CellLevel::same;
@@ -390,7 +391,7 @@ class LinearizedRadiationDiffusionEquation {
     using TE = parthenon::TopologicalElement;
     using lt = RiotUtils::LoopType<LoopConstraint::NoGhost>;
     auto idx_space = lt::GetIndexSpace(IndexDomain::interior, 0, pack.GetNBlocks(),
-                                       md_mat.get(), TE::CC);
+                                       md_mat.get(), TE::CC, TE::NN);
     RiotLoop::outer(
         idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
           const auto &coords = pack.GetCoordinates(b);

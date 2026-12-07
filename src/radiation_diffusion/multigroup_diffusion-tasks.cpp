@@ -206,7 +206,8 @@ parthenon::TaskStatus MultiGroupTasks<temperature>::LocalSolve(
 
   const Real dtcl = dt * c_light;
 
-  using lt = RiotUtils::LoopType<>;
+  // Egroup, dSdT and the geometry are node mem aligned, the material fields are not
+  using lt = RiotUtils::LoopType<LoopConstraint::DifferentMemSpaces>;
   auto idx_space = lt::GetIndexSpace(IndexDomain::interior, 0, pack_base.GetNBlocks(),
                                      md_base.get(), TE::CC);
   idx_space.template AddPerPointScratch<Real, MAX_GROUPS>(5); // aa, daadT, atot, S, dSdt

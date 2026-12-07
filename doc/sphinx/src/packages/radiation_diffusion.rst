@@ -227,7 +227,7 @@ The package registers the fields in the table below under the ``rmg::`` (radiati
    * - rmg::Egroup
      - :math:`E_g`
      - :math:`N_\nu`
-     - Cell, Independent, FillGhost, WithFluxes, GMGRestrict, GMGProlongate, CommunicateOne, OperatorSplit; group radiation energy density.
+     - Cell, Independent, FillGhost, WithFluxes, GMGRestrict, GMGProlongate, NodeMemAligned, OperatorSplit; group radiation energy density.
    * - rmg::Fgroup
      - :math:`\vec{F}_g`
      - :math:`N_\nu`
@@ -235,15 +235,15 @@ The package registers the fields in the table below under the ``rmg::`` (radiati
    * - rmg::D
      - :math:`D_g`
      - :math:`N_\nu`
-     - Face, Independent, OneCopy, GMGRestrict, CellMemAligned, OperatorSplit; P1 diffusion coefficient.
+     - Face, Independent, OneCopy, GMGRestrict, FillGhost, OperatorSplit; P1 diffusion coefficient.
    * - rmg::diag_loc
      - —
      - :math:`N_\nu`
-     - Cell, Independent, OneCopy, GMGRestrict, OperatorSplit; local diagonal of the linear operator.
+     - Cell, Independent, OneCopy, GMGRestrict, FillGhost, NodeMemAligned, OperatorSplit; local diagonal of the linear operator.
    * - rmg::sigma, dSdT
      - —
      - :math:`N_\nu`
-     - Cell, Independent, OneCopy, GMGRestrict, OperatorSplit; source-linearization scratch.
+     - Cell, Independent, OneCopy, GMGRestrict, NodeMemAligned, OperatorSplit; source-linearization scratch.
    * - rmg::kappa_cell
      - :math:`\sigma_{t,g}`
      - :math:`N_\nu`
@@ -263,11 +263,11 @@ The package registers the fields in the table below under the ``rmg::`` (radiati
    * - rmg::face_area, DeltaX
      - —
      - 1
-     - Face, Derived, OneCopy, CellMemAligned, OperatorSplit; cached face area and cell spacing.
+     - Face, Derived, OneCopy, OperatorSplit; cached face area and cell spacing.
    * - rmg::volume
      - —
      - 1
-     - Cell, Derived, OneCopy, OperatorSplit; cached cell volume.
+     - Cell, Derived, OneCopy, NodeMemAligned, OperatorSplit; cached cell volume.
 
 ..
 

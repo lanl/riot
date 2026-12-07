@@ -296,7 +296,8 @@ TaskStatus DeepCopyData(std::vector<F> flags, T *to, T *from) {
                        [&](const auto &f) { return m.IsSet(f); })) {
         continue;
       }
-      const bool cc = m.IsSet(Metadata::CellMemAligned) || m.IsSet(Metadata::Cell);
+      const bool cc = m.IsSet(Metadata::CellMemAligned) ||
+                      (m.IsSet(Metadata::Cell) && !m.IsSet(Metadata::NodeMemAligned));
       (cc ? cc_uids : nn_uids).push_back(v->GetUniqueID());
     }
   }

@@ -389,20 +389,13 @@ MultiGroup<temperature>::Initialize(ParameterInput *pin, StateDescriptor *materi
   static const parthenon::MetadataFlag OperatorSplit =
       Metadata::GetOrAddFlag(riot::metadata::OperatorSplit);
 
-  // The BlockGS smoother updates the solution in place and reads all of its ghost
-  // layers, so they all have to be communicated
-  const std::string lsp = "diffusion/linear_solver_params";
-  auto smoother_param = [&](const std::string &name, const std::string &def) {
-    return pin->DoesParameterExist(lsp, name) ? pin->GetString(lsp, name) : def;
-  };
-  const std::string smoother = smoother_param("smoother", "SRJ2");
-  const bool block_gs = smoother_param("presmoother", smoother) == "BlockGS" ||
-                        smoother_param("postsmoother", smoother) == "BlockGS";
-  std::vector<MetadataFlag> egroup_flags{Metadata::Cell,        Metadata::Independent,
-                                         Metadata::FillGhost,   Metadata::WithFluxes,
-                                         Metadata::GMGRestrict, Metadata::GMGProlongate,
-                                         OperatorSplit};
-  if (!block_gs) egroup_flags.push_back(Metadata::CommunicateOne);
+  // The fields of the linear solve are node mem aligned (cell fields) or not cell mem
+  // aligned (face fields), so they share one memory layout and the A x kernels vectorize
+  // with D an exchangeable face field.
+  std::vector<MetadataFlag> egroup_flags{
+      Metadata::Cell,        Metadata::Independent,   Metadata::FillGhost,
+      Metadata::WithFluxes,  Metadata::GMGRestrict,   Metadata::GMGProlongate,
+      Metadata::NodeMemAligned, OperatorSplit};
   auto m_egroup = Metadata(egroup_flags, sol_shape);
   m_egroup.RegisterRefinementOps<ProlongatePiecewiseConstant, RestrictAverage>();
   pkg->AddField<Egroup>(m_egroup);
@@ -413,17 +406,24 @@ MultiGroup<temperature>::Initialize(ParameterInput *pin, StateDescriptor *materi
   m_fgroup.RegisterRefinementOps<ProlongatePiecewiseConstant, RestrictAverage>();
   pkg->AddField<Fgroup>(m_fgroup);
 
+  // Not cell mem aligned, so that the ghosts can be exchanged for the block local
+  // smoothers
   auto m_D = Metadata({Metadata::Independent, Metadata::OneCopy, Metadata::Face,
-                       Metadata::GMGRestrict, Metadata::CellMemAligned, OperatorSplit},
+                       Metadata::GMGRestrict, Metadata::FillGhost, OperatorSplit},
                       sol_shape);
   m_D.RegisterRefinementOps<ProlongateSharedLinear, RestrictAverage>();
   pkg->AddField<D>(m_D);
 
   auto m_c = Metadata({Metadata::Independent, Metadata::OneCopy, Metadata::Cell,
-                       Metadata::GMGRestrict, OperatorSplit},
+                       Metadata::GMGRestrict, Metadata::NodeMemAligned, OperatorSplit},
                       sol_shape);
   m_c.RegisterRefinementOps<ProlongateSharedLinear, RestrictAverage>();
-  pkg->AddField<diag_loc>(m_c);
+  auto m_dloc = Metadata({Metadata::Independent, Metadata::OneCopy, Metadata::Cell,
+                          Metadata::GMGRestrict, Metadata::FillGhost,
+                          Metadata::NodeMemAligned, OperatorSplit},
+                         sol_shape);
+  m_dloc.RegisterRefinementOps<ProlongateSharedLinear, RestrictAverage>();
+  pkg->AddField<diag_loc>(m_dloc);
   pkg->AddField<sigma>(m_c);
   pkg->AddField<dSdT>(m_c);
 
@@ -445,12 +445,12 @@ MultiGroup<temperature>::Initialize(ParameterInput *pin, StateDescriptor *materi
   pkg->AddField<dTc>(m_dTc);
 
   // Cached geometry
-  auto m_face = Metadata({Metadata::Face, Metadata::Derived, Metadata::OneCopy,
-                          Metadata::CellMemAligned, OperatorSplit});
+  auto m_face =
+      Metadata({Metadata::Face, Metadata::Derived, Metadata::OneCopy, OperatorSplit});
   pkg->AddField<face_area>(m_face);
   pkg->AddField<DeltaX>(m_face);
-  auto m_cell =
-      Metadata({Metadata::Cell, Metadata::Derived, Metadata::OneCopy, OperatorSplit});
+  auto m_cell = Metadata({Metadata::Cell, Metadata::Derived, Metadata::OneCopy,
+                          Metadata::NodeMemAligned, OperatorSplit});
   pkg->AddField<volume>(m_cell);
 
   return pkg;
@@ -693,7 +693,7 @@ AmrTag MultiGroup<temperature>::CheckRefinement(MeshBlockData<Real> *rc) {
   namespace ccbulk = cell_variables::cell_averaged::bulk;
   using namespace MultiGroupVars;
   static const auto desc =
-      parthenon::MakePackDescriptor<temperature, ccbulk::rho, Egroup>(rc);
+      parthenon::MakePackDescriptor<temperature, ccbulk::rho>(rc);
   auto pack = desc.GetPack(rc);
   auto pmesh = rc->GetMeshPointer();
 
@@ -771,9 +771,15 @@ void ReportTimings(Mesh *pmesh) {
   printf("\nRadiation diffusion task timings on rank 0 (s)\n");
   for (const auto &[label, acc] : *timings)
     printf("  %-40s %12.6f\n", label.c_str(), acc->GetTotalTime());
-  printf("\nParthenon solver task timings on rank 0 (s)\n");
+  // With the calls, and the time between the end of the previous task and the start of
+  // each (the scheduling overhead)
+  printf("\nParthenon solver task timings on rank 0 (s, calls, scheduling s)\n");
   for (const auto &[label, acc] : parthenon::solvers::SolverBase::solver_timings)
-    printf("  %-40s %12.6f\n", label.c_str(), acc->GetTotalTime());
+    printf("  %-40s %12.6f %9ld %12.6f\n", label.c_str(), acc->GetTotalTime(),
+           acc->GetTotalCalls(), acc->GetGapTime());
+  printf("\nAll tasks on rank 0: %.6f s in %ld calls, %.6f s scheduling\n",
+         parthenon::Task::total_task_time, parthenon::Task::total_calls,
+         parthenon::Task::total_gap_time);
 }
 
 template struct MultiGroup<cell_variables::cell_averaged::bulk::temperature>;
