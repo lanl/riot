@@ -276,15 +276,44 @@ MultiGroup<temperature>::Initialize(ParameterInput *pin, StateDescriptor *materi
   pkg->AddParam<>("diff_rho_min", diff_rho_min);
   pkg->AddParam<>("diff_temp_min", diff_temp_min);
 
+  // Each non-linear pass runs the tokens of the schedule in order: L is a Newton step
+  // (the global linearized solve), J is a non-linear Jacobi pass (the cell-local Newton
+  // step with the neighbour E held fixed)
+  std::string nonlinear_schedule = pin->GetOrAddString(
+      "diffusion", "nonlinear_schedule", "LJ",
+      "Tokens of each non-linear pass: L (global linearized solve) and J (non-linear "
+      "Jacobi pass).");
+  PARTHENON_REQUIRE_THROWS(!nonlinear_schedule.empty() &&
+                               nonlinear_schedule.find_first_not_of("LJ") ==
+                                   std::string::npos,
+                           "diffusion/nonlinear_schedule must be a string of L and J");
+  pkg->AddParam<>("nonlinear_schedule", nonlinear_schedule);
+
   int nriter = pin->GetOrAddInteger("diffusion", "nriter", 3,
-                                    "Maximum number of Newton-Raphson iterations.");
+                                    "Maximum number of non-linear passes.");
   pkg->AddParam<>("nriter", nriter);
+  int jacobi_nriter = pin->GetOrAddInteger(
+      "diffusion", "jacobi_nriter", 1, "Number of local Newton iterations per J token.");
+  pkg->AddParam<>("jacobi_nriter", jacobi_nriter);
   int local_nriter = pin->GetOrAddInteger(
-      "diffusion", "local_nriter", 0, "Number of zone-local Newton-Raphson iterations.");
+      "diffusion", "local_nriter", 1,
+      "Number of local Newton iterations of the final fixed flux update (0 turns it "
+      "off).");
   pkg->AddParam<>("local_nriter", local_nriter);
 
-  Real nr_tolerance = pin->GetOrAddReal("diffusion", "nr_tolerance", 1.e-5,
-                                        "Tolerance for Newton-Raphson convergence.");
+  // residual: the relative L1 change of E and T over a pass, max(sum |dE| / sum E,
+  // sum |dT| / sum T). dT: the L2 norm of the scaled temperature change of the Newton
+  // step.
+  const std::string nr_convergence = pin->GetOrAddString(
+      "diffusion", "nr_convergence", "residual", {"residual", "dT"},
+      "Non-linear convergence test, residual or dT.");
+  PARTHENON_REQUIRE_THROWS(nr_convergence == "residual" ||
+                               nonlinear_schedule.find('J') == std::string::npos,
+                           "diffusion/nr_convergence=dT needs a schedule of L only");
+  pkg->AddParam<>("nr_convergence_residual", nr_convergence == "residual");
+
+  Real nr_tolerance = pin->GetOrAddReal("diffusion", "nr_tolerance", 1.e-4,
+                                        "Tolerance for non-linear convergence.");
   pkg->AddParam<>("nr_tolerance", nr_tolerance);
 
   bool print_per_nr_step =
@@ -369,6 +398,7 @@ MultiGroup<temperature>::Initialize(ParameterInput *pin, StateDescriptor *materi
                   parthenon::Params::Mutability::Mutable);
   pkg->AddParam<int>("step_solver_iterations", 0, parthenon::Params::Mutability::Mutable);
   pkg->AddParam<int>("step_newt_iterations", 0, parthenon::Params::Mutability::Mutable);
+  pkg->AddParam<int>("unconverged_steps", 0, parthenon::Params::Mutability::Mutable);
 
   bool report_timings =
       pin->GetOrAddBoolean("diffusion", "report_timings", false,
@@ -484,6 +514,9 @@ TaskCollection MultiGroup<temperature>::Step(Mesh *pmesh, parthenon::SimTime &tm
 
   const int nriter = pkg->Param<int>("nriter");
   const int local_nriter = pkg->Param<int>("local_nriter");
+  const int jacobi_nriter = pkg->Param<int>("jacobi_nriter");
+  const auto &schedule = pkg->Param<std::string>("nonlinear_schedule");
+  const bool dT_test = !pkg->Param<bool>("nr_convergence_residual");
   pkg->UpdateParam("sim_time", tm);
 
   const int num_partitions = pmesh->DefaultNumPartitions();
@@ -491,6 +524,11 @@ TaskCollection MultiGroup<temperature>::Step(Mesh *pmesh, parthenon::SimTime &tm
   TaskCollection tc;
   TaskRegion &region = tc.AddRegion(num_partitions);
   auto step_change_norm = std::make_shared<AllReduce<Real>>();
+  // The L1 change of a pass, {sum |dE|, sum E, sum |dT|, sum T}
+  auto step_change_l1 = std::make_shared<AllReduce<std::vector<Real>>>();
+  step_change_l1->val.resize(4);
+  // Set by Completion if the step did not converge in nriter passes
+  auto step_unconverged = std::make_shared<bool>(false);
 
   bool multilevel = pmesh->multilevel;
 
@@ -558,33 +596,73 @@ TaskCollection MultiGroup<temperature>::Step(Mesh *pmesh, parthenon::SimTime &tm
     };
     auto [itl, nr_id] = tl.AddSublist(set_star, {1, nriter});
     { // Iterative tasks
-      auto init = itl.AddTask(none, Tasks::InitializeRadiationQuantities, md_base,
-                              md_star, md_matrix, md_rhs, dt);
-      init = add_implicit_flux(itl, init);
-      init = itl.AddTask(init, FluxMultiplyMatrix<Egroup>, md_matrix, md_base, md_rhs, -1.0);
-      setup_time->StopCollectingTasks();
+      auto passes = std::make_shared<int>(0);
+      auto prev = itl.AddTask(
+          TaskQualifier::once_per_region | TaskQualifier::local_sync, none,
+          [](AllReduce<std::vector<Real>> *l1) {
+            for (auto &v : l1->val)
+              v = 0.0;
+            return TaskStatus::complete;
+          },
+          step_change_l1.get());
+      for (std::size_t t = 0; t < schedule.size(); ++t) {
+        const bool last = t + 1 == schedule.size();
+        // Every token starts from E and T with current ghosts
+        if (t > 0)
+          prev = AddBoundaryExchangeTasks<parthenon::BoundaryType::any>(
+              prev, itl, md_base_comm, multilevel);
+        if (schedule[t] == 'J') {
+          auto jac = add_implicit_flux(itl, prev);
+          prev = itl.AddTask(jac, Tasks::LocalNewton, md_star, md_base, md_rhs, dt,
+                             jacobi_nriter, LocalPivot::Jacobi, step_change_l1.get(),
+                             last);
+          continue;
+        }
+        auto init = itl.AddTask(prev, Tasks::InitializeRadiationQuantities, md_base,
+                                md_star, md_matrix, md_rhs, dt);
+        init = add_implicit_flux(itl, init);
+        init =
+            itl.AddTask(init, FluxMultiplyMatrix<Egroup>, md_matrix, md_base, md_rhs, -1.0);
+        setup_time->StopCollectingTasks();
 
-      auto solve_setup_time = timings->GetOrAddAndRegister("Solve Setup", itl);
-      solve_setup_time->StartCollectingTasks();
-      auto init_mat = solver->AddSetupTasks(itl, init, partition, pmesh);
-      solve_setup_time->StopCollectingTasks();
-      auto solve_time = timings->GetOrAddAndRegister("Solve", itl);
-      solve_time->StartCollectingTasks();
-      auto solve = solver->AddTasks(itl, init_mat, partition, pmesh);
-      solve_time->StopCollectingTasks();
+        auto solve_setup_time = timings->GetOrAddAndRegister("Solve Setup", itl);
+        solve_setup_time->StartCollectingTasks();
+        auto init_mat = solver->AddSetupTasks(itl, init, partition, pmesh);
+        solve_setup_time->StopCollectingTasks();
+        auto solve_time = timings->GetOrAddAndRegister("Solve", itl);
+        solve_time->StartCollectingTasks();
+        auto solve = solver->AddTasks(itl, init_mat, partition, pmesh);
+        solve_time->StopCollectingTasks();
 
-      setup_time->StartCollectingTasks();
-      auto update = itl.AddTask(solve, Tasks::ApplyUpdate, md_star, md_u, md_base,
-                                nullptr, false);
-      auto convergence = parthenon::solvers::utils::DotProduct<parthenon::TypeList<dTc>>(
-          update, itl, step_change_norm.get(), md_base, md_base);
+        setup_time->StartCollectingTasks();
+        auto count = itl.AddTask(
+            TaskQualifier::once_per_region, solve,
+            [](StateDescriptor *pkg, parthenon::solvers::SolverBase *solver) {
+              *pkg->MutableParam<int>("step_solver_iterations") +=
+                  solver->GetFinalIterations();
+              return TaskStatus::complete;
+            },
+            pkg.get(), solver.get());
+        prev = itl.AddTask(solve | count, Tasks::ApplyUpdate, md_star, md_u, md_base,
+                           step_change_l1.get(), last);
+        if (dT_test)
+          prev = parthenon::solvers::utils::DotProduct<parthenon::TypeList<dTc>>(
+              prev, itl, step_change_norm.get(), md_base, md_base);
+      }
+      auto start = itl.AddTask(TaskQualifier::once_per_region, prev,
+                               &AllReduce<std::vector<Real>>::StartReduce,
+                               step_change_l1.get(), MPI_SUM);
+      auto reduce =
+          itl.AddTask(TaskQualifier::once_per_region | TaskQualifier::local_sync, start,
+                      &AllReduce<std::vector<Real>>::CheckReduce, step_change_l1.get());
 
       auto comm = AddBoundaryExchangeTasks<parthenon::BoundaryType::any>(
-          convergence, itl, md_base_comm, multilevel);
+          reduce, itl, md_base_comm, multilevel);
       auto sync = itl.AddTask(TaskQualifier::local_sync, comm,
                               []() { return TaskStatus::complete; });
-      auto check = itl.AddTask(TaskQualifier::completion, sync, Tasks::Completion,
-                               step_change_norm, pmesh, partition);
+      auto check =
+          itl.AddTask(TaskQualifier::completion, sync, Tasks::Completion, step_change_norm,
+                      step_change_l1, step_unconverged, passes, pmesh, partition);
       setup_time->StopCollectingTasks();
     }
 
@@ -596,8 +674,15 @@ TaskCollection MultiGroup<temperature>::Step(Mesh *pmesh, parthenon::SimTime &tm
     auto final_flux = add_implicit_flux(tl, nr_id);
     auto local_update = final_flux;
     if (local_nriter > 0) {
-      local_update = tl.AddTask(final_flux, Tasks::LocalNewton, md_star, md_base, md_rhs,
-                                dt, local_nriter, LocalPivot::FixedFlux, nullptr, false);
+      // After an unconverged step it would be an explicit diffusion update, which is
+      // unstable in optically thin cells, so it is skipped
+      local_update = tl.AddTask(
+          final_flux,
+          [=]() {
+            if (*step_unconverged) return TaskStatus::complete;
+            return Tasks::LocalNewton(md_star, md_base, md_rhs, dt, local_nriter,
+                                      LocalPivot::FixedFlux, nullptr, false);
+          });
       local_update = AddBoundaryExchangeTasks<parthenon::BoundaryType::any>(
           local_update, tl, md_base_comm, multilevel);
     }

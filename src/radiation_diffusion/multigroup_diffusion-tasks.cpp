@@ -34,30 +34,60 @@ using namespace parthenon::package::prelude;
 
 namespace RadiationDiffusion {
 
+// The pass converged if the residual test, max(sum |dE| / sum E, sum |dT| / sum T) over
+// the pass, or the dT test, the L2 norm of the scaled temperature change, is below
+// nr_tolerance. If it has not converged after nriter passes, step_unconverged is set.
+// passes counts the passes of this partition.
 template <class temperature>
-parthenon::TaskStatus
-MultiGroupTasks<temperature>::Completion(std::shared_ptr<AllReduce<Real>> step_norm,
-                                         Mesh *pmesh, int partition) {
+parthenon::TaskStatus MultiGroupTasks<temperature>::Completion(
+    std::shared_ptr<AllReduce<Real>> step_norm,
+    std::shared_ptr<AllReduce<std::vector<Real>>> step_l1,
+    std::shared_ptr<bool> step_unconverged, std::shared_ptr<int> passes, Mesh *pmesh,
+    int partition) {
   using namespace parthenon;
   auto pkg = pmesh->packages.Get("multigroup_diffusion_package");
   auto solver = pkg->Param<std::shared_ptr<parthenon::solvers::SolverBase>>("solver");
   const Real nr_tol = pkg->Param<Real>("nr_tolerance");
   const bool print_per_nr_step = pkg->Param<bool>("print_per_nr_step");
+  const bool residual_test = pkg->Param<bool>("nr_convergence_residual");
 
-  const std::size_t ncells = pmesh->GetNumberOfMeshBlockCells() * pmesh->nbtotal;
-  const Real relative_delta = std::pow(step_norm->val / ncells, 1.0 / 2.0);
-  if (print_per_nr_step && Globals::my_rank == 0 && partition == 0)
-    printf("L2(dT / T) = %e (%ld) initial residual = %e solver convergence = %e "
-           "iterations = %i\n",
-           relative_delta, ncells, solver->GetInitialResidual(),
-           solver->GetFinalResidual(), solver->GetFinalIterations());
-  if (partition == 0) {
-    auto *solver_iters = pkg->MutableParam<int>("step_solver_iterations");
-    *solver_iters += solver->GetFinalIterations();
-    auto *nr_iters = pkg->MutableParam<int>("step_newt_iterations");
-    *nr_iters += 1;
+  const auto &l1 = step_l1->val;
+  const Real tiny = std::numeric_limits<Real>::min();
+  const Real l1_dE = l1[0] / std::max(l1[1], tiny);
+  const Real l1_dT = l1[2] / std::max(l1[3], tiny);
+  const Real l1_change = std::max(l1_dE, l1_dT);
+  Real relative_delta = 0.0;
+  if (!residual_test) {
+    const std::size_t ncells = pmesh->GetNumberOfMeshBlockCells() * pmesh->nbtotal;
+    relative_delta = std::sqrt(step_norm->val / ncells);
   }
-  if (relative_delta < nr_tol) return TaskStatus::complete;
+  const bool converged = residual_test ? l1_change < nr_tol : relative_delta < nr_tol;
+
+  if (print_per_nr_step && Globals::my_rank == 0 && partition == 0) {
+    if (residual_test)
+      printf("L1(dE)/L1(E) = %e L1(dT)/L1(T) = %e ", l1_dE, l1_dT);
+    else
+      printf("L2(dT / T) = %e ", relative_delta);
+    printf("initial residual = %e solver convergence = %e iterations = %i\n",
+           solver->GetInitialResidual(), solver->GetFinalResidual(),
+           solver->GetFinalIterations());
+  }
+  *passes += 1;
+  // The sublist stops after nriter passes whatever the status
+  const bool unconverged = !converged && *passes >= pkg->Param<int>("nriter");
+  if (unconverged) *step_unconverged = true;
+  if (partition == 0) {
+    *pkg->MutableParam<int>("step_newt_iterations") += 1;
+    if (unconverged) {
+      *pkg->MutableParam<int>("unconverged_steps") += 1;
+      if (Globals::my_rank == 0)
+        printf("WARNING: radiation diffusion did not converge in %i non-linear passes "
+               "(%s = %e, tolerance %e), the fixed flux update is skipped\n",
+               *passes, residual_test ? "max L1 change" : "L2(dT / T)",
+               residual_test ? l1_change : relative_delta, nr_tol);
+    }
+  }
+  if (converged) return TaskStatus::complete;
   return TaskStatus::iterate;
 }
 

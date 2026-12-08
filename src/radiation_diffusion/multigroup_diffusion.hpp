@@ -66,8 +66,11 @@ enum class LocalPivot { Jacobi, FixedFlux };
 template <class temperature>
 struct MultiGroupTasks {
   // Routines in multigroup_diffusion-tasks.cpp
-  static parthenon::TaskStatus Completion(std::shared_ptr<AllReduce<Real>> step_norm,
-                                          Mesh *pmesh, int partition);
+  static parthenon::TaskStatus
+  Completion(std::shared_ptr<AllReduce<Real>> step_norm,
+             std::shared_ptr<AllReduce<std::vector<Real>>> step_l1,
+             std::shared_ptr<bool> step_unconverged, std::shared_ptr<int> passes,
+             Mesh *pmesh, int partition);
 
   static parthenon::TaskStatus
   SaveStarState(std::shared_ptr<parthenon::MeshData<Real>> md,
