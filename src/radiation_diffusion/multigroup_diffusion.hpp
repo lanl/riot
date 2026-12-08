@@ -58,6 +58,10 @@ struct MultiGroup {
 template <class temperature>
 std::shared_ptr<parthenon::solvers::SolverBase> GetSolverSptr(ParameterInput *pin,
                                                               StateDescriptor *pkg);
+parthenon::TaskID
+AddLinearToleranceTasks(parthenon::TaskList &tl, parthenon::TaskID dep,
+                        std::shared_ptr<parthenon::MeshData<Real>> &md_star,
+                        StateDescriptor *pkg);
 
 // Pivot of the cell-local (E, T) Newton step of LocalNewton. Jacobi holds the neighbour
 // E fixed, so the cell's own diffusion diagonal is part of the pivot. FixedFlux holds the

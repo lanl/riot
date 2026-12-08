@@ -28,9 +28,9 @@
 #include "microphysics/opacity_models.hpp"
 #include "radiation_diffusion/diffusion_equation.hpp"
 #include "radiation_diffusion/multigroup_diffusion.hpp"
+#include "riot_driver.hpp"
 #include "riot_utils/riot_loops.hpp"
 #include "riot_utils/riot_utils.hpp"
-#include "riot_driver.hpp"
 
 using namespace parthenon::driver::prelude;
 
@@ -116,10 +116,10 @@ std::shared_ptr<parthenon::solvers::SolverBase> GetSolverSptr(ParameterInput *pi
     const Real ngroup = pkg->Param<int>("ngroup");
     auto sum = std::make_shared<parthenon::AllReduce<Real>>();
     auto out = params.stop_norm;
-    params.stop_norm_tasks = [sum, out, ngroup](
-                                 parthenon::TaskList &tl, parthenon::TaskID dep,
-                                 std::shared_ptr<parthenon::MeshData<Real>> &md_mat,
-                                 std::shared_ptr<parthenon::MeshData<Real>> &md_r) {
+    params.stop_norm_tasks = [sum, out,
+                              ngroup](parthenon::TaskList &tl, parthenon::TaskID dep,
+                                      std::shared_ptr<parthenon::MeshData<Real>> &md_mat,
+                                      std::shared_ptr<parthenon::MeshData<Real>> &md_r) {
       using parthenon::TaskQualifier;
       using parthenon::TaskStatus;
       auto zero = tl.AddTask(
@@ -129,12 +129,14 @@ std::shared_ptr<parthenon::solvers::SolverBase> GetSolverSptr(ParameterInput *pi
             return TaskStatus::complete;
           },
           sum.get());
-      auto local =
-          tl.AddTask(TaskQualifier::local_sync, zero, LocalErrorSum, md_mat, md_r, sum.get());
-      auto start = tl.AddTask(TaskQualifier::once_per_region, local,
-                              &parthenon::AllReduce<Real>::StartReduce, sum.get(), MPI_SUM);
-      auto finish = tl.AddTask(TaskQualifier::once_per_region | TaskQualifier::local_sync,
-                               start, &parthenon::AllReduce<Real>::CheckReduce, sum.get());
+      auto local = tl.AddTask(TaskQualifier::local_sync, zero, LocalErrorSum, md_mat,
+                              md_r, sum.get());
+      auto start =
+          tl.AddTask(TaskQualifier::once_per_region, local,
+                     &parthenon::AllReduce<Real>::StartReduce, sum.get(), MPI_SUM);
+      auto finish =
+          tl.AddTask(TaskQualifier::once_per_region | TaskQualifier::local_sync, start,
+                     &parthenon::AllReduce<Real>::CheckReduce, sum.get());
       return tl.AddTask(
           TaskQualifier::once_per_region | TaskQualifier::local_sync, finish,
           [](parthenon::AllReduce<Real> *s, std::shared_ptr<Real> out, Real ngroup,
@@ -146,6 +148,34 @@ std::shared_ptr<parthenon::solvers::SolverBase> GetSolverSptr(ParameterInput *pi
     };
   }
   return solver;
+}
+
+// With linear_tolerance_mode=energy, set the step's linear absolute tolerance to
+// linear_energy_tolerance * rms(E^n) from the start of step E in md_star
+parthenon::TaskID
+AddLinearToleranceTasks(parthenon::TaskList &tl, parthenon::TaskID dep,
+                        std::shared_ptr<parthenon::MeshData<Real>> &md_star,
+                        StateDescriptor *pkg) {
+  using namespace parthenon;
+  using namespace MultiGroupVars;
+  if (!pkg->Param<bool>("linear_tolerance_energy")) return dep;
+  auto e2 = std::make_shared<AllReduce<Real>>();
+  auto dot =
+      solvers::utils::DotProduct<TypeList<Egroup>>(dep, tl, e2.get(), md_star, md_star);
+  auto pmesh = md_star->GetMeshPointer();
+  return tl.AddTask(
+      TaskQualifier::once_per_region | TaskQualifier::local_sync, dot,
+      // e2 is held by value since the task list runs after Step returns
+      [](std::shared_ptr<AllReduce<Real>> e2, std::shared_ptr<Real> abs_tol,
+         std::shared_ptr<Real> rel_tol, Real eps, Real nelements) {
+        *abs_tol = eps * std::sqrt(e2->val / nelements);
+        *rel_tol = 0.0;
+        return TaskStatus::complete;
+      },
+      e2, pkg->Param<std::shared_ptr<Real>>("linear_abs_tol"),
+      pkg->Param<std::shared_ptr<Real>>("linear_rel_tol"),
+      pkg->Param<Real>("linear_energy_tolerance"),
+      static_cast<Real>(pmesh->GetTotalCells() * pkg->Param<int>("ngroup")));
 }
 
 template std::shared_ptr<parthenon::solvers::SolverBase>

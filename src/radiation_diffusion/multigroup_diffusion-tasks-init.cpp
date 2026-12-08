@@ -249,8 +249,8 @@ parthenon::TaskStatus MultiGroupTasks<temperature>::InitializeStarQuantities(
     const auto te = dim == 0 ? TE::F1 : (dim == 1 ? TE::F2 : TE::F3);
     // D, kappa_face and kappa_cell all have the node memory layout
     using ltf = RiotUtils::LoopType<>;
-    auto idx_space_f = ltf::GetIndexSpace(IndexDomain::interior, 0, pack_base.GetNBlocks(),
-                                          md_base.get(), te, TE::NN);
+    auto idx_space_f = ltf::GetIndexSpace(
+        IndexDomain::interior, 0, pack_base.GetNBlocks(), md_base.get(), te, TE::NN);
     auto dir = static_cast<parthenon::CoordinateDirection>(dim + 1);
     const auto offset = idx_space_f.GetDelta(dir);
     RiotLoop::outer(
@@ -269,11 +269,12 @@ parthenon::TaskStatus MultiGroupTasks<temperature>::InitializeStarQuantities(
   }
 
   // The diffusion part of the diagonal of the stencil, sum_faces D A / (dx V), without
-  // the flux correction at fine-coarse faces
+  // the flux correction at fine-coarse faces. It is used only by the Jacobi pivot of
+  // LocalNewton, ag = 1 + tau + Dg, with residual REg += Dg (E - Ehat).
   using ltd = RiotUtils::LoopType<>;
-  auto idx_space_d = ltd::GetIndexSpace(IndexDomain::interior, 0,
-                                        pack_matrix.GetNBlocks(), md_matrix.get(), TE::CC,
-                                        TE::NN);
+  auto idx_space_d =
+      ltd::GetIndexSpace(IndexDomain::interior, 0, pack_matrix.GetNBlocks(),
+                         md_matrix.get(), TE::CC, TE::NN);
   const auto di = idx_space_d.GetDelta(X1DIR);
   const auto dj = idx_space_d.GetDelta(X2DIR);
   const auto dk = idx_space_d.GetDelta(X3DIR);

@@ -266,6 +266,7 @@ AddFluxContribution(parthenon::TaskList &tl, parthenon::TaskID depends_on,
                     std::shared_ptr<parthenon::MeshData<Real>> &md_in,
                     std::shared_ptr<parthenon::MeshData<Real>> &md_out,
                     const Real fac = 1.0) {
+  // Only the leaf grid is flux corrected; this adds no tasks on two-level composite grids
   auto flux_res = AddFluxCorrectionTasks(tl, depends_on, md_in);
   return tl.AddTask(flux_res, FluxMultiplyMatrix<var_t>, md_mat, md_in, md_out, fac);
 }
