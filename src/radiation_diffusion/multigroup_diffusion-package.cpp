@@ -548,16 +548,20 @@ TaskCollection MultiGroup<temperature>::Step(Mesh *pmesh, parthenon::SimTime &tm
     auto set_star = tl.AddTask(geometry_setup, Tasks::SaveStarState, md_base, md_star);
     set_star = tl.AddTask(set_star, Tasks::InitializeStarQuantities, md_base, md_star,
                           md_matrix, dt);
+    // dtcl F^{n+1} in the Egroup fluxes of md_base: the diffusive flux (with the
+    // refinement boundary gradient fix) plus the lagged momentum term, flux corrected once
+    auto add_implicit_flux = [&](TaskList &list, TaskID dep) {
+      auto id = list.AddTask(dep, CalculateFluxes<Egroup, D, D>, md_matrix, md_base);
+      id = list.AddTask(id, CorrectRefinementBoundaryFluxes<Egroup>, md_base);
+      id = list.AddTask(id, Tasks::AddLaggedRadiationMomentumFlux, md_star, md_base, dt);
+      return AddFluxCorrectionTasks(list, id, md_base);
+    };
     auto [itl, nr_id] = tl.AddSublist(set_star, {1, nriter});
     { // Iterative tasks
       auto init = itl.AddTask(none, Tasks::InitializeRadiationQuantities, md_base,
                               md_star, md_matrix, md_rhs, dt);
-      init = itl.AddTask(init, CalculateFluxes<Egroup, D, D>, md_matrix, md_base);
-      init = itl.AddTask(init, CorrectRefinementBoundaryFluxes<Egroup>, md_base);
-      init = AddFluxContribution<Egroup>(itl, init, md_matrix, md_base, md_rhs, -1.0);
-      init =
-          itl.AddTask(init, Tasks::SetLaggedRadiationMomentumFlux, md_star, md_base, dt);
-      init = AddFluxContribution<Egroup>(itl, init, md_matrix, md_base, md_rhs, -1.0);
+      init = add_implicit_flux(itl, init);
+      init = itl.AddTask(init, FluxMultiplyMatrix<Egroup>, md_matrix, md_base, md_rhs, -1.0);
       setup_time->StopCollectingTasks();
 
       auto solve_setup_time = timings->GetOrAddAndRegister("Solve Setup", itl);
@@ -592,12 +596,9 @@ TaskCollection MultiGroup<temperature>::Step(Mesh *pmesh, parthenon::SimTime &tm
         false ? local_update
               : tl.AddTask(local_update, Tasks::CorrectTotalEnergy, md_base);
 
-    auto update_momentum =
-        tl.AddTask(update_fluid, CalculateFluxes<Egroup, D, D>, md_matrix, md_base);
+    auto update_momentum = add_implicit_flux(tl, update_fluid);
     update_momentum =
-        tl.AddTask(update_momentum, CorrectRefinementBoundaryFluxes<Egroup>, md_base);
-    update_momentum =
-        tl.AddTask(update_momentum, Tasks::UpdateRadiationMomentum, md_star, md_base, dt);
+        tl.AddTask(update_momentum, Tasks::UpdateRadiationMomentum, md_base, dt);
     final_time->StopCollectingTasks();
 
     // Call con2prim

@@ -246,6 +246,19 @@ CorrectRefinementBoundaryFluxes(std::shared_ptr<parthenon::MeshData<Real>> &md) 
   return TaskStatus::complete;
 }
 
+// Make the fluxes of md conservative at fine-coarse faces, by replacing the coarse side
+// fluxes with the restricted fine fluxes. There is nothing to do on two-level composite
+// multigrid grids.
+inline parthenon::TaskID
+AddFluxCorrectionTasks(parthenon::TaskList &tl, parthenon::TaskID depends_on,
+                       std::shared_ptr<parthenon::MeshData<Real>> &md) {
+  if (md->grid.type() == parthenon::GridType::two_level_composite) return depends_on;
+  auto start_flxcor = tl.AddTask(depends_on, parthenon::StartReceiveFluxCorrections, md);
+  auto send_flxcor = tl.AddTask(depends_on, parthenon::LoadAndSendFluxCorrections, md);
+  auto recv_flxcor = tl.AddTask(send_flxcor, parthenon::ReceiveFluxCorrections, md);
+  return tl.AddTask(recv_flxcor, parthenon::SetFluxCorrections, md);
+}
+
 template <class var_t>
 inline parthenon::TaskID
 AddFluxContribution(parthenon::TaskList &tl, parthenon::TaskID depends_on,
@@ -253,14 +266,7 @@ AddFluxContribution(parthenon::TaskList &tl, parthenon::TaskID depends_on,
                     std::shared_ptr<parthenon::MeshData<Real>> &md_in,
                     std::shared_ptr<parthenon::MeshData<Real>> &md_out,
                     const Real fac = 1.0) {
-  auto flux_res = depends_on;
-  if (!(md_in->grid.type() == parthenon::GridType::two_level_composite)) {
-    auto start_flxcor =
-        tl.AddTask(flux_res, parthenon::StartReceiveFluxCorrections, md_in);
-    auto send_flxcor = tl.AddTask(flux_res, parthenon::LoadAndSendFluxCorrections, md_in);
-    auto recv_flxcor = tl.AddTask(send_flxcor, parthenon::ReceiveFluxCorrections, md_in);
-    flux_res = tl.AddTask(recv_flxcor, parthenon::SetFluxCorrections, md_in);
-  }
+  auto flux_res = AddFluxCorrectionTasks(tl, depends_on, md_in);
   return tl.AddTask(flux_res, FluxMultiplyMatrix<var_t>, md_mat, md_in, md_out, fac);
 }
 

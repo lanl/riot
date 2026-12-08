@@ -91,13 +91,12 @@ struct MultiGroupTasks {
   CorrectTotalEnergy(std::shared_ptr<parthenon::MeshData<Real>> md_base);
 
   static parthenon::TaskStatus
-  SetLaggedRadiationMomentumFlux(std::shared_ptr<parthenon::MeshData<Real>> md_star,
+  AddLaggedRadiationMomentumFlux(std::shared_ptr<parthenon::MeshData<Real>> md_star,
                                  std::shared_ptr<parthenon::MeshData<Real>> md_base,
                                  Real dt);
 
   static parthenon::TaskStatus
-  UpdateRadiationMomentum(std::shared_ptr<parthenon::MeshData<Real>> md_star,
-                          std::shared_ptr<parthenon::MeshData<Real>> md_base, Real dt);
+  UpdateRadiationMomentum(std::shared_ptr<parthenon::MeshData<Real>> md_base, Real dt);
 
   static parthenon::TaskStatus
   InitializeGeometry(std::shared_ptr<parthenon::MeshData<Real>> &md_mat);

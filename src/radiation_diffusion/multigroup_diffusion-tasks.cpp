@@ -360,15 +360,14 @@ parthenon::TaskStatus MultiGroupTasks<temperature>::CorrectTotalEnergy(
   return TaskStatus::complete;
 }
 
+// Add the lagged part of the radiation momentum flux, dtcl F^n / (1 + dtcl kappa_face),
+// to the diffusive flux of Egroup, which leaves dtcl F^{n+1} in the Egroup fluxes
 template <class temperature>
-parthenon::TaskStatus MultiGroupTasks<temperature>::SetLaggedRadiationMomentumFlux(
+parthenon::TaskStatus MultiGroupTasks<temperature>::AddLaggedRadiationMomentumFlux(
     std::shared_ptr<parthenon::MeshData<Real>> md_star,
     std::shared_ptr<parthenon::MeshData<Real>> md_base, Real dt) {
   using namespace parthenon;
   using namespace MultiGroupVars;
-  namespace ccbulk = cell_variables::cell_averaged::bulk;
-  namespace ccmat = cell_variables::cell_averaged::mat;
-  namespace cm = cell_variables::material_averaged;
 
   auto pmesh = md_base->GetMeshPointer();
 
@@ -377,7 +376,7 @@ parthenon::TaskStatus MultiGroupTasks<temperature>::SetLaggedRadiationMomentumFl
   const Real dtcl = c_light * dt;
   const int ngroup = pkg->Param<int>("ngroup");
 
-  static const auto desc_base = parthenon::MakePackDescriptor<kappa_face, Fgroup, Egroup>(
+  static const auto desc_base = parthenon::MakePackDescriptor<kappa_face, Egroup>(
       md_base.get(), {}, {PDOpt::WithFluxes});
   auto pack_base = desc_base.GetPack(md_base.get());
   static const auto desc_star = parthenon::MakePackDescriptor<Fgroup>(md_star.get());
@@ -385,10 +384,6 @@ parthenon::TaskStatus MultiGroupTasks<temperature>::SetLaggedRadiationMomentumFl
 
   for (int dim = 0; dim < pmesh->ndim; ++dim) {
     const auto te = dim == 0 ? TE::F1 : (dim == 1 ? TE::F2 : TE::F3);
-    const int ioff = dim == 0;
-    const int joff = dim == 1;
-    const int koff = dim == 2;
-
     using lt = RiotUtils::LoopType<LoopConstraint::NoGhost>;
     auto idx_space = lt::GetIndexSpace(IndexDomain::interior, 0, pack_base.GetNBlocks(),
                                        md_base.get(), te);
@@ -396,7 +391,7 @@ parthenon::TaskStatus MultiGroupTasks<temperature>::SetLaggedRadiationMomentumFl
         idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
           RiotLoop::inner(idx_range, [&](const int k, const int j, const int i) {
             for (int g = 0; g < ngroup; ++g) {
-              pack_base.flux(b, dim + 1, Egroup(g), k, j, i) =
+              pack_base.flux(b, dim + 1, Egroup(g), k, j, i) +=
                   pack_star(b, te, Fgroup(g), k, j, i) * dtcl /
                   (1.0 + dtcl * pack_base(b, te, kappa_face(g), k, j, i));
             }
@@ -406,15 +401,12 @@ parthenon::TaskStatus MultiGroupTasks<temperature>::SetLaggedRadiationMomentumFl
   return TaskStatus::complete;
 }
 
+// Store F^{n+1} from the (flux corrected) Egroup fluxes, which hold dtcl F^{n+1}
 template <class temperature>
 parthenon::TaskStatus MultiGroupTasks<temperature>::UpdateRadiationMomentum(
-    std::shared_ptr<parthenon::MeshData<Real>> md_star,
     std::shared_ptr<parthenon::MeshData<Real>> md_base, Real dt) {
   using namespace parthenon;
   using namespace MultiGroupVars;
-  namespace ccbulk = cell_variables::cell_averaged::bulk;
-  namespace ccmat = cell_variables::cell_averaged::mat;
-  namespace cm = cell_variables::material_averaged;
 
   auto pmesh = md_base->GetMeshPointer();
 
@@ -423,36 +415,21 @@ parthenon::TaskStatus MultiGroupTasks<temperature>::UpdateRadiationMomentum(
   const Real dtcl = c_light * dt;
   const int ngroup = pkg->Param<int>("ngroup");
 
-  static const auto desc_base = parthenon::MakePackDescriptor<kappa_face, Fgroup, Egroup>(
+  static const auto desc_base = parthenon::MakePackDescriptor<Fgroup, Egroup>(
       md_base.get(), {}, {PDOpt::WithFluxes});
   auto pack_base = desc_base.GetPack(md_base.get());
-  static const auto desc_star = parthenon::MakePackDescriptor<Fgroup>(md_star.get());
-  auto pack_star = desc_star.GetPack(md_star.get());
 
   for (int dim = 0; dim < pmesh->ndim; ++dim) {
     const auto te = dim == 0 ? TE::F1 : (dim == 1 ? TE::F2 : TE::F3);
-    const int ioff = dim == 0;
-    const int joff = dim == 1;
-    const int koff = dim == 2;
-
     using lt = RiotUtils::LoopType<LoopConstraint::NoGhost>;
     auto idx_space = lt::GetIndexSpace(IndexDomain::interior, 0, pack_base.GetNBlocks(),
                                        md_base.get(), te);
     RiotLoop::outer(
         idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
-          const auto &coords = pack_base.GetCoordinates(b);
           RiotLoop::inner(idx_range, [&](const int k, const int j, const int i) {
-            const Real dx = coords.Dxc(dim + 1, k, j, i);
             for (int g = 0; g < ngroup; ++g) {
-              // Remember that the "diffusion coefficients" include an extra factor of c *
-              // dt
-              Real Fdiff = pack_base.flux(b, dim + 1, Egroup(g), k, j, i) / dtcl;
-              // Real Fdiff = - dtcl * (pack_base(b, Egroup(g), k, j, i) - pack_base(b,
-              // Egroup(g), k - koff, j - joff, i - ioff)) / (3.0 * dx);
-              pack_base(b, te, Fgroup(g), k, j, i) = pack_star(b, te, Fgroup(g), k, j, i);
-              pack_base(b, te, Fgroup(g), k, j, i) /=
-                  1.0 + dtcl * pack_base(b, te, kappa_face(g), k, j, i);
-              pack_base(b, te, Fgroup(g), k, j, i) += Fdiff;
+              pack_base(b, te, Fgroup(g), k, j, i) =
+                  pack_base.flux(b, dim + 1, Egroup(g), k, j, i) / dtcl;
             }
           });
         });
