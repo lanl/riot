@@ -174,14 +174,14 @@ EOS InitializeEOS(ParameterInput *pin, const std::string &block_name, bool is_el
         pin->GetString(block_name, "filename", "File name to read EOS data from");
     auto radiation = pin->GetOrAddBoolean(
         block_name, "radiation", true, "If true, contribution from radiation is enabled");
-    auto gas = pin->GetOrAddBoolean(block_name, "radiation", true,
+    auto gas = pin->GetOrAddBoolean(block_name, "gas", true,
                                     "If true, contribution from ideal gas is enabled");
-    auto coulomb = pin->GetOrAddBoolean(block_name, "radiation", true,
+    auto coulomb = pin->GetOrAddBoolean(block_name, "coulomb", true,
                                         "If true, Coulomb corrections are enabled");
-    auto ionized = pin->GetOrAddBoolean(block_name, "radiation", true,
+    auto ionized = pin->GetOrAddBoolean(block_name, "ionized", true,
                                         "If true, contributions from ions are enabled");
     auto degenerate =
-        pin->GetOrAddBoolean(block_name, "radiation", true,
+        pin->GetOrAddBoolean(block_name, "degenerate", true,
                              "If true, contributions from electrons are enabled");
     PARTHENON_REQUIRE_THROWS(zsplit == ZSplitting::None,
                              "Z split not supported for Helmholtz");
