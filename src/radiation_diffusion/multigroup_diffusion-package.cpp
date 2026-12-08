@@ -15,6 +15,8 @@
 // C++ includes
 #include <cmath>
 #include <cstdio>
+#include <fstream>
+#include <iomanip>
 #include <limits>
 
 // Parthenon includes
@@ -304,9 +306,9 @@ MultiGroup<temperature>::Initialize(ParameterInput *pin, StateDescriptor *materi
   // residual: the relative L1 change of E and T over a pass, max(sum |dE| / sum E,
   // sum |dT| / sum T). dT: the L2 norm of the scaled temperature change of the Newton
   // step.
-  const std::string nr_convergence = pin->GetOrAddString(
-      "diffusion", "nr_convergence", "residual", {"residual", "dT"},
-      "Non-linear convergence test, residual or dT.");
+  const std::string nr_convergence =
+      pin->GetOrAddString("diffusion", "nr_convergence", "residual", {"residual", "dT"},
+                          "Non-linear convergence test, residual or dT.");
   PARTHENON_REQUIRE_THROWS(nr_convergence == "residual" ||
                                nonlinear_schedule.find('J') == std::string::npos,
                            "diffusion/nr_convergence=dT needs a schedule of L only");
@@ -320,6 +322,34 @@ MultiGroup<temperature>::Initialize(ParameterInput *pin, StateDescriptor *materi
       pin->GetOrAddBoolean("diffusion", "print_per_nr_step", false,
                            "Print Newton-Raphson convergence to screen.");
   pkg->AddParam<>("print_per_nr_step", print_per_nr_step);
+
+  // Diagnostic files, written by rank 0. The streams are null when a file is not asked
+  // for.
+  auto open_file = [](const std::string &name, const std::string &header) {
+    std::shared_ptr<std::ofstream> out;
+    if (name.empty() || parthenon::Globals::my_rank != 0) return out;
+    out = std::make_shared<std::ofstream>(name);
+    PARTHENON_REQUIRE_THROWS(out->is_open(), "Could not open " + name);
+    *out << header;
+    return out;
+  };
+  const std::string history_file = pin->GetOrAddString(
+      "diffusion", "history_file", "",
+      "If non-empty, one line per non-linear pass: the L1 changes of E and T, the L2 "
+      "dT change (dT test only) and the step's linear iterations so far.");
+  pkg->AddParam<>("history_stream",
+                  open_file(history_file, "# ncycle time dt pass l1_dE l1_dT l2_dT "
+                                          "linear_iterations converged\n"));
+  const std::string energy_diag_file = pin->GetOrAddString(
+      "diffusion", "energy_diag_file", "",
+      "If non-empty, one line per step of volume sums: Egas(T^{n+1}) - eint, "
+      "Egas(T^{n+1}) - Egas(T^n), the change of Erad, the net outflow dt c A F, "
+      "sum |Egas(T^{n+1}) - Egas(T^n)| and the total Egas + Erad. The balance is "
+      "degas + derad + outflow.");
+  pkg->AddParam<>("energy_diag_stream",
+                  open_file(energy_diag_file, "# ncycle time dt deint degas derad "
+                                              "outflow exchange total\n"));
+  pkg->AddParam<>("energy_diag", !energy_diag_file.empty());
 
   pkg->AddParam<>("TimingAccumulatorDict",
                   std::make_shared<TimingAccumulatorDictionary>());
@@ -423,8 +453,8 @@ MultiGroup<temperature>::Initialize(ParameterInput *pin, StateDescriptor *materi
   // aligned (face fields), so they share one memory layout and the A x kernels vectorize
   // with D an exchangeable face field.
   std::vector<MetadataFlag> egroup_flags{
-      Metadata::Cell,        Metadata::Independent,   Metadata::FillGhost,
-      Metadata::WithFluxes,  Metadata::GMGRestrict,   Metadata::GMGProlongate,
+      Metadata::Cell,           Metadata::Independent, Metadata::FillGhost,
+      Metadata::WithFluxes,     Metadata::GMGRestrict, Metadata::GMGProlongate,
       Metadata::NodeMemAligned, OperatorSplit};
   auto m_egroup = Metadata(egroup_flags, sol_shape);
   m_egroup.RegisterRefinementOps<ProlongatePiecewiseConstant, RestrictAverage>();
@@ -531,6 +561,11 @@ TaskCollection MultiGroup<temperature>::Step(Mesh *pmesh, parthenon::SimTime &tm
   auto energy_norm = std::make_shared<AllReduce<Real>>();
   // Set by Completion if the step did not converge in nriter passes
   auto step_unconverged = std::make_shared<bool>(false);
+  // Energy balance sums of the step, see EnergyDiagnostic
+  auto energy_stream = pkg->Param<std::shared_ptr<std::ofstream>>("energy_diag_stream");
+  const bool energy_diag = pkg->Param<bool>("energy_diag");
+  auto energy_sums = std::make_shared<AllReduce<std::vector<Real>>>();
+  energy_sums->val.assign(6, 0.0);
 
   bool multilevel = pmesh->multilevel;
 
@@ -607,7 +642,8 @@ TaskCollection MultiGroup<temperature>::Step(Mesh *pmesh, parthenon::SimTime &tm
           static_cast<Real>(pmesh->GetTotalCells() * pkg->Param<int>("ngroup")));
     }
     // dtcl F^{n+1} in the Egroup fluxes of md_base: the diffusive flux (with the
-    // refinement boundary gradient fix) plus the lagged momentum term, flux corrected once
+    // refinement boundary gradient fix) plus the lagged momentum term, flux corrected
+    // once
     auto add_implicit_flux = [&](TaskList &list, TaskID dep) {
       auto id = list.AddTask(dep, CalculateFluxes<Egroup, D, D>, md_matrix, md_base);
       id = list.AddTask(id, CorrectRefinementBoundaryFluxes<Egroup>, md_base);
@@ -633,16 +669,16 @@ TaskCollection MultiGroup<temperature>::Step(Mesh *pmesh, parthenon::SimTime &tm
               prev, itl, md_base_comm, multilevel);
         if (schedule[t] == 'J') {
           auto jac = add_implicit_flux(itl, prev);
-          prev = itl.AddTask(jac, Tasks::LocalNewton, md_star, md_base, md_rhs, dt,
-                             jacobi_nriter, LocalPivot::Jacobi, step_change_l1.get(),
-                             last);
+          prev =
+              itl.AddTask(jac, Tasks::LocalNewton, md_star, md_base, md_rhs, dt,
+                          jacobi_nriter, LocalPivot::Jacobi, step_change_l1.get(), last);
           continue;
         }
         auto init = itl.AddTask(prev, Tasks::InitializeRadiationQuantities, md_base,
                                 md_star, md_matrix, md_rhs, dt);
         init = add_implicit_flux(itl, init);
-        init =
-            itl.AddTask(init, FluxMultiplyMatrix<Egroup>, md_matrix, md_base, md_rhs, -1.0);
+        init = itl.AddTask(init, FluxMultiplyMatrix<Egroup>, md_matrix, md_base, md_rhs,
+                           -1.0);
         setup_time->StopCollectingTasks();
 
         auto solve_setup_time = timings->GetOrAddAndRegister("Solve Setup", itl);
@@ -680,9 +716,9 @@ TaskCollection MultiGroup<temperature>::Step(Mesh *pmesh, parthenon::SimTime &tm
           reduce, itl, md_base_comm, multilevel);
       auto sync = itl.AddTask(TaskQualifier::local_sync, comm,
                               []() { return TaskStatus::complete; });
-      auto check =
-          itl.AddTask(TaskQualifier::completion, sync, Tasks::Completion, step_change_norm,
-                      step_change_l1, step_unconverged, passes, pmesh, partition);
+      auto check = itl.AddTask(TaskQualifier::completion, sync, Tasks::Completion,
+                               step_change_norm, step_change_l1, step_unconverged, passes,
+                               pmesh, partition);
       setup_time->StopCollectingTasks();
     }
 
@@ -696,18 +732,41 @@ TaskCollection MultiGroup<temperature>::Step(Mesh *pmesh, parthenon::SimTime &tm
     if (local_nriter > 0) {
       // After an unconverged step it would be an explicit diffusion update, which is
       // unstable in optically thin cells, so it is skipped
-      local_update = tl.AddTask(
-          final_flux,
-          [=]() {
-            if (*step_unconverged) return TaskStatus::complete;
-            return Tasks::LocalNewton(md_star, md_base, md_rhs, dt, local_nriter,
-                                      LocalPivot::FixedFlux, nullptr, false);
-          });
+      local_update = tl.AddTask(final_flux, [=]() {
+        if (*step_unconverged) return TaskStatus::complete;
+        return Tasks::LocalNewton(md_star, md_base, md_rhs, dt, local_nriter,
+                                  LocalPivot::FixedFlux, nullptr, false);
+      });
       local_update = AddBoundaryExchangeTasks<parthenon::BoundaryType::any>(
           local_update, tl, md_base_comm, multilevel);
     }
     auto update_momentum =
         tl.AddTask(final_flux, Tasks::UpdateRadiationMomentum, md_base, dt);
+    if (energy_diag) {
+      auto ediag =
+          tl.AddTask(TaskQualifier::local_sync, local_update, Tasks::EnergyDiagnostic,
+                     md_star, md_base, energy_sums.get());
+      auto start = tl.AddTask(TaskQualifier::once_per_region, ediag,
+                              &AllReduce<std::vector<Real>>::StartReduce,
+                              energy_sums.get(), MPI_SUM);
+      auto reduce =
+          tl.AddTask(TaskQualifier::once_per_region | TaskQualifier::local_sync, start,
+                     &AllReduce<std::vector<Real>>::CheckReduce, energy_sums.get());
+      local_update = tl.AddTask(
+          TaskQualifier::once_per_region, reduce,
+          [](std::shared_ptr<std::ofstream> out,
+             std::shared_ptr<AllReduce<std::vector<Real>>> sums, SimTime tm) {
+            if (out) {
+              *out << tm.ncycle << std::scientific << std::setprecision(12) << " "
+                   << tm.time << " " << tm.dt;
+              for (const Real v : sums->val)
+                *out << " " << v;
+              *out << std::endl;
+            }
+            return TaskStatus::complete;
+          },
+          energy_stream, energy_sums, tm);
+    }
     auto update_fluid = tl.AddTask(local_update, Tasks::CorrectTotalEnergy, md_base);
     final_time->StopCollectingTasks();
 
@@ -813,8 +872,7 @@ template <class temperature>
 AmrTag MultiGroup<temperature>::CheckRefinement(MeshBlockData<Real> *rc) {
   namespace ccbulk = cell_variables::cell_averaged::bulk;
   using namespace MultiGroupVars;
-  static const auto desc =
-      parthenon::MakePackDescriptor<temperature, ccbulk::rho>(rc);
+  static const auto desc = parthenon::MakePackDescriptor<temperature, ccbulk::rho>(rc);
   auto pack = desc.GetPack(rc);
   auto pmesh = rc->GetMeshPointer();
 

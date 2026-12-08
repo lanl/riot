@@ -14,6 +14,8 @@
 
 #include <chrono>
 #include <cmath>
+#include <fstream>
+#include <iomanip>
 
 #include <parthenon/package.hpp>
 #include <singularity-eos/eos/eos.hpp>
@@ -73,6 +75,14 @@ parthenon::TaskStatus MultiGroupTasks<temperature>::Completion(
            solver->GetFinalIterations());
   }
   *passes += 1;
+  auto history = pkg->Param<std::shared_ptr<std::ofstream>>("history_stream");
+  if (history && partition == 0) {
+    const auto &tm = pkg->Param<SimTime>("sim_time");
+    *history << tm.ncycle << std::scientific << std::setprecision(6) << " " << tm.time
+             << " " << tm.dt << " " << *passes << " " << l1_dE << " " << l1_dT << " "
+             << relative_delta << " " << pkg->Param<int>("step_solver_iterations") << " "
+             << converged << std::endl;
+  }
   // The sublist stops after nriter passes whatever the status
   const bool unconverged = !converged && *passes >= pkg->Param<int>("nriter");
   if (unconverged) *step_unconverged = true;
@@ -240,11 +250,12 @@ parthenon::TaskStatus MultiGroupTasks<temperature>::LocalNewton(
   MaterialHelpers mat_helpers(pmesh, "multigroup_diffusion_package", temperature());
   SourceHelper source_helper(pmesh, dt);
 
-  static const auto desc_base = parthenon::MakePackDescriptor<
-      temperature, ccbulk::internal_energy, ccbulk::rho, ccmat::rho, cm::rho,
-      ccmat::volume_fraction, Egroup, dTc, dSdT, diag_D, Egas0, face_area, volume,
-      cm::ionization_zbar, cm::lr_cache, cm::lT_cache>(md_base.get(), {},
-                                                        {PDOpt::WithFluxes});
+  static const auto desc_base =
+      parthenon::MakePackDescriptor<temperature, ccbulk::internal_energy, ccbulk::rho,
+                                    ccmat::rho, cm::rho, ccmat::volume_fraction, Egroup,
+                                    dTc, dSdT, diag_D, Egas0, face_area, volume,
+                                    cm::ionization_zbar, cm::lr_cache, cm::lT_cache>(
+          md_base.get(), {}, {PDOpt::WithFluxes});
   auto pack_base = desc_base.GetPack(md_base.get());
 
   static const auto desc_star =
@@ -320,7 +331,8 @@ parthenon::TaskStatus MultiGroupTasks<temperature>::LocalNewton(
               if (ndim > 2)
                 div += AreaX3p * pack_base.flux(b, X3DIR, Egroup(g), k + 1, j, i) -
                        AreaX3m * pack_base.flux(b, X3DIR, Egroup(g), k, j, i);
-              Real REg = E - pack_star(b, Egroup(g), k, j, i) - S(g, k, j, i) + div * iVol;
+              Real REg =
+                  E - pack_star(b, Egroup(g), k, j, i) - S(g, k, j, i) + div * iVol;
 
               const Real Dg = jacobi ? pack_base(b, diag_D(g), k, j, i) : 0.0;
               if (jacobi) REg += Dg * (E - pack_scr(b, Egroup(g), k, j, i));
@@ -367,14 +379,105 @@ parthenon::TaskStatus MultiGroupTasks<temperature>::LocalNewton(
                                          pack_scr(b, Egroup(g), k, j, i));
             lsum.my_array[1] += pack_base(b, Egroup(g), k, j, i);
           }
-          lsum.my_array[2] +=
-              std::abs(pack_base(b, temperature(), k, j, i) - pack_base(b, dTc(), k, j, i));
+          lsum.my_array[2] += std::abs(pack_base(b, temperature(), k, j, i) -
+                                       pack_base(b, dTc(), k, j, i));
           lsum.my_array[3] += pack_base(b, temperature(), k, j, i);
         });
     Kokkos::fence();
     for (int n = 0; n < 4; ++n)
       if (add_state_sums || n % 2 == 0) l1->val[n] += sums.my_array[n];
   }
+  return TaskStatus::complete;
+}
+
+template <class temperature>
+parthenon::TaskStatus MultiGroupTasks<temperature>::EnergyDiagnostic(
+    std::shared_ptr<parthenon::MeshData<Real>> md_star,
+    std::shared_ptr<parthenon::MeshData<Real>> md_base,
+    AllReduce<std::vector<Real>> *sums) {
+  using namespace parthenon;
+  using namespace MultiGroupVars;
+  namespace ccbulk = cell_variables::cell_averaged::bulk;
+  namespace ccmat = cell_variables::cell_averaged::mat;
+  namespace cm = cell_variables::material_averaged;
+
+  auto pmesh = md_base->GetMeshPointer();
+  const int ndim = pmesh->ndim;
+  auto pkg = pmesh->packages.Get("multigroup_diffusion_package");
+  const int ngroup = pkg->Param<int>("ngroup");
+  using internal_energy =
+      std::conditional_t<std::is_same_v<temperature, ccbulk::temperature>,
+                         ccbulk::internal_energy, ccbulk::electron_internal_energy>;
+
+  static const auto desc_base =
+      parthenon::MakePackDescriptor<temperature, internal_energy, ccbulk::rho, ccmat::rho,
+                                    cm::rho, ccmat::volume_fraction, Egroup, Egas0, dTc,
+                                    face_area, volume, cm::ionization_zbar, cm::lr_cache,
+                                    cm::lT_cache>(md_base.get(), {}, {PDOpt::WithFluxes});
+  auto pack_base = desc_base.GetPack(md_base.get());
+  static const auto desc_star = parthenon::MakePackDescriptor<Egroup>(md_star.get());
+  auto pack_star = desc_star.GetPack(md_star.get());
+
+  MaterialHelpers mat_helpers(pmesh, "multigroup_diffusion_package", temperature());
+
+  // Egas(T^{n+1}) into dTc
+  using lt = RiotUtils::LoopType<LoopConstraint::DifferentMemSpaces>;
+  auto idx_space = lt::GetIndexSpace(IndexDomain::interior, 0, pack_base.GetNBlocks(),
+                                     md_base.get(), TE::CC);
+  idx_space.template AddPerPointScratch<Real>(1); // Egas
+  RiotLoop::outer(
+      idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
+        auto Egas = RiotLoop::GetPerPointScratch<Real>(idx_range);
+        mat_helpers.CalculateEos<temperature>(idx_range, pack_base, pack_base, b,
+                                              MaterialHelpers::EgasScratch(Egas));
+        idx_range.TeamBarrier();
+        RiotLoop::inner(idx_range, [&](const int k, const int j, const int i) {
+          pack_base(b, dTc(), k, j, i) = Egas(k, j, i);
+        });
+      });
+
+  // {sum vol (Egas - eint), sum vol (Egas - Egas0), sum vol dErad, net outflow
+  // sum A dtcl F, sum vol |Egas - Egas0|, sum vol (Egas + Erad)}
+  using rt =
+      RiotFlatReduce::ReductionType<RiotUtils::GlobalSum<Real, Kokkos::HostSpace, 6>>;
+  auto rspace =
+      rt::GetIndexSpace(IndexDomain::interior, pack_base.GetNBlocks(), md_base.get());
+  const auto s = rt::four_d(
+      "MultiGroup::EnergyDiagnostic", rspace,
+      KOKKOS_LAMBDA(const int b, const int k, const int j, const int i,
+                    RiotUtils::array_type<Real, 6> &lsum) {
+        const Real vol = 1.0 / pack_base(b, volume(), k, j, i);
+        const Real Egas = pack_base(b, dTc(), k, j, i);
+        const Real degas = Egas - pack_base(b, Egas0(), k, j, i);
+        Real derad{0.0}, erad{0.0}, out{0.0};
+        for (int g = 0; g < ngroup; ++g) {
+          derad += pack_base(b, Egroup(g), k, j, i) - pack_star(b, Egroup(g), k, j, i);
+          erad += pack_base(b, Egroup(g), k, j, i);
+          out += pack_base(b, TE::F1, face_area(), k, j, i + 1) *
+                     pack_base.flux(b, X1DIR, Egroup(g), k, j, i + 1) -
+                 pack_base(b, TE::F1, face_area(), k, j, i) *
+                     pack_base.flux(b, X1DIR, Egroup(g), k, j, i);
+          if (ndim > 1)
+            out += pack_base(b, TE::F2, face_area(), k, j + 1, i) *
+                       pack_base.flux(b, X2DIR, Egroup(g), k, j + 1, i) -
+                   pack_base(b, TE::F2, face_area(), k, j, i) *
+                       pack_base.flux(b, X2DIR, Egroup(g), k, j, i);
+          if (ndim > 2)
+            out += pack_base(b, TE::F3, face_area(), k + 1, j, i) *
+                       pack_base.flux(b, X3DIR, Egroup(g), k + 1, j, i) -
+                   pack_base(b, TE::F3, face_area(), k, j, i) *
+                       pack_base.flux(b, X3DIR, Egroup(g), k, j, i);
+        }
+        lsum.my_array[0] += vol * (Egas - pack_base(b, internal_energy(), k, j, i));
+        lsum.my_array[1] += vol * degas;
+        lsum.my_array[2] += vol * derad;
+        lsum.my_array[3] += out;
+        lsum.my_array[4] += vol * std::abs(degas);
+        lsum.my_array[5] += vol * (Egas + erad);
+      });
+  Kokkos::fence();
+  for (int n = 0; n < 6; ++n)
+    sums->val[n] += s.my_array[n];
   return TaskStatus::complete;
 }
 

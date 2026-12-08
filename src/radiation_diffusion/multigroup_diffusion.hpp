@@ -99,6 +99,13 @@ struct MultiGroupTasks {
               std::shared_ptr<parthenon::MeshData<Real>> md_scratch, Real dt, int niter,
               LocalPivot pivot, AllReduce<std::vector<Real>> *l1, bool add_state_sums);
 
+  // Volume sums of the step's energy balance, see diffusion/energy_diag_file. Uses dTc as
+  // scratch.
+  static parthenon::TaskStatus
+  EnergyDiagnostic(std::shared_ptr<parthenon::MeshData<Real>> md_star,
+                   std::shared_ptr<parthenon::MeshData<Real>> md_base,
+                   AllReduce<std::vector<Real>> *sums);
+
   static parthenon::TaskStatus
   CorrectTotalEnergy(std::shared_ptr<parthenon::MeshData<Real>> md_base);
 
