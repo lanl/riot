@@ -16,6 +16,8 @@
 // analytic solution = 1 + beta*sin(2*n*pi*x/L) *
 // exp(-(2*n*pi/L)^2 * (Ke/(rho*cve) * t)
 
+#include <limits>
+
 #include <singularity-eos/eos/eos.hpp>
 
 #include "riot_pgen/pgen.hpp"
@@ -171,7 +173,7 @@ void UserWorkAfterLoop(Mesh *pmesh, ParameterInput *pin, parthenon::SimTime &tm)
   namespace ccmat = cell_variables::cell_averaged::mat;
   namespace cm = cell_variables::material_averaged;
 
-  const int nvars = 1;
+  const int nvars = 5;
   auto &md = pmesh->mesh_data.Get();
   // static auto desc = riot::MakePackDescriptor<cm::lT_cache, cm::lr_cache,
   // ccbulk::electron_temperature,
@@ -254,9 +256,23 @@ void UserWorkAfterLoop(Mesh *pmesh, ParameterInput *pin, parthenon::SimTime &tm)
 
         // Numerical solution
         const Real Te_num = v(b, ccbulk::electron_temperature(), k, j, i);
+        const Real Te_initial =
+            constant +
+            cell_average_solution(x, y, z, dx, dy, dz, kx, ky, kz, beta, D, 0.0);
+        const Real electron_energy_initial =
+            rho0 * eose.InternalEnergyFromDensityTemperature(rho0, Te_initial,
+                                                              lambda[mat_id]);
+        const Real ion_energy_initial =
+            rho0 * eosi.InternalEnergyFromDensityTemperature(rho0, Te_initial,
+                                                              lambda[mat_id]);
 
         // Compute errors
         rsum.my_array[0] += vol * std::abs(Te_true - Te_num);
+        rsum.my_array[1] +=
+            vol * v(b, ccbulk::electron_internal_energy(), k, j, i);
+        rsum.my_array[2] += vol * electron_energy_initial;
+        rsum.my_array[3] += vol * v(b, ccbulk::total_material_energy(), k, j, i);
+        rsum.my_array[4] += vol * (electron_energy_initial + ion_energy_initial);
       },
       RiotUtils::GlobalSum<Real, Kokkos::HostSpace, nvars>(l1_err));
   Kokkos::fence();
@@ -271,6 +287,12 @@ void UserWorkAfterLoop(Mesh *pmesh, ParameterInput *pin, parthenon::SimTime &tm)
   l1_err.my_array[0] = l1_err.my_array[0] / vol;
 
   const Real final_err = l1_err.my_array[0];
+  const Real electron_energy_err =
+      std::abs(l1_err.my_array[1] - l1_err.my_array[2]) /
+      std::max(std::abs(l1_err.my_array[2]), std::numeric_limits<Real>::min());
+  const Real total_energy_err =
+      std::abs(l1_err.my_array[3] - l1_err.my_array[4]) /
+      std::max(std::abs(l1_err.my_array[4]), std::numeric_limits<Real>::min());
 
   // root process opens output file and writes out errors
   if (parthenon::Globals::my_rank == 0) {
@@ -290,7 +312,9 @@ void UserWorkAfterLoop(Mesh *pmesh, ParameterInput *pin, parthenon::SimTime &tm)
       if ((pfile = std::fopen(fname.c_str(), "w")) == nullptr) {
         PARTHENON_FAIL("Error output file could not be opened");
       }
-      std::fprintf(pfile, "# Nx1  Nx2  Nx3   Ncycle  Te-L1       ");
+      std::fprintf(pfile,
+                   "# Nx1  Nx2  Nx3   Ncycle  Te-L1       Electron-Energy  "
+                   "Total-Energy");
       std::fprintf(pfile, "\n");
     }
 
@@ -298,7 +322,8 @@ void UserWorkAfterLoop(Mesh *pmesh, ParameterInput *pin, parthenon::SimTime &tm)
     std::fprintf(pfile, "%04d", pmesh->mesh_size.nx(X1DIR));
     std::fprintf(pfile, "  %04d", pmesh->mesh_size.nx(X2DIR));
     std::fprintf(pfile, "  %04d", pmesh->mesh_size.nx(X3DIR));
-    std::fprintf(pfile, "  %05d  %e", tm.ncycle, final_err);
+    std::fprintf(pfile, "  %05d  %e  %e  %e", tm.ncycle, final_err,
+                 electron_energy_err, total_energy_err);
     std::fprintf(pfile, "\n");
     std::fclose(pfile);
   }

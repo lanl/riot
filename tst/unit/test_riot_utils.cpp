@@ -12,6 +12,7 @@
 //========================================================================================
 // This file was made in part with generative AI.
 
+#include <limits>
 #include <string>
 
 #include <catch2/catch_approx.hpp>
@@ -19,6 +20,7 @@
 
 #include <parthenon/package.hpp>
 
+#include "riot_utils/backtracking_line_search.hpp"
 #include "riot_utils/riot_utils.hpp"
 
 using Catch::Approx;
@@ -49,7 +51,6 @@ TEST_CASE("RiotUtils::SafeSqrt clamps negatives to zero", "[riot_utils][safesqrt
     CHECK(n_failures == 0);
   }
 }
-
 TEST_CASE("RiotUtils::ToUpper / ToLower transform in place (host)",
           "[riot_utils][string]") {
   SECTION("ToUpper uppercases letters and leaves other characters alone") {
@@ -78,5 +79,64 @@ TEST_CASE("RiotUtils::ToUpper / ToLower transform in place (host)",
     RiotUtils::ToUpper(s);
     RiotUtils::ToLower(s);
     CHECK(s == "mixedcase");
+  }
+}
+
+TEST_CASE("RiotUtils::BacktrackingLineSearch applies Armijo backtracking",
+          "[riot_utils][line_search]") {
+  RiotUtils::BacktrackingLineSearchOptions<Real> options;
+  options.contraction = 0.5;
+  options.sufficient_decrease = 1.e-4;
+  options.minimum_step = 0.125;
+  options.max_backtracks = 3;
+  RiotUtils::BacktrackingLineSearch<Real> line_search(options);
+
+  SECTION("accepts a sufficient full step") {
+    line_search.Reset(1.0);
+    line_search.Evaluate(0.5);
+    CHECK_FALSE(line_search.Retry());
+    CHECK(line_search.Step() == Approx(1.0));
+    CHECK(line_search.Backtracks() == 0);
+  }
+
+  SECTION("contracts rejected steps") {
+    line_search.Reset(1.0);
+    line_search.Evaluate(1.1);
+    CHECK(line_search.Retry());
+    CHECK(line_search.Step() == Approx(0.5));
+    CHECK(line_search.EvaluatedStep() == Approx(1.0));
+    CHECK(line_search.Backtracks() == 1);
+
+    line_search.Evaluate(0.9);
+    CHECK_FALSE(line_search.Retry());
+    CHECK(line_search.Step() == Approx(0.5));
+    CHECK_FALSE(line_search.AcceptedAtLimit());
+  }
+
+  SECTION("terminates at the configured limit") {
+    line_search.Reset(1.0);
+    line_search.Evaluate(2.0);
+    line_search.Evaluate(2.0);
+    line_search.Evaluate(2.0);
+    CHECK(line_search.Retry());
+    CHECK(line_search.Step() == Approx(0.125));
+    line_search.Evaluate(2.0);
+    CHECK_FALSE(line_search.Retry());
+    CHECK(line_search.AcceptedAtLimit());
+    CHECK(line_search.Step() == Approx(0.125));
+  }
+
+  SECTION("continues below the configured floor for nonfinite trials") {
+    line_search.Reset(1.0);
+    line_search.Evaluate(std::numeric_limits<Real>::quiet_NaN());
+    CHECK(line_search.Retry());
+    CHECK(line_search.Step() == Approx(0.5));
+    line_search.Evaluate(std::numeric_limits<Real>::quiet_NaN());
+    line_search.Evaluate(std::numeric_limits<Real>::quiet_NaN());
+    line_search.Evaluate(std::numeric_limits<Real>::quiet_NaN());
+    CHECK(line_search.Retry());
+    CHECK(line_search.Step() == Approx(0.0625));
+    line_search.Evaluate(0.5);
+    CHECK_FALSE(line_search.Retry());
   }
 }

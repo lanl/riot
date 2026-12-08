@@ -305,8 +305,11 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
   laser->AddField<ccbulk::laser_tau_max>(m);
   laser->AddField<ccbulk::laser_electron_heat_capacity>(m);
   laser->AddField<ccbulk::ionization_zbar>(m);
-  m = Metadata(std::vector<parthenon::MetadataFlag>{Metadata::Node, Metadata::OneCopy,
-                                                    Metadata::CellMemAligned});
+  m = Metadata(
+      {Metadata::Node, Metadata::Derived, Metadata::OneCopy, Metadata::FillGhost});
+  m.RegisterRefinementOps<parthenon::refinement_ops::ProlongateSharedMinMod,
+                          parthenon::refinement_ops::RestrictAverage,
+                          parthenon::refinement_ops::ProlongateInternalAverage>();
   laser->AddField<nv::electron_number_density>(m);
 
   Metadata mswarm({Metadata::Provides, Metadata::None});
@@ -325,6 +328,9 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
   laser->RegisterMeshDataSubset("dudt", RiotUtils::MakePackageDudtRequirements(
                                             {ccbulk::total_material_energy::name(),
                                              ccbulk::electron_internal_energy::name()}));
+  parthenon::MeshDataDescriptor nodal_electron_density;
+  nodal_electron_density.RegisterVariables<nv::electron_number_density>();
+  laser->RegisterMeshDataSubset("nodal_electron_density", nodal_electron_density);
 
   return laser;
 }
@@ -357,17 +363,21 @@ bool CheckDt(Mesh *pm, Real *dt) {
         Real u_e = v(b, ccbulk::electron_internal_energy(), k, j, i);
         // time step necessary to avoid cfl violations in the subsequent hydro step
         Real cmax = 0.0;
+        Real dt_acoustic = std::numeric_limits<Real>::max();
         auto &coord = v.GetCoordinates(b);
-        for (int d = 0; d < ndim; d++) {
-          cmax = std::max(cmax, coord.Dx(d + 1) / dt0 -
-                                    std::abs(v(b, ccbulk::velocity(d), k, j, i)));
-        }
         const Real c0sq =
             v(b, ccbulk::bulk_modulus(), k, j, i) / v(b, ccbulk::rho(), k, j, i);
+        const Real c0 = std::sqrt(std::max(c0sq, 0.0));
+        for (int d = 0; d < ndim; d++) {
+          const Real velocity = std::abs(v(b, ccbulk::velocity(d), k, j, i));
+          cmax = std::max(cmax, coord.Dx(d + 1) / dt0 - velocity);
+          dt_acoustic = std::min(dt_acoustic, coord.Dx(d + 1) / (velocity + c0));
+        }
         Real dt_cfl =
             fixed_fluid ? 1.e300
                         : (cmax * cmax / c0sq - 1.0) * u_e /
                               (v(b, ccbulk::laser_deposition(), k, j, i) + 1.e-12 * u_e);
+        if (!(dt_cfl > 0.0)) dt_cfl = dt_acoustic;
         dtmin = std::min(dtmin, dt_cfl);
       },
       Kokkos::Min<Real>(min_dt));
@@ -433,8 +443,14 @@ TaskCollection LaserUpdateTasks(Mesh *pm, const Real t0, const Real dt) {
     auto md_sp = pm->mesh_data.Get();
     auto md = md_sp.get();
     auto md_dudt = pm->mesh_data.Get(laser->GetMeshDataSubsetFullname("dudt")).get();
+    auto md_ne_sp =
+        pm->mesh_data.Get(laser->GetMeshDataSubsetFullname("nodal_electron_density"));
 
-    auto ne_gradne = tl.AddTask(none, SetElectrons, md);
+    auto set_ne = tl.AddTask(none, SetElectrons, md);
+    auto exchange_ne =
+        parthenon::AddBoundaryExchangeTasks(set_ne, tl, md_ne_sp, pm->multilevel);
+    auto ne_gradne =
+        tl.AddTask(exchange_ne, ReconcileElectronDensityAtCoarseFineInterfaces, md);
     auto electron_heat_capacity = tl.AddTask(none, SetElectronHeatCapacity, md);
     auto init_particles = tl.AddTask(ne_gradne | electron_heat_capacity,
                                      InitializeLaserSweep, md, md_dudt, t0, dt);
@@ -482,6 +498,77 @@ TaskStatus SetElectrons(MeshData<Real> *md) {
   } else {
     PARTHENON_FAIL("Specified laser/node_interp_order not supported.");
   }
+}
+
+TaskStatus ReconcileElectronDensityAtCoarseFineInterfaces(MeshData<Real> *md) {
+  using TE = parthenon::TopologicalElement;
+  using node_ne_t = node_variables::electron_number_density;
+
+  const int ndim = md->GetMeshPointer()->ndim;
+  for (int b = 0; b < md->NumBlocks(); ++b) {
+    auto &mbd = md->GetBlockData(b);
+    auto *pmb = mbd->GetBlockPointer();
+    std::array<bool, 6> borders_coarser{false, false, false, false, false, false};
+    for (const auto &neighbor : pmb->GetNeighbors()) {
+      if (neighbor.loc.level() >= pmb->loc.level() || !neighbor.offsets.IsFace()) {
+        continue;
+      }
+      for (int d = 0; d < ndim; ++d) {
+        const int offset =
+            neighbor.offsets(static_cast<parthenon::CoordinateDirection>(d + 1));
+        if (offset != 0) borders_coarser[2 * d + (offset > 0)] = true;
+      }
+    }
+    if (std::none_of(borders_coarser.begin(), borders_coarser.end(),
+                     [](const bool value) { return value; })) {
+      continue;
+    }
+
+    const auto ib = pmb->cellbounds.GetBoundsI(IndexDomain::interior, TE::NN);
+    const auto jb = pmb->cellbounds.GetBoundsJ(IndexDomain::interior, TE::NN);
+    const auto kb = pmb->cellbounds.GetBoundsK(IndexDomain::interior, TE::NN);
+    auto ne = mbd->Get(node_ne_t::name()).data;
+
+    for (int face = 0; face < 2 * ndim; ++face) {
+      if (!borders_coarser[face]) continue;
+      const int dir = face / 2;
+      const int side = face % 2;
+      const int ilo = dir == 0 ? (side == 0 ? ib.s : ib.e) : ib.s;
+      const int ihi = dir == 0 ? ilo : ib.e;
+      const int jlo = dir == 1 ? (side == 0 ? jb.s : jb.e) : jb.s;
+      const int jhi = dir == 1 ? jlo : jb.e;
+      const int klo = dir == 2 ? (side == 0 ? kb.s : kb.e) : kb.s;
+      const int khi = dir == 2 ? klo : kb.e;
+
+      parthenon::par_for(
+          DEFAULT_LOOP_PATTERN, PARTHENON_AUTO_LABEL, DevExecSpace(), klo, khi, jlo, jhi,
+          ilo, ihi, KOKKOS_LAMBDA(const int k, const int j, const int i) {
+            const bool interp_i = dir != 0 && ((i - ib.s) % 2 != 0);
+            const bool interp_j = ndim > 1 && dir != 1 && ((j - jb.s) % 2 != 0);
+            const bool interp_k = ndim > 2 && dir != 2 && ((k - kb.s) % 2 != 0);
+            if (!(interp_i || interp_j || interp_k)) return;
+
+            Real sum = 0.0;
+            int count = 0;
+            const int si0 = interp_i ? -1 : 0;
+            const int si1 = interp_i ? 1 : 0;
+            const int sj0 = interp_j ? -1 : 0;
+            const int sj1 = interp_j ? 1 : 0;
+            const int sk0 = interp_k ? -1 : 0;
+            const int sk1 = interp_k ? 1 : 0;
+            for (int sk = sk0; sk <= sk1; sk += interp_k ? 2 : 1) {
+              for (int sj = sj0; sj <= sj1; sj += interp_j ? 2 : 1) {
+                for (int si = si0; si <= si1; si += interp_i ? 2 : 1) {
+                  sum += ne(k + sk, j + sj, i + si);
+                  ++count;
+                }
+              }
+            }
+            ne(k, j, i) = sum / count;
+          });
+    }
+  }
+  return TaskStatus::complete;
 }
 
 TaskStatus SetElectronHeatCapacity(MeshData<Real> *md) {

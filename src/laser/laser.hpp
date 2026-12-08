@@ -627,6 +627,7 @@ TaskStatus InitializeLaserSweep(MeshData<Real> *md, MeshData<Real> *md_dudt,
 TaskStatus Update(MeshData<Real> *md, MeshData<Real> *md_dudt, const Real t0,
                   const Real dt); //, AllReduce<int> &num_active);
 TaskStatus SetElectrons(MeshData<Real> *md);
+TaskStatus ReconcileElectronDensityAtCoarseFineInterfaces(MeshData<Real> *md);
 TaskStatus SetElectronHeatCapacity(MeshData<Real> *md);
 TaskStatus UpdateMatEnergy(MeshData<Real> *md, const Real dt);
 bool CheckDt(Mesh *pm, Real *dt);

@@ -29,6 +29,7 @@ nz = 2 * (ndim > 2)
 
 nblock = 4
 err_tol = 1e-4
+energy_tol = 1e-12
 tlim = 1.0e-4
 dt = 1e-6
 max_ranks = 8
@@ -86,6 +87,8 @@ def run(**kwargs):
             f"conduction_analytic/nx={nx}",
             f"conduction_analytic/ny={ny}",
             f"conduction_analytic/nz={nz}",
+            "ionization/conduction_nonlinear_max_iterations=1",
+            "ionization/conduction_nonlinear_tolerance=1.e-30",
         ]
 
         nranks = min(max_ranks, int(nblock**ndim))
@@ -97,14 +100,30 @@ def analyze():
     logger.debug("Analyzing test " + __name__)
     analyze_status = True
     # Load data
-    nx, err = np.loadtxt(
-        "build/src/conduction_analytic-errs.dat", dtype=np.float64, usecols=[0, 4]
+    nx, err, electron_energy_err, total_energy_err = np.loadtxt(
+        "build/src/conduction_analytic-errs.dat",
+        dtype=np.float64,
+        usecols=[0, 4, 5, 6],
     ).T
     if isinstance(err, np.ndarray):
         err = err[-1]
+        electron_energy_err = electron_energy_err[-1]
+        total_energy_err = total_energy_err[-1]
     if err > err_tol:
         logger.warning(
             f"error tolerance exceeded in conduction_analytic 3d verification; err = {err:23.15e}"
+        )
+        analyze_status = False
+    if electron_energy_err > energy_tol:
+        logger.warning(
+            "electron energy conservation tolerance exceeded in conduction_analytic; "
+            f"err = {electron_energy_err:23.15e}"
+        )
+        analyze_status = False
+    if total_energy_err > energy_tol:
+        logger.warning(
+            "total energy conservation tolerance exceeded in conduction_analytic; "
+            f"err = {total_energy_err:23.15e}"
         )
         analyze_status = False
     return analyze_status

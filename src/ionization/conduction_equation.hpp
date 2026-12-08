@@ -70,6 +70,84 @@ CalculateFluxes(std::shared_ptr<parthenon::MeshData<Real>> &md_mat,
 }
 
 //----------------------------------------------------------------------------------------
+//! \fn  parthenon::TaskStatus CalculateConductionJacobianFluxes
+//! \brief Apply the linearized nonlinear-conduction flux to a temperature correction.
+template <class var_t, class D_t, class DcellDerivative_t, class temperature_t>
+inline parthenon::TaskStatus CalculateConductionJacobianFluxes(
+    std::shared_ptr<parthenon::MeshData<Real>> &md_mat,
+    std::shared_ptr<parthenon::MeshData<Real>> &md) {
+  using namespace parthenon;
+  using TE = parthenon::TopologicalElement;
+
+  const int ndim = md->GetMeshPointer()->ndim;
+  const auto ib = md->GetBoundsI(IndexDomain::interior);
+  const auto jb = md->GetBoundsJ(IndexDomain::interior);
+  const auto kb = md->GetBoundsK(IndexDomain::interior);
+
+  static auto desc = MakePackDescriptor<var_t>(md.get(), {}, {PDOpt::WithFluxes});
+  static auto desc_mat =
+      MakePackDescriptor<D_t, DcellDerivative_t, temperature_t>(md_mat.get());
+  auto pack = desc.GetPack(md.get());
+  auto pack_mat = desc_mat.GetPack(md_mat.get());
+
+  for (int dim = 0; dim < ndim; ++dim) {
+    const auto te = dim == 0 ? TE::F1 : (dim == 1 ? TE::F2 : TE::F3);
+    const int ioff = dim == 0;
+    const int joff = dim == 1;
+    const int koff = dim == 2;
+    const int dir = dim + 1;
+    using lt = RiotUtils::LoopType<LoopConstraint::NoGhost>;
+    auto idx_space =
+        lt::GetIndexSpace(IndexDomain::interior, 0, pack.GetNBlocks(), md.get(), te);
+    RiotLoop::outer(
+        idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
+          const auto &coords = pack.GetCoordinates(b);
+          const int level = pack.GetLevel(b, 0, 0, 0);
+          RiotLoop::inner(idx_range, [&](const int k, const int j, const int i) {
+            Real weight_lo = 0.5;
+            Real weight_hi = 0.5;
+            const bool low_face =
+                (dim == 0 && i == ib.s) || (dim == 1 && j == jb.s) ||
+                (dim == 2 && k == kb.s);
+            const bool high_face =
+                (dim == 0 && i == ib.e + 1) || (dim == 1 && j == jb.e + 1) ||
+                (dim == 2 && k == kb.e + 1);
+            if (low_face &&
+                pack.GetLevel(b, -koff, -joff, -ioff) == level - 1) {
+              weight_lo = 1.0 / 3.0;
+              weight_hi = 2.0 / 3.0;
+            } else if (high_face &&
+                       pack.GetLevel(b, koff, joff, ioff) == level - 1) {
+              weight_lo = 2.0 / 3.0;
+              weight_hi = 1.0 / 3.0;
+            }
+
+            const Real correction_hi = pack(b, var_t(), k, j, i);
+            const Real correction_lo =
+                pack(b, var_t(), k - koff, j - joff, i - ioff);
+            const Real coefficient_correction =
+                weight_hi * pack_mat(b, DcellDerivative_t(), k, j, i) *
+                    correction_hi +
+                weight_lo *
+                    pack_mat(b, DcellDerivative_t(), k - koff, j - joff,
+                             i - ioff) *
+                    correction_lo;
+            const Real temperature_gradient =
+                pack_mat(b, temperature_t(), k, j, i) -
+                pack_mat(b, temperature_t(), k - koff, j - joff, i - ioff);
+            const Real one_over_dx = 1.0 / coords.Dxc(dim + 1, k, j, i);
+            pack.flux(b, dir, var_t(), k, j, i) =
+                -(pack_mat(b, te, D_t(), k, j, i) *
+                      (correction_hi - correction_lo) +
+                  coefficient_correction * temperature_gradient) *
+                one_over_dx;
+          });
+        });
+  }
+  return TaskStatus::complete;
+}
+
+//----------------------------------------------------------------------------------------
 //! \fn  parthenon::TaskStatus CalculateLocalLinear
 //! \brief
 template <class var_t, class diag_loc_t>
@@ -156,6 +234,49 @@ FluxMultiplyMatrix(std::shared_ptr<parthenon::MeshData<Real>> &md_in,
 //! \fn  parthenon::TaskID AddFluxContribution
 //! \brief
 template <class var_t>
+inline parthenon::TaskStatus
+CorrectRefinementBoundaryFluxes(std::shared_ptr<parthenon::MeshData<Real>> &md) {
+  using namespace parthenon;
+  const int ndim = md->GetMeshPointer()->ndim;
+  IndexRange ib = md->GetBoundsI(IndexDomain::interior);
+  IndexRange jb = md->GetBoundsJ(IndexDomain::interior);
+  IndexRange kb = md->GetBoundsK(IndexDomain::interior);
+
+  static const auto desc =
+      MakePackDescriptor<var_t>(md.get(), {}, {PDOpt::WithFluxes});
+  auto pack = desc.GetPack(md.get());
+  if (pack.GetNBlocks() == 0) return TaskStatus::complete;
+
+  const Indexer3D idxers[6]{
+      Indexer3D(kb, jb, {ib.s, ib.s}), Indexer3D(kb, jb, {ib.e + 1, ib.e + 1}),
+      Indexer3D(kb, {jb.s, jb.s}, ib), Indexer3D(kb, {jb.e + 1, jb.e + 1}, ib),
+      Indexer3D({kb.s, kb.s}, jb, ib), Indexer3D({kb.e + 1, kb.e + 1}, jb, ib)};
+  constexpr int x1off[6]{-1, 1, 0, 0, 0, 0};
+  constexpr int x2off[6]{0, 0, -1, 1, 0, 0};
+  constexpr int x3off[6]{0, 0, 0, 0, -1, 1};
+  constexpr int dirs[6]{X1DIR, X1DIR, X2DIR, X2DIR, X3DIR, X3DIR};
+
+  par_for_outer(
+      DEFAULT_OUTER_LOOP_PATTERN, "CorrectConductionRefinementBoundaryFluxes",
+      DevExecSpace(), 0, 1, 0, pack.GetNBlocks() - 1,
+      KOKKOS_LAMBDA(team_mbr_t member, const int b) {
+        const int level = pack.GetLevel(b, 0, 0, 0);
+        for (int face = 0; face < ndim * 2; ++face) {
+          if (pack.GetLevel(b, x3off[face], x2off[face], x1off[face]) == level - 1) {
+            const auto &idxer = idxers[face];
+            const int dir = dirs[face];
+            par_for_inner(DEFAULT_INNER_LOOP_PATTERN, member, 0, idxer.size() - 1,
+                          [&](const int idx) {
+                            const auto [k, j, i] = idxer(idx);
+                            pack.flux(b, dir, var_t(), k, j, i) /= 1.5;
+                          });
+          }
+        }
+      });
+  return TaskStatus::complete;
+}
+
+template <class var_t>
 inline parthenon::TaskID
 AddFluxContribution(parthenon::TaskList &tl, parthenon::TaskID depends_on,
                     std::shared_ptr<parthenon::MeshData<Real>> &md_in,
@@ -165,13 +286,13 @@ AddFluxContribution(parthenon::TaskList &tl, parthenon::TaskID depends_on,
     auto start_flxcor =
         tl.AddTask(flux_res, parthenon::StartReceiveFluxCorrections, md_in);
     auto send_flxcor = tl.AddTask(flux_res, parthenon::LoadAndSendFluxCorrections, md_in);
-    auto recv_flxcor = tl.AddTask(send_flxcor, parthenon::ReceiveFluxCorrections, md_in);
+    auto recv_flxcor = tl.AddTask(start_flxcor, parthenon::ReceiveFluxCorrections, md_in);
     flux_res = tl.AddTask(recv_flxcor, parthenon::SetFluxCorrections, md_in);
   }
   return tl.AddTask(flux_res, FluxMultiplyMatrix<var_t>, md_in, md_out);
 }
 
-template <class var_t>
+template <class var_t, bool LinearizeConductivity = true>
 class LinearizedDiffusionEquation {
  public:
   using IndependentVars = parthenon::TypeList<var_t>;
@@ -184,7 +305,16 @@ class LinearizedDiffusionEquation {
                        std::shared_ptr<parthenon::MeshData<Real>> &md_out) {
     auto diag = tl.AddTask(depends_on, CalculateLocalLinear<var_t, diag_loc>, md_mat,
                            md_in, md_out);
-    auto flux = tl.AddTask(depends_on, CalculateFluxes<var_t, D>, md_mat, md_in);
+    auto flux = depends_on;
+    if constexpr (LinearizeConductivity) {
+      flux = tl.AddTask(
+          depends_on,
+          CalculateConductionJacobianFluxes<var_t, D, Dcell_dT, temperature_old>,
+          md_mat, md_in);
+    } else {
+      flux = tl.AddTask(depends_on, CalculateFluxes<var_t, D>, md_mat, md_in);
+    }
+    flux = tl.AddTask(flux, CorrectRefinementBoundaryFluxes<var_t>, md_in);
     return AddFluxContribution<var_t>(tl, diag | flux, md_in, md_out);
   }
 
@@ -197,13 +327,17 @@ class LinearizedDiffusionEquation {
     using namespace parthenon;
     const int ndim = md_mat->GetMeshPointer()->ndim;
 
-    static auto desc_mat = parthenon::MakePackDescriptor<D, D, diag_loc>(md_mat.get());
+    static auto desc_mat = parthenon::MakePackDescriptor<
+        D, Dcell_dT, diag_loc, temperature_old>(md_mat.get());
     static auto desc = parthenon::MakePackDescriptor<var_t>(md_diag.get());
     auto pack = desc.GetPack(md_diag.get());
     auto pack_mat = desc_mat.GetPack(md_mat.get());
 
     using lt = RiotUtils::LoopType<LoopConstraint::NoGhost>;
     using TE = parthenon::TopologicalElement;
+    const auto ib = md_diag->GetBoundsI(IndexDomain::interior);
+    const auto jb = md_diag->GetBoundsJ(IndexDomain::interior);
+    const auto kb = md_diag->GetBoundsK(IndexDomain::interior);
     auto idx_space = lt::GetIndexSpace(IndexDomain::interior, 0, pack.GetNBlocks(),
                                        md_diag.get(), TE::CC);
     // Combines face-centered diffusion coefficients with per-direction face areas and
@@ -213,29 +347,54 @@ class LinearizedDiffusionEquation {
           const auto &coords = pack.GetCoordinates(b);
           auto pout = RiotLoop::make_pack_view(idx_range, pack);
           RiotLoop::inner(idx_range, [&](const int k, const int j, const int i) {
-            Real diag_elem = (pack_mat(b, TE::F1, D(), k, j, i) *
-                                  coords.template FaceArea<X1DIR>(k, j, i) /
-                                  coords.template Dxc<X1DIR>(k, j, i) +
-                              pack_mat(b, TE::F1, D(), k, j, i + 1) *
-                                  coords.template FaceArea<X1DIR>(k, j, i + 1) /
-                                  coords.template Dxc<X1DIR>(k, j, i + 1)) /
-                             coords.CellVolume(k, j, i);
-            diag_elem += (ndim > 1) *
-                         (pack_mat(b, TE::F2, D(), k, j, i) *
-                              coords.template FaceArea<X2DIR>(k, j, i) /
-                              coords.template Dxc<X2DIR>(k, j, i) +
-                          pack_mat(b, TE::F2, D(), k, j + (ndim > 1), i) *
-                              coords.template FaceArea<X2DIR>(k, j + (ndim > 1), i) /
-                              coords.template Dxc<X2DIR>(k, j + (ndim > 1), i)) /
-                         coords.CellVolume(k, j, i);
-            diag_elem += (ndim > 2) *
-                         (pack_mat(b, TE::F3, D(), k, j, i) *
-                              coords.template FaceArea<X3DIR>(k, j, i) /
-                              coords.template Dxc<X3DIR>(k, j, i) +
-                          pack_mat(b, TE::F3, D(), k + (ndim > 2), j, i) *
-                              coords.template FaceArea<X3DIR>(k + (ndim > 2), j, i) /
-                              coords.template Dxc<X3DIR>(k + (ndim > 2), j, i)) /
-                         coords.CellVolume(k, j, i);
+            const int level = pack.GetLevel(b, 0, 0, 0);
+            const Real coefficient_derivative =
+                LinearizeConductivity ? pack_mat(b, Dcell_dT(), k, j, i) : 0.0;
+            const Real temperature = pack_mat(b, temperature_old(), k, j, i);
+            Real diag_elem = 0.0;
+            for (int dim = 0; dim < ndim; ++dim) {
+              const auto te = dim == 0 ? TE::F1 : (dim == 1 ? TE::F2 : TE::F3);
+              const int ioff = dim == 0;
+              const int joff = dim == 1;
+              const int koff = dim == 2;
+
+              const bool low_face =
+                  (dim == 0 && i == ib.s) || (dim == 1 && j == jb.s) ||
+                  (dim == 2 && k == kb.s);
+              const bool high_face =
+                  (dim == 0 && i == ib.e) || (dim == 1 && j == jb.e) ||
+                  (dim == 2 && k == kb.e);
+              const Real low_weight_hi =
+                  low_face &&
+                          pack.GetLevel(b, -koff, -joff, -ioff) == level - 1
+                      ? 2.0 / 3.0
+                      : 0.5;
+              const Real high_weight_lo =
+                  high_face && pack.GetLevel(b, koff, joff, ioff) == level - 1
+                      ? 2.0 / 3.0
+                      : 0.5;
+
+              const Real temperature_lo = pack_mat(
+                  b, temperature_old(), k - koff, j - joff, i - ioff);
+              const Real temperature_hi = pack_mat(
+                  b, temperature_old(), k + koff, j + joff, i + ioff);
+              const Real coefficient_lo = pack_mat(b, te, D(), k, j, i);
+              const Real coefficient_hi =
+                  pack_mat(b, te, D(), k + koff, j + joff, i + ioff);
+              const Real jacobian_lo =
+                  coefficient_lo + low_weight_hi * coefficient_derivative *
+                                       (temperature - temperature_lo);
+              const Real jacobian_hi =
+                  coefficient_hi - high_weight_lo * coefficient_derivative *
+                                       (temperature_hi - temperature);
+              diag_elem +=
+                  (jacobian_lo * coords.FaceArea(dim + 1, k, j, i) /
+                       coords.Dxc(dim + 1, k, j, i) +
+                   jacobian_hi *
+                       coords.FaceArea(dim + 1, k + koff, j + joff, i + ioff) /
+                       coords.Dxc(dim + 1, k + koff, j + joff, i + ioff)) /
+                  coords.CellVolume(k, j, i);
+            }
             pout(var_t(), k, j, i) = pack_mat(b, diag_loc(), k, j, i) + diag_elem;
           });
         });
