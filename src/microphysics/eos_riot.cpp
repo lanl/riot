@@ -168,6 +168,26 @@ EOS InitializeEOS(ParameterInput *pin, const std::string &block_name, bool is_el
           << std::endl;
       PARTHENON_THROW(msg);
     }
+#ifdef SINGULARITY_USE_HELMHOLTZ
+  } else if (eos_type.compare(Helmholtz::EosType()) == 0) {
+    auto filename =
+        pin->GetString(block_name, "filename", "File name to read EOS data from");
+    auto radiation = pin->GetOrAddBoolean(
+        block_name, "radiation", true, "If true, contribution from radiation is enabled");
+    auto gas = pin->GetOrAddBoolean(block_name, "radiation", true,
+                                    "If true, contribution from ideal gas is enabled");
+    auto coulomb = pin->GetOrAddBoolean(block_name, "radiation", true,
+                                        "If true, Coulomb corrections are enabled");
+    auto ionized = pin->GetOrAddBoolean(block_name, "radiation", true,
+                                        "If true, contributions from ions are enabled");
+    auto degenerate =
+        pin->GetOrAddBoolean(block_name, "radiation", true,
+                             "If true, contributions from electrons are enabled");
+    PARTHENON_REQUIRE_THROWS(zsplit == ZSplitting::None,
+                             "Z split not supported for Helmholtz");
+    RETURN(load, Shift(Helmholtz(filename, radiation, gas, coulomb, ionized, degenerate),
+                       shift, reference_sie));
+#endif
 #endif
   } else if (eos_type.compare(singularity::IdealElectrons::EosType()) == 0) {
     RETURN(load, Shift(IdealElectrons(AZbar), shift, reference_sie));

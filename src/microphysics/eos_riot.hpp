@@ -60,6 +60,9 @@ static constexpr const auto zsplitable =
 // EOS's that should not be zsplit
 static constexpr const auto not_splitable =
     tl<singularity::JWL, singularity::DavisProducts, singularity::DavisReactants,
+#ifdef SINGULARITY_USE_HELMHOLTZ
+       singularity::Helmholtz,
+#endif
        singularity::IdealElectrons>{};
 // A list of EOS's of the form ZSplitE<eos>...
 static constexpr const auto zsplite =
