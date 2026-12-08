@@ -354,6 +354,12 @@ MultiGroup<temperature>::Initialize(ParameterInput *pin, StateDescriptor *materi
                                               "outflow exchange total\n"));
   pkg->AddParam<>("energy_diag", !energy_diag_file.empty());
 
+  // Reducers of the step. Each AllReduce dups MPI_COMM_WORLD on construction and
+  // disconnects it on destruction, both collective, so they persist across steps.
+  pkg->AddParam<>("step_change_norm", std::make_shared<AllReduce<Real>>());
+  pkg->AddParam<>("step_change_l1", std::make_shared<AllReduce<std::vector<Real>>>());
+  pkg->AddParam<>("energy_sums", std::make_shared<AllReduce<std::vector<Real>>>());
+
   pkg->AddParam<>("TimingAccumulatorDict",
                   std::make_shared<TimingAccumulatorDictionary>());
 
@@ -559,9 +565,11 @@ TaskCollection MultiGroup<temperature>::Step(Mesh *pmesh, parthenon::SimTime &tm
 
   TaskCollection tc;
   TaskRegion &region = tc.AddRegion(num_partitions);
-  auto step_change_norm = std::make_shared<AllReduce<Real>>();
+  auto step_change_norm =
+      pkg->Param<std::shared_ptr<AllReduce<Real>>>("step_change_norm");
   // The L1 change of a pass, {sum |dE|, sum E, sum |dT|, sum T}
-  auto step_change_l1 = std::make_shared<AllReduce<std::vector<Real>>>();
+  auto step_change_l1 =
+      pkg->Param<std::shared_ptr<AllReduce<std::vector<Real>>>>("step_change_l1");
   step_change_l1->val.assign(4, 0.0);
   const bool track_l1 = pkg->Param<bool>("reduce_l1");
   auto *l1 = track_l1 ? step_change_l1.get() : nullptr;
@@ -570,7 +578,8 @@ TaskCollection MultiGroup<temperature>::Step(Mesh *pmesh, parthenon::SimTime &tm
   // Energy balance sums of the step, see EnergyDiagnostic
   auto energy_stream = pkg->Param<std::shared_ptr<std::ofstream>>("energy_diag_stream");
   const bool energy_diag = pkg->Param<bool>("energy_diag");
-  auto energy_sums = std::make_shared<AllReduce<std::vector<Real>>>();
+  auto energy_sums =
+      pkg->Param<std::shared_ptr<AllReduce<std::vector<Real>>>>("energy_sums");
   energy_sums->val.assign(6, 0.0);
 
   bool multilevel = pmesh->multilevel;

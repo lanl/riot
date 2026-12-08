@@ -111,6 +111,8 @@ std::shared_ptr<parthenon::solvers::SolverBase> GetSolverSptr(ParameterInput *pi
   auto &params = solver->GetParams();
   pkg->AddParam<>("linear_abs_tol", params.absolute_residual_tolerance);
   pkg->AddParam<>("linear_rel_tol", params.relative_residual_tolerance);
+  // Persistent, see step_change_norm
+  pkg->AddParam<>("linear_tolerance_e2", std::make_shared<parthenon::AllReduce<Real>>());
 
   if (energy_mode) {
     const Real ngroup = pkg->Param<int>("ngroup");
@@ -159,7 +161,7 @@ AddLinearToleranceTasks(parthenon::TaskList &tl, parthenon::TaskID dep,
   using namespace parthenon;
   using namespace MultiGroupVars;
   if (!pkg->Param<bool>("linear_tolerance_energy")) return dep;
-  auto e2 = std::make_shared<AllReduce<Real>>();
+  auto e2 = pkg->Param<std::shared_ptr<AllReduce<Real>>>("linear_tolerance_e2");
   auto dot =
       solvers::utils::DotProduct<TypeList<Egroup>>(dep, tl, e2.get(), md_star, md_star);
   auto pmesh = md_star->GetMeshPointer();
