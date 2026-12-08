@@ -1,10 +1,22 @@
+#========================================================================================
+# (C) (or copyright) 2026-2026. Triad National Security, LLC. All rights reserved.
+#
+# This program was produced under U.S. Government contract 89233218CNA000001 for Los
+# Alamos National Laboratory (LANL), which is operated by Triad National Security, LLC
+# for the U.S. Department of Energy/National Nuclear Security Administration. All rights
+# in the program are reserved by Triad National Security, LLC, and the U.S. Department
+# of Energy/National Nuclear Security Administration. The Government is granted for
+# itself and others acting on its behalf a nonexclusive, paid-up, irrevocable worldwide
+# license in this material to reproduce, prepare derivative works, distribute copies to
+# the public, perform publicly and display publicly, and to permit others to do so.
+#========================================================================================
+
 import logging
 
 import h5py
 import numpy as np
 
 import scripts.utils.riot as riot
-
 
 logger = logging.getLogger("riot" + __name__[7:])
 nranks = 2
@@ -94,10 +106,7 @@ def analyze():
     light_speed = 2.99792458e10
     electron_charge = 4.80320471257e-10
     ncrit = (
-        np.pi
-        * electron_mass
-        * light_speed**2
-        / (wavelength**2 * electron_charge**2)
+        np.pi * electron_mass * light_speed**2 / (wavelength**2 * electron_charge**2)
     )
     if np.min(ne) < 0.0 or np.max(ne) >= ncrit:
         logger.warning("Nodal interpolation created a nonphysical or critical density")
