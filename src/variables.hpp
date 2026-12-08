@@ -303,8 +303,10 @@ VARIABLE_FACE(rmg, kappa_face, false);      // ngroups
 VARIABLE_VECTOR(rmg, diag_loc, false, 1);   // ngroups
 VARIABLE_VECTOR(rmg, sigma, false, 1);      // ngroups
 VARIABLE_VECTOR(rmg, dSdT, false, 1);       // ngroups
+VARIABLE_VECTOR(rmg, diag_D, false, 1);     // ngroups, diffusion part of the diagonal
 VARIABLE_SCALAR(rmg, dTc, false);
 VARIABLE_SCALAR(rmg, temperature0, false);
+VARIABLE_SCALAR(rmg, Egas0, false);
 VARIABLE_FACE(rmg, face_area, false);
 VARIABLE_SCALAR(rmg, volume, false);
 VARIABLE_FACE(rmg, DeltaX, false);

@@ -75,9 +75,8 @@ parthenon::TaskStatus MultiGroupTasks<temperature>::InitializeRadiationQuantitie
   static const auto desc_base =
       parthenon::MakePackDescriptor<temperature, ccbulk::internal_energy, ccbulk::rho,
                                     ccmat::rho, cm::rho, ccmat::volume_fraction, Egroup,
-                                    Fgroup, kappa_cell, kappa_face, dTc, dSdT,
-                                    cm::ionization_zbar, cm::lr_cache, cm::lT_cache>(
-          md_base.get());
+                                    Fgroup, dTc, dSdT, Egas0, cm::ionization_zbar,
+                                    cm::lr_cache, cm::lT_cache>(md_base.get());
   auto pack_base = desc_base.GetPack(md_base.get());
 
   static const auto desc_star =
@@ -86,25 +85,20 @@ parthenon::TaskStatus MultiGroupTasks<temperature>::InitializeRadiationQuantitie
 
   const Real dtcl = dt * c_light;
 
-  // Interior plus one ghost layer (kappa_cell is consumed in the ghost layer by the
-  // face-coefficient stencil below), matching the old RawMemoryIndexer halo of 1.
-  // The matrix fields, kappa_cell and Egroup are node mem aligned, the material fields
-  // are not.
+  // Interior plus one ghost layer, matching the old RawMemoryIndexer halo of 1. The
+  // matrix fields and Egroup are node mem aligned, the material fields are not.
   using lt = RiotUtils::LoopType<LoopConstraint::DifferentMemSpaces>;
   auto idx_space = lt::GetIndexSpace(IndexDomain::interior, 1, pack_base.GetNBlocks(),
                                      md_base.get(), TE::CC);
-  idx_space.template AddPerPointScratch<Real, MAX_GROUPS>(5); // aa, daadT, atot, S, dSdt
-  idx_space.template AddPerPointScratch<Real>(5); // denom, RT, cv, Egas, Egas0
+  idx_space.template AddPerPointScratch<Real, MAX_GROUPS>(4); // aa, daadT, S, dSdt
+  idx_space.template AddPerPointScratch<Real>(4);             // denom, RT, cv, Egas
   RiotLoop::outer(
       idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
         auto aa = RiotLoop::GetPerPointScratch<Real, MAX_GROUPS>(idx_range);
         auto daadT = RiotLoop::GetPerPointScratch<Real, MAX_GROUPS>(idx_range);
-        auto atot = RiotLoop::GetPerPointScratch<Real, MAX_GROUPS>(idx_range);
         mat_helpers.CalculateMultiGroupOpacities<temperature>(
             idx_range, pack_base, pack_base, b, MaterialHelpers::AlphaAbsMGScratch(aa),
             MaterialHelpers::dAlphaAbsMGdTScratch(daadT));
-        mat_helpers.CalculateMultiGroupOpacities<temperature0>(
-            idx_range, pack_base, pack_star, b, MaterialHelpers::AlphaTotMGScratch(atot));
 
         auto S = RiotLoop::GetPerPointScratch<Real, MAX_GROUPS>(idx_range);
         auto dSdt = RiotLoop::GetPerPointScratch<Real, MAX_GROUPS>(idx_range);
@@ -119,14 +113,12 @@ parthenon::TaskStatus MultiGroupTasks<temperature>::InitializeRadiationQuantitie
                                               MaterialHelpers::CvScratch(cv),
                                               MaterialHelpers::EgasScratch(Egas));
 
-        auto Egas0 = RiotLoop::GetPerPointScratch<Real>(idx_range);
-        mat_helpers.CalculateEos<temperature0>(idx_range, pack_base, pack_star, b,
-                                               MaterialHelpers::EgasScratch(Egas0));
+        auto Egas0v = make_var_view(idx_range, pack_base, Egas0());
 
         idx_range.TeamBarrier();
         RiotLoop::inner(idx_range, [&](const auto kji) {
           denom(kji) = cv(kji);
-          RT(kji) = Egas(kji) - Egas0(kji);
+          RT(kji) = Egas(kji) - Egas0v(kji);
         });
 
         for (int g = 0; g < ngroup; ++g) {
@@ -150,19 +142,17 @@ parthenon::TaskStatus MultiGroupTasks<temperature>::InitializeRadiationQuantitie
           auto Eg0v = make_var_view(idx_range, pack_star, Egroup(g));
           auto Egv = make_var_view(idx_range, pack_base, Egroup(g));
           auto sigmav = make_var_view(idx_range, pack_matrix, sigma(g));
-          auto kapv = make_var_view(idx_range, pack_base, kappa_cell(g));
           auto dsdtv = make_var_view(idx_range, pack_matrix, dSdT(g));
           auto diagv = make_var_view(idx_range, pack_matrix, diag_loc(g));
           auto rhsv = make_var_view(idx_range, pack_rhs, Egroup(g));
           if (update_temperature) {
             RiotLoop::inner(idx_range, [&](const auto kji) {
               rhsv(kji) = -(Egv(kji) - Eg0v(kji) +
-                            dSdt(g, kji) / denom(kji) * (Egas(kji) - Egas0(kji)) -
+                            dSdt(g, kji) / denom(kji) * (Egas(kji) - Egas0v(kji)) -
                             cv(kji) / denom(kji) * S(g, kji));
               diagv(kji) =
                   1.0 + dtcl * aa(g, kji) * ((denom(kji) - dSdt(g, kji)) / denom(kji));
               sigmav(kji) = dtcl * aa(g, kji) / denom(kji);
-              kapv(kji) = atot(g, kji);
               dsdtv(kji) = dSdt(g, kji);
             });
             for (int gp = 0; gp < ngroup; ++gp) {
@@ -178,10 +168,79 @@ parthenon::TaskStatus MultiGroupTasks<temperature>::InitializeRadiationQuantitie
               rhsv(kji) = -(Egv(kji) - Eg0v(kji) - S(g, kji));
               diagv(kji) = 1.0 + dtcl * aa(g, kji);
               sigmav(kji) = dtcl * aa(g, kji) / denom(kji);
-              kapv(kji) = atot(g, kji);
               dsdtv(kji) = dSdt(g, kji);
             });
           }
+        }
+      });
+
+  return TaskStatus::complete;
+}
+
+// Set the quantities that depend only on the start of step state: the total opacity at
+// T^n (kappa_cell), the face opacities and diffusion coefficients, the gas energy at T^n
+// (Egas0) and the diffusion part of the stencil diagonal (diag_D)
+template <class temperature>
+parthenon::TaskStatus MultiGroupTasks<temperature>::InitializeStarQuantities(
+    std::shared_ptr<parthenon::MeshData<Real>> md_base,
+    std::shared_ptr<parthenon::MeshData<Real>> md_star,
+    std::shared_ptr<parthenon::MeshData<Real>> md_matrix, Real dt) {
+  using namespace parthenon;
+
+  using namespace MultiGroupVars;
+  using TE = parthenon::TopologicalElement;
+
+  namespace ccbulk = cell_variables::cell_averaged::bulk;
+  namespace ccmat = cell_variables::cell_averaged::mat;
+  namespace cm = cell_variables::material_averaged;
+
+  auto pmesh = md_base->GetMeshPointer();
+  const int ndim = pmesh->ndim;
+
+  auto pkg = pmesh->packages.Get("multigroup_diffusion_package");
+  const Real c_light = pkg->Param<Real>("c_light");
+  const int ngroup = pkg->Param<int>("ngroup");
+  const Real dtcl = dt * c_light;
+
+  MaterialHelpers mat_helpers(pmesh, "multigroup_diffusion_package", temperature());
+
+  static const auto desc_matrix =
+      parthenon::MakePackDescriptor<D, diag_D, face_area, DeltaX, volume>(
+          md_matrix.get());
+  auto pack_matrix = desc_matrix.GetPack(md_matrix.get());
+
+  static const auto desc_base = parthenon::MakePackDescriptor<
+      ccbulk::internal_energy, ccbulk::rho, ccmat::rho, cm::rho, ccmat::volume_fraction,
+      kappa_cell, kappa_face, Egas0, cm::ionization_zbar, cm::lr_cache, cm::lT_cache>(
+      md_base.get());
+  auto pack_base = desc_base.GetPack(md_base.get());
+
+  static const auto desc_star =
+      parthenon::MakePackDescriptor<temperature0>(md_star.get());
+  auto pack_star = desc_star.GetPack(md_star.get());
+
+  // Interior plus one ghost layer, since kappa_cell is read in the ghost layer by the
+  // face coefficients below
+  using lt = RiotUtils::LoopType<LoopConstraint::DifferentMemSpaces>;
+  auto idx_space = lt::GetIndexSpace(IndexDomain::interior, 1, pack_base.GetNBlocks(),
+                                     md_base.get(), TE::CC);
+  idx_space.template AddPerPointScratch<Real, MAX_GROUPS>(1); // atot
+  idx_space.template AddPerPointScratch<Real>(1);             // Egas
+  RiotLoop::outer(
+      idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
+        auto atot = RiotLoop::GetPerPointScratch<Real, MAX_GROUPS>(idx_range);
+        mat_helpers.CalculateMultiGroupOpacities<temperature0>(
+            idx_range, pack_base, pack_star, b, MaterialHelpers::AlphaTotMGScratch(atot));
+        auto Egas = RiotLoop::GetPerPointScratch<Real>(idx_range);
+        mat_helpers.CalculateEos<temperature0>(idx_range, pack_base, pack_star, b,
+                                               MaterialHelpers::EgasScratch(Egas));
+
+        idx_range.TeamBarrier();
+        auto Egas0v = make_var_view(idx_range, pack_base, Egas0());
+        RiotLoop::inner(idx_range, [&](const auto kji) { Egas0v(kji) = Egas(kji); });
+        for (int g = 0; g < ngroup; ++g) {
+          auto kapv = make_var_view(idx_range, pack_base, kappa_cell(g));
+          RiotLoop::inner(idx_range, [&](const auto kji) { kapv(kji) = atot(g, kji); });
         }
       });
 
@@ -208,6 +267,37 @@ parthenon::TaskStatus MultiGroupTasks<temperature>::InitializeRadiationQuantitie
           }
         });
   }
+
+  // The diffusion part of the diagonal of the stencil, sum_faces D A / (dx V), without
+  // the flux correction at fine-coarse faces
+  using ltd = RiotUtils::LoopType<>;
+  auto idx_space_d = ltd::GetIndexSpace(IndexDomain::interior, 0,
+                                        pack_matrix.GetNBlocks(), md_matrix.get(), TE::CC,
+                                        TE::NN);
+  const auto di = idx_space_d.GetDelta(X1DIR);
+  const auto dj = idx_space_d.GetDelta(X2DIR);
+  const auto dk = idx_space_d.GetDelta(X3DIR);
+  RiotLoop::outer(
+      idx_space_d, KOKKOS_LAMBDA(const ltd::idx_range_t &idx_range, const int b) {
+        auto iVol = make_var_view(idx_range, pack_matrix, TE::CC, volume());
+        for (int g = 0; g < ngroup; ++g) {
+          auto dDv = make_var_view(idx_range, pack_matrix, diag_D(g));
+          RiotLoop::inner(idx_range, [&](const auto kji) { dDv(kji) = 0.0; });
+          for (int dim = 0; dim < ndim; ++dim) {
+            const auto te = dim == 0 ? TE::F1 : (dim == 1 ? TE::F2 : TE::F3);
+            const auto d = dim == 0 ? di : (dim == 1 ? dj : dk);
+            auto Dv = make_var_view(idx_range, pack_matrix, te, D(g));
+            auto Av = make_var_view(idx_range, pack_matrix, te, face_area());
+            auto dxv = make_var_view(idx_range, pack_matrix, te, DeltaX());
+            idx_range.TeamBarrier();
+            RiotLoop::inner(idx_range, [&](const auto kji) {
+              dDv(kji) += (Dv(kji) * Av(kji) * dxv(kji) +
+                           Dv(kji + d) * Av(kji + d) * dxv(kji + d)) *
+                          iVol(kji);
+            });
+          }
+        }
+      });
   return TaskStatus::complete;
 }
 

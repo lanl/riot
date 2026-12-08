@@ -445,6 +445,12 @@ MultiGroup<temperature>::Initialize(ParameterInput *pin, StateDescriptor *materi
   auto m_dTc =
       Metadata({Metadata::Cell, Metadata::Derived, Metadata::OneCopy, OperatorSplit});
   pkg->AddField<dTc>(m_dTc);
+  pkg->AddField<Egas0>(m_dTc);
+
+  auto m_diag_D = Metadata({Metadata::Cell, Metadata::Derived, Metadata::OneCopy,
+                            Metadata::NodeMemAligned, OperatorSplit},
+                           sol_shape);
+  pkg->AddField<diag_D>(m_diag_D);
 
   // Cached geometry
   auto m_face =
@@ -540,6 +546,8 @@ TaskCollection MultiGroup<temperature>::Step(Mesh *pmesh, parthenon::SimTime &tm
     auto setup_time = timings->GetOrAddAndRegister("Setup", tl);
     setup_time->StartCollectingTasks();
     auto set_star = tl.AddTask(geometry_setup, Tasks::SaveStarState, md_base, md_star);
+    set_star = tl.AddTask(set_star, Tasks::InitializeStarQuantities, md_base, md_star,
+                          md_matrix, dt);
     auto [itl, nr_id] = tl.AddSublist(set_star, {1, nriter});
     { // Iterative tasks
       auto init = itl.AddTask(none, Tasks::InitializeRadiationQuantities, md_base,

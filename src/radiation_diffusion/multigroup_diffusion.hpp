@@ -69,6 +69,11 @@ struct MultiGroupTasks {
                 std::shared_ptr<parthenon::MeshData<Real>> md_star);
 
   static parthenon::TaskStatus
+  InitializeStarQuantities(std::shared_ptr<parthenon::MeshData<Real>> md_base,
+                           std::shared_ptr<parthenon::MeshData<Real>> md_star,
+                           std::shared_ptr<parthenon::MeshData<Real>> md_matrix, Real dt);
+
+  static parthenon::TaskStatus
   InitializeRadiationQuantities(std::shared_ptr<parthenon::MeshData<Real>> md_base,
                                 std::shared_ptr<parthenon::MeshData<Real>> md_star,
                                 std::shared_ptr<parthenon::MeshData<Real>> md_matrix,
