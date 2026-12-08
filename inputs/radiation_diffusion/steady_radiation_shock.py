@@ -152,7 +152,6 @@ def make_input():
         update_temperature=True,
         nr_tolerance=1.0e-4,
         nriter=15,
-        local_nriter=0,
         print_per_nr_step=False,
         opacity_temp_min=1.0e0,
         a_radiation=7.716e-4,
