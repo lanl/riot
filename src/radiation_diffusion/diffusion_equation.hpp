@@ -315,6 +315,9 @@ class LinearizedRadiationDiffusionEquation {
       IndexRange ib = md->GetBoundsI(cl, IndexDomain::interior);
       IndexRange jb = md->GetBoundsJ(cl, IndexDomain::interior);
       IndexRange kb = md->GetBoundsK(cl, IndexDomain::interior);
+      IndexRange ibe = md->GetBoundsI(cl, IndexDomain::entire);
+      IndexRange jbe = md->GetBoundsJ(cl, IndexDomain::entire);
+      IndexRange kbe = md->GetBoundsK(cl, IndexDomain::entire);
       const int ngroup = pack.GetSizeHost(0, var_t());
 
       const int scratch_size_in_bytes = 0;
@@ -357,6 +360,24 @@ class LinearizedRadiationDiffusionEquation {
                                        [&](const int k, const int j, const int i) {
                                          pack(b, var_t(g), k + ok, j + oj, i + oi) =
                                              -pack(b, var_t(g), k, j, i);
+                                       });
+            } else if (tot_offset > 1 && pack.IsPhysicalBoundary(b, ok, oj, oi)) {
+              // Nothing else fills the edge and corner ghosts at a physical boundary.
+              // The block smoothers read them with a zero coupling, and the solvers'
+              // vector operations, which include the ghosts, would otherwise let them
+              // grow without bound until 0 * inf gives a NaN.
+              auto ghosts = [](int offset, auto bound, auto entire) {
+                return offset < 0   ? IndexRange{entire.s, bound.s - 1}
+                       : offset > 0 ? IndexRange{bound.e + 1, entire.e}
+                                    : bound;
+              };
+              const auto kg = ghosts(ok, kb, kbe);
+              const auto jg = ghosts(oj, jb, jbe);
+              const auto ig = ghosts(oi, ib, ibe);
+              parthenon::par_for_inner(DEFAULT_INNER_LOOP_PATTERN, member, kg.s, kg.e,
+                                       jg.s, jg.e, ig.s, ig.e,
+                                       [&](const int k, const int j, const int i) {
+                                         pack(b, var_t(g), k, j, i) = 0.0;
                                        });
             }
           });
