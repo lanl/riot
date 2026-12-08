@@ -427,13 +427,15 @@ MultiGroup<temperature>::Initialize(ParameterInput *pin, StateDescriptor *materi
   pkg->AddField<sigma>(m_c);
   pkg->AddField<dSdT>(m_c);
 
-  auto m_kappa_cell = Metadata(
-      {Metadata::Cell, Metadata::Derived, Metadata::OneCopy, OperatorSplit}, sol_shape);
+  // kappa_cell and kappa_face share the node memory layout of D, so the face
+  // coefficient loop indexes all three in one memory space
+  auto m_kappa_cell = Metadata({Metadata::Cell, Metadata::Derived, Metadata::OneCopy,
+                                Metadata::NodeMemAligned, OperatorSplit},
+                               sol_shape);
   pkg->AddField<kappa_cell>(m_kappa_cell);
 
-  auto m_kappa_face = Metadata({Metadata::Face, Metadata::Derived, Metadata::OneCopy,
-                                Metadata::CellMemAligned, OperatorSplit},
-                               sol_shape);
+  auto m_kappa_face = Metadata(
+      {Metadata::Face, Metadata::Derived, Metadata::OneCopy, OperatorSplit}, sol_shape);
   pkg->AddField<kappa_face>(m_kappa_face);
 
   auto m_T0 =

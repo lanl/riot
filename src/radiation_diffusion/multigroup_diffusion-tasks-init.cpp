@@ -88,7 +88,8 @@ parthenon::TaskStatus MultiGroupTasks<temperature>::InitializeRadiationQuantitie
 
   // Interior plus one ghost layer (kappa_cell is consumed in the ghost layer by the
   // face-coefficient stencil below), matching the old RawMemoryIndexer halo of 1.
-  // The matrix fields and Egroup are node mem aligned, the material fields are not.
+  // The matrix fields, kappa_cell and Egroup are node mem aligned, the material fields
+  // are not.
   using lt = RiotUtils::LoopType<LoopConstraint::DifferentMemSpaces>;
   auto idx_space = lt::GetIndexSpace(IndexDomain::interior, 1, pack_base.GetNBlocks(),
                                      md_base.get(), TE::CC);
@@ -187,10 +188,10 @@ parthenon::TaskStatus MultiGroupTasks<temperature>::InitializeRadiationQuantitie
   // Set the diffusion coefficients on the cell faces
   for (int dim = 0; dim < ndim; ++dim) {
     const auto te = dim == 0 ? TE::F1 : (dim == 1 ? TE::F2 : TE::F3);
-    // D is not cell mem aligned, kappa_face is, and kappa_cell is a plain cell field
-    using ltf = RiotUtils::LoopType<LoopConstraint::DifferentMemSpaces>;
-    auto idx_space_f = ltf::GetIndexSpace(IndexDomain::interior, 0,
-                                          pack_base.GetNBlocks(), md_base.get(), te);
+    // D, kappa_face and kappa_cell all have the node memory layout
+    using ltf = RiotUtils::LoopType<>;
+    auto idx_space_f = ltf::GetIndexSpace(IndexDomain::interior, 0, pack_base.GetNBlocks(),
+                                          md_base.get(), te, TE::NN);
     auto dir = static_cast<parthenon::CoordinateDirection>(dim + 1);
     const auto offset = idx_space_f.GetDelta(dir);
     RiotLoop::outer(

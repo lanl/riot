@@ -247,11 +247,11 @@ The package registers the fields in the table below under the ``rmg::`` (radiati
    * - rmg::kappa_cell
      - :math:`\sigma_{t,g}`
      - :math:`N_\nu`
-     - Cell, Derived, OneCopy, OperatorSplit; cell group total opacity.
+     - Cell, Derived, OneCopy, NodeMemAligned, OperatorSplit; cell group total opacity.
    * - rmg::kappa_face
      - :math:`\sigma_{t,g}^{\text{face}}`
      - :math:`N_\nu`
-     - Face, Derived, OneCopy, CellMemAligned, OperatorSplit; face group total opacity.
+     - Face, Derived, OneCopy, OperatorSplit; face group total opacity.
    * - rmg::temperature0
      - :math:`T^{n}`
      - 1
