@@ -574,7 +574,8 @@ TaskCollection MultiGroup<temperature>::Step(Mesh *pmesh, parthenon::SimTime &tm
       solve_time->StopCollectingTasks();
 
       setup_time->StartCollectingTasks();
-      auto update = itl.AddTask(solve, Tasks::ApplyUpdate, md_star, md_u, md_base);
+      auto update = itl.AddTask(solve, Tasks::ApplyUpdate, md_star, md_u, md_base,
+                                nullptr, false);
       auto convergence = parthenon::solvers::utils::DotProduct<parthenon::TypeList<dTc>>(
           update, itl, step_change_norm.get(), md_base, md_base);
 
@@ -590,15 +591,19 @@ TaskCollection MultiGroup<temperature>::Step(Mesh *pmesh, parthenon::SimTime &tm
     auto final_time = timings->GetOrAddAndRegister("Finalize", tl);
     final_time->StartCollectingTasks();
 
-    auto local_update =
-        tl.AddTask(nr_id, Tasks::LocalSolve, md_star, md_base, dt, local_nriter);
-    auto update_fluid =
-        false ? local_update
-              : tl.AddTask(local_update, Tasks::CorrectTotalEnergy, md_base);
-
-    auto update_momentum = add_implicit_flux(tl, update_fluid);
-    update_momentum =
-        tl.AddTask(update_momentum, Tasks::UpdateRadiationMomentum, md_base, dt);
+    // The fixed flux update: the local Newton with the divergence of F^{n+1} held fixed,
+    // which makes the step conservative. It changes E and T after the last exchange.
+    auto final_flux = add_implicit_flux(tl, nr_id);
+    auto local_update = final_flux;
+    if (local_nriter > 0) {
+      local_update = tl.AddTask(final_flux, Tasks::LocalNewton, md_star, md_base, md_rhs,
+                                dt, local_nriter, LocalPivot::FixedFlux, nullptr, false);
+      local_update = AddBoundaryExchangeTasks<parthenon::BoundaryType::any>(
+          local_update, tl, md_base_comm, multilevel);
+    }
+    auto update_momentum =
+        tl.AddTask(final_flux, Tasks::UpdateRadiationMomentum, md_base, dt);
+    auto update_fluid = tl.AddTask(local_update, Tasks::CorrectTotalEnergy, md_base);
     final_time->StopCollectingTasks();
 
     // Call con2prim

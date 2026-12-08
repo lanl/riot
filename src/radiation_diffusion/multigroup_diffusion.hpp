@@ -58,6 +58,11 @@ struct MultiGroup {
 template <class temperature>
 std::shared_ptr<parthenon::solvers::SolverBase> GetSolverSptr(ParameterInput *pin);
 
+// Pivot of the cell-local (E, T) Newton step of LocalNewton. Jacobi holds the neighbour
+// E fixed, so the cell's own diffusion diagonal is part of the pivot. FixedFlux holds the
+// flux divergence fixed.
+enum class LocalPivot { Jacobi, FixedFlux };
+
 template <class temperature>
 struct MultiGroupTasks {
   // Routines in multigroup_diffusion-tasks.cpp
@@ -82,10 +87,13 @@ struct MultiGroupTasks {
   static parthenon::TaskStatus
   ApplyUpdate(std::shared_ptr<parthenon::MeshData<Real>> md_star,
               std::shared_ptr<parthenon::MeshData<Real>> md_u,
-              std::shared_ptr<parthenon::MeshData<Real>> md_base);
+              std::shared_ptr<parthenon::MeshData<Real>> md_base,
+              AllReduce<std::vector<Real>> *l1, bool add_state_sums);
   static parthenon::TaskStatus
-  LocalSolve(std::shared_ptr<parthenon::MeshData<Real>> md_star,
-             std::shared_ptr<parthenon::MeshData<Real>> md_base, Real dt, int niter);
+  LocalNewton(std::shared_ptr<parthenon::MeshData<Real>> md_star,
+              std::shared_ptr<parthenon::MeshData<Real>> md_base,
+              std::shared_ptr<parthenon::MeshData<Real>> md_scratch, Real dt, int niter,
+              LocalPivot pivot, AllReduce<std::vector<Real>> *l1, bool add_state_sums);
 
   static parthenon::TaskStatus
   CorrectTotalEnergy(std::shared_ptr<parthenon::MeshData<Real>> md_base);

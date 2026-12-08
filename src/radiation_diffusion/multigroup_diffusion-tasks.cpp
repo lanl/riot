@@ -27,6 +27,7 @@
 #include "multigroup_diffusion.hpp"
 #include "multiphysics/fill_shared_derived.hpp"
 #include "riot_utils/riot_loops.hpp"
+#include "riot_utils/riot_utils.hpp"
 #include "variables.hpp"
 
 using namespace parthenon::package::prelude;
@@ -99,11 +100,15 @@ parthenon::TaskStatus MultiGroupTasks<temperature>::SaveStarState(
   return TaskStatus::complete;
 }
 
+// Add the linear solve update to E and the linearized change to T. If l1 is not null, the
+// change is added to the L1 sums of the pass: l1 = {sum |dE|, sum E, sum |dT|, sum T},
+// where the state sums are only added if add_state_sums.
 template <class temperature>
 parthenon::TaskStatus MultiGroupTasks<temperature>::ApplyUpdate(
     std::shared_ptr<parthenon::MeshData<Real>> md_star,
     std::shared_ptr<parthenon::MeshData<Real>> md_u,
-    std::shared_ptr<parthenon::MeshData<Real>> md_base) {
+    std::shared_ptr<parthenon::MeshData<Real>> md_base, AllReduce<std::vector<Real>> *l1,
+    bool add_state_sums) {
   using namespace parthenon;
   namespace ccbulk = cell_variables::cell_averaged::bulk;
   using namespace MultiGroupVars;
@@ -122,54 +127,66 @@ parthenon::TaskStatus MultiGroupTasks<temperature>::ApplyUpdate(
 
   auto pkg = md_u->GetMeshPointer()->packages.Get("multigroup_diffusion_package");
   const int ngroup = pkg->Param<int>("ngroup");
-  const Real a = pkg->Param<Real>("a_radiation");
+  const bool update_temperature = pkg->Param<bool>("update_temperature");
 
-  using lt = RiotUtils::LoopType<>;
-  using TE = parthenon::TopologicalElement;
-  auto idx_space = lt::GetIndexSpace(IndexDomain::interior, 0, pack_u.GetNBlocks(),
-                                     md_u.get(), TE::CC);
-  RiotLoop::outer(
-      idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
-        RiotLoop::inner(idx_range, [&](const int k, const int j, const int i) {
+  using rt =
+      RiotFlatReduce::ReductionType<RiotUtils::GlobalSum<Real, Kokkos::HostSpace, 4>>;
+  auto rspace = rt::GetIndexSpace(IndexDomain::interior, pack_u.GetNBlocks(), md_u.get());
+  const auto sums = rt::four_d(
+      "MultiGroup::ApplyUpdate", rspace,
+      KOKKOS_LAMBDA(const int b, const int k, const int j, const int i,
+                    RiotUtils::array_type<Real, 4> &lsum) {
+        for (int g = 0; g < ngroup; ++g) {
+          const Real dE = pack_u(b, Egroup(g), k, j, i);
+          pack_base(b, Egroup(g), k, j, i) += dE;
+          lsum.my_array[0] += std::abs(dE);
+          lsum.my_array[1] += pack_base(b, Egroup(g), k, j, i);
+        }
+        Real &T = pack_base(b, temperature(), k, j, i);
+        const Real Told = T;
+        if (update_temperature) {
+          const Real T0 = pack_star(b, temperature0(), k, j, i);
+
+          Real fac = pack_base(b, dTc(), k, j, i);
           for (int g = 0; g < ngroup; ++g) {
-            pack_base(b, Egroup(g), k, j, i) += pack_u(b, Egroup(g), k, j, i);
+            fac += pack_u(b, Egroup(g), k, j, i) * pack_base(b, sigma(g), k, j, i);
           }
-        });
+
+          // Treat this as a logarithmic temperature update if it would push the
+          // temperature to be negative
+          if (fac < -T * 0.9) {
+            T *= exp(fac / T);
+          } else {
+            T += fac;
+          }
+          Real scale = std::max(std::abs(T - T0), 1.e-2 * T);
+          scale = std::max(scale, 1.e2);
+          pack_base(b, dTc(), k, j, i) = (T - Told) / scale;
+        }
+        lsum.my_array[2] += std::abs(T - Told);
+        lsum.my_array[3] += T;
       });
-
-  if (pkg->Param<bool>("update_temperature")) {
-    RiotLoop::outer(
-        idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
-          RiotLoop::inner(idx_range, [&](const int k, const int j, const int i) {
-            Real Told = pack_base(b, temperature(), k, j, i);
-            Real T0 = pack_star(b, temperature0(), k, j, i);
-            Real &T = pack_base(b, temperature(), k, j, i);
-
-            Real fac = pack_base(b, dTc(), k, j, i);
-            for (int g = 0; g < ngroup; ++g) {
-              fac += pack_u(b, Egroup(g), k, j, i) * pack_base(b, sigma(g), k, j, i);
-            }
-
-            // Treat this as a logarithmic temperature update if it would push the
-            // temperature to be negative
-            if (fac < -T * 0.9) {
-              T *= exp(fac / T);
-            } else {
-              T += fac;
-            }
-            Real scale = std::max(std::abs(T - T0), 1.e-2 * T);
-            scale = std::max(scale, 1.e2);
-            pack_base(b, dTc(), k, j, i) = std::pow((T - Told) / scale, 1);
-          });
-        });
+  if (l1 != nullptr) {
+    Kokkos::fence();
+    for (int n = 0; n < 4; ++n)
+      if (add_state_sums || n % 2 == 0) l1->val[n] += sums.my_array[n];
   }
   return TaskStatus::complete;
 }
 
+// Cell-local Newton iterations on the (E, T) equations of the step,
+//   E - E^n - S(T, E) + div(dtcl F) = 0,  Egas(T) - Egas(T^n) + sum_g S_g(T, E) = 0,
+// with dtcl F^{n+1} read from the (flux corrected) Egroup fluxes. With the Jacobi pivot
+// the flux is from the E at entry, Ehat, and the neighbour E is held fixed, so the
+// divergence moves with the cell's own E as div + Dg (E - Ehat). With the FixedFlux
+// pivot the divergence is held fixed. If l1 is not null, the change over the iterations
+// is added to the L1 sums of the pass (see ApplyUpdate).
 template <class temperature>
-parthenon::TaskStatus MultiGroupTasks<temperature>::LocalSolve(
+parthenon::TaskStatus MultiGroupTasks<temperature>::LocalNewton(
     std::shared_ptr<parthenon::MeshData<Real>> md_star,
-    std::shared_ptr<parthenon::MeshData<Real>> md_base, Real dt, int niter) {
+    std::shared_ptr<parthenon::MeshData<Real>> md_base,
+    std::shared_ptr<parthenon::MeshData<Real>> md_scratch, Real dt, int niter,
+    LocalPivot pivot, AllReduce<std::vector<Real>> *l1, bool add_state_sums) {
 
   using namespace parthenon;
   using namespace MultiGroupVars;
@@ -180,53 +197,65 @@ parthenon::TaskStatus MultiGroupTasks<temperature>::LocalSolve(
   namespace ccmat = cell_variables::cell_averaged::mat;
   namespace cm = cell_variables::material_averaged;
 
+  if (niter < 1) return TaskStatus::complete;
+
   auto pmesh = md_base->GetMeshPointer();
   const int ndim = pmesh->ndim;
 
   auto pkg = pmesh->packages.Get("multigroup_diffusion_package");
-  const bool flux_limit = pkg->Param<bool>("flux_limit");
-  const Real a = pkg->Param<Real>("a_radiation");
   const Real c_light = pkg->Param<Real>("c_light");
   const int ngroup = pkg->Param<int>("ngroup");
   const bool update_temperature = pkg->Param<bool>("update_temperature");
-  const auto group_energies_in_K = pkg->Param<ParArray1D<Real>>("group_energies_in_K");
 
   MaterialHelpers mat_helpers(pmesh, "multigroup_diffusion_package", temperature());
   SourceHelper source_helper(pmesh, dt);
 
   static const auto desc_base = parthenon::MakePackDescriptor<
       temperature, ccbulk::internal_energy, ccbulk::rho, ccmat::rho, cm::rho,
-      ccmat::volume_fraction, Egroup, Fgroup, kappa_cell, kappa_face, dTc, dSdT,
-      face_area, volume, cm::ionization_zbar, cm::lr_cache, cm::lT_cache>(md_base.get());
+      ccmat::volume_fraction, Egroup, dTc, dSdT, diag_D, Egas0, face_area, volume,
+      cm::ionization_zbar, cm::lr_cache, cm::lT_cache>(md_base.get(), {},
+                                                        {PDOpt::WithFluxes});
   auto pack_base = desc_base.GetPack(md_base.get());
 
   static const auto desc_star =
       parthenon::MakePackDescriptor<temperature0, Egroup>(md_star.get());
   auto pack_star = desc_star.GetPack(md_star.get());
 
+  // E and T at entry, Ehat in md_scratch and T in dTc
+  static const auto desc_scr = parthenon::MakePackDescriptor<Egroup>(md_scratch.get());
+  auto pack_scr = desc_scr.GetPack(md_scratch.get());
+
   const Real dtcl = dt * c_light;
+  const bool jacobi = pivot == LocalPivot::Jacobi;
+
+  using ltc = RiotUtils::LoopType<>;
+  auto cell_space = ltc::GetIndexSpace(IndexDomain::interior, 0, pack_base.GetNBlocks(),
+                                       md_base.get(), TE::CC);
+  if (jacobi || l1 != nullptr) {
+    RiotLoop::outer(
+        cell_space, KOKKOS_LAMBDA(const ltc::idx_range_t &idx_range, const int b) {
+          RiotLoop::inner(idx_range, [&](const int k, const int j, const int i) {
+            for (int g = 0; g < ngroup; ++g)
+              pack_scr(b, Egroup(g), k, j, i) = pack_base(b, Egroup(g), k, j, i);
+            pack_base(b, dTc(), k, j, i) = pack_base(b, temperature(), k, j, i);
+          });
+        });
+  }
 
   // Egroup, dSdT and the geometry are node mem aligned, the material fields are not
   using lt = RiotUtils::LoopType<LoopConstraint::DifferentMemSpaces>;
   auto idx_space = lt::GetIndexSpace(IndexDomain::interior, 0, pack_base.GetNBlocks(),
                                      md_base.get(), TE::CC);
-  idx_space.template AddPerPointScratch<Real, MAX_GROUPS>(5); // aa, daadT, atot, S, dSdt
-  idx_space.template AddPerPointScratch<Real>(4);             // denom, Egas, Egas0, RT
+  idx_space.template AddPerPointScratch<Real, MAX_GROUPS>(4); // aa, daadT, S, dSdt
+  idx_space.template AddPerPointScratch<Real>(2);             // denom, Egas
   for (int iter = 0; iter < niter; ++iter) {
     RiotLoop::outer(
         idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
-          const auto &coords = pack_base.GetCoordinates(b);
-
           auto aa = RiotLoop::GetPerPointScratch<Real, MAX_GROUPS>(idx_range);
           auto daadT = RiotLoop::GetPerPointScratch<Real, MAX_GROUPS>(idx_range);
-          auto atot = RiotLoop::GetPerPointScratch<Real, MAX_GROUPS>(idx_range);
           mat_helpers.CalculateMultiGroupOpacities<temperature>(
               idx_range, pack_base, pack_base, b, MaterialHelpers::AlphaAbsMGScratch(aa),
-              MaterialHelpers::AlphaTotMGScratch(atot),
               MaterialHelpers::dAlphaAbsMGdTScratch(daadT));
-          mat_helpers.CalculateMultiGroupOpacities<temperature0>(
-              idx_range, pack_base, pack_star, b,
-              MaterialHelpers::AlphaTotMGScratch(atot));
 
           auto S = RiotLoop::GetPerPointScratch<Real, MAX_GROUPS>(idx_range);
           auto dSdt = RiotLoop::GetPerPointScratch<Real, MAX_GROUPS>(idx_range);
@@ -240,13 +269,6 @@ parthenon::TaskStatus MultiGroupTasks<temperature>::LocalSolve(
                                                 MaterialHelpers::CvScratch(denom),
                                                 MaterialHelpers::EgasScratch(Egas));
 
-          auto Egas0 = RiotLoop::GetPerPointScratch<Real>(idx_range);
-          mat_helpers.CalculateEos<temperature0>(idx_range, pack_base, pack_star, b,
-                                                 MaterialHelpers::EgasScratch(Egas0));
-
-          // RT, denom accumulation, the first Egroup correction, the temperature update,
-          // and the final Egroup correction are all cell-local, so they fuse into one
-          // inner pass over (k, j, i).
           idx_range.TeamBarrier();
           RiotLoop::inner(idx_range, [&](const int k, const int j, const int i) {
             const Real AreaX1p = pack_base(b, TE::F1, face_area(), k, j, i + 1);
@@ -257,51 +279,71 @@ parthenon::TaskStatus MultiGroupTasks<temperature>::LocalSolve(
             const Real AreaX3m = pack_base(b, TE::F3, face_area(), k, j, i);
             const Real iVol = pack_base(b, volume(), k, j, i);
 
-            Real RT = Egas(k, j, i) - Egas0(k, j, i);
+            Real RT = Egas(k, j, i) - pack_base(b, Egas0(), k, j, i);
             for (int g = 0; g < ngroup; ++g) {
-              // Calculate the residual for this group
-              Real REg = pack_base(b, Egroup(g), k, j, i) -
-                         pack_star(b, Egroup(g), k, j, i) - S(g, k, j, i);
-              Real flux_div{0.0};
-              flux_div += dtcl *
-                          (pack_base(b, TE::F1, Fgroup(g), k, j, i + 1) * AreaX1p -
-                           pack_base(b, TE::F1, Fgroup(g), k, j, i) * AreaX1m) *
-                          iVol;
-              flux_div +=
-                  dtcl *
-                  (pack_base(b, TE::F2, Fgroup(g), k, j + (ndim > 1), i) * AreaX2p -
-                   pack_base(b, TE::F2, Fgroup(g), k, j, i) * AreaX2m) *
-                  iVol;
-              flux_div +=
-                  dtcl *
-                  (pack_base(b, TE::F3, Fgroup(g), k + (ndim > 2), j, i) * AreaX3p -
-                   pack_base(b, TE::F3, Fgroup(g), k, j, i) * AreaX3m) *
-                  iVol;
-              REg += flux_div;
+              Real &E = pack_base(b, Egroup(g), k, j, i);
+              Real div = AreaX1p * pack_base.flux(b, X1DIR, Egroup(g), k, j, i + 1) -
+                         AreaX1m * pack_base.flux(b, X1DIR, Egroup(g), k, j, i);
+              if (ndim > 1)
+                div += AreaX2p * pack_base.flux(b, X2DIR, Egroup(g), k, j + 1, i) -
+                       AreaX2m * pack_base.flux(b, X2DIR, Egroup(g), k, j, i);
+              if (ndim > 2)
+                div += AreaX3p * pack_base.flux(b, X3DIR, Egroup(g), k + 1, j, i) -
+                       AreaX3m * pack_base.flux(b, X3DIR, Egroup(g), k, j, i);
+              Real REg = E - pack_star(b, Egroup(g), k, j, i) - S(g, k, j, i) + div * iVol;
+
+              const Real Dg = jacobi ? pack_base(b, diag_D(g), k, j, i) : 0.0;
+              if (jacobi) REg += Dg * (E - pack_scr(b, Egroup(g), k, j, i));
 
               // Contribute to the temperature residual and denominator
               const Real tau = dtcl * aa(g, k, j, i);
-              RT += S(g, k, j, i) + tau / (1.0 + tau) * REg;
-              denom(k, j, i) += dSdt(g, k, j, i) / (1.0 + tau);
+              const Real ag = 1.0 + tau + Dg;
+              RT += S(g, k, j, i) + tau / ag * REg;
+              denom(k, j, i) += dSdt(g, k, j, i) * (1.0 + Dg) / ag;
+              dSdt(g, k, j, i) /= ag;
 
               // Add the first correction to Egroup
-              pack_base(b, Egroup(g), k, j, i) -= REg / (1.0 + tau);
+              E -= REg / ag;
             }
 
-            const Real dT = -RT / denom(k, j, i);
-            Real &T = pack_base(b, temperature(), k, j, i);
-            if (dT < -T * 0.9) {
-              T *= exp(dT / T);
-            } else {
-              T += dT;
-            }
+            if (update_temperature) {
+              const Real dT = -RT / denom(k, j, i);
+              Real &T = pack_base(b, temperature(), k, j, i);
+              if (dT < -T * 0.9) {
+                T *= exp(dT / T);
+              } else {
+                T += dT;
+              }
 
-            for (int g = 0; g < ngroup; ++g) {
-              const Real tau = dtcl * aa(g, k, j, i);
-              pack_base(b, Egroup(g), k, j, i) += dSdt(g, k, j, i) / (1.0 + tau) * dT;
+              for (int g = 0; g < ngroup; ++g) {
+                pack_base(b, Egroup(g), k, j, i) += dSdt(g, k, j, i) * dT;
+              }
             }
           });
         });
+  }
+
+  if (l1 != nullptr) {
+    using rt =
+        RiotFlatReduce::ReductionType<RiotUtils::GlobalSum<Real, Kokkos::HostSpace, 4>>;
+    auto rspace =
+        rt::GetIndexSpace(IndexDomain::interior, pack_base.GetNBlocks(), md_base.get());
+    const auto sums = rt::four_d(
+        "MultiGroup::LocalNewton", rspace,
+        KOKKOS_LAMBDA(const int b, const int k, const int j, const int i,
+                      RiotUtils::array_type<Real, 4> &lsum) {
+          for (int g = 0; g < ngroup; ++g) {
+            lsum.my_array[0] += std::abs(pack_base(b, Egroup(g), k, j, i) -
+                                         pack_scr(b, Egroup(g), k, j, i));
+            lsum.my_array[1] += pack_base(b, Egroup(g), k, j, i);
+          }
+          lsum.my_array[2] +=
+              std::abs(pack_base(b, temperature(), k, j, i) - pack_base(b, dTc(), k, j, i));
+          lsum.my_array[3] += pack_base(b, temperature(), k, j, i);
+        });
+    Kokkos::fence();
+    for (int n = 0; n < 4; ++n)
+      if (add_state_sums || n % 2 == 0) l1->val[n] += sums.my_array[n];
   }
   return TaskStatus::complete;
 }
