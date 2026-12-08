@@ -291,7 +291,7 @@ MultiGroup<temperature>::Initialize(ParameterInput *pin, StateDescriptor *materi
                            "diffusion/nonlinear_schedule must be a string of L and J");
   pkg->AddParam<>("nonlinear_schedule", nonlinear_schedule);
 
-  int nriter = pin->GetOrAddInteger("diffusion", "nriter", 3,
+  int nriter = pin->GetOrAddInteger("diffusion", "nriter", 20,
                                     "Maximum number of non-linear passes.");
   pkg->AddParam<>("nriter", nriter);
   int jacobi_nriter = pin->GetOrAddInteger(

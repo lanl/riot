@@ -127,7 +127,7 @@ Radiation diffusion is enabled with ``multigroup_diffusion`` ``= true`` in the 
      - Stages of a non-linear pass: ``L`` is a global linearized solve, ``J`` a cell-local Newton relaxation with the neighbours held fixed.
    * - nriter
      - int
-     - ``3``
+     - ``20``
      - Maximum number of non-linear passes.
    * - nr_convergence
      - string
