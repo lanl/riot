@@ -14,6 +14,8 @@
 #define RADIATION_DIFFUSION_DIFFUSION_EQUATION_HPP_
 // This file was made in part with generative AI.
 
+#include <type_traits>
+
 #include <parthenon/package.hpp>
 #include <singularity-eos/eos/eos.hpp>
 #include <utils/constants.hpp>
@@ -355,6 +357,10 @@ class LinearizedRadiationDiffusionEquation {
     }
     return TaskStatus::complete;
   }
+
+  // A is the divergence of the fluxes divided by the cell volume, and the fluxes are
+  // symmetric if both cells of a face use the same diffusion coefficient
+  bool FluxesAreSymmetric() const { return std::is_same_v<Dlo_t, Dup_t>; }
 
   // Add tasks to calculate the result of the matrix A (which is implicitly defined by
   // this class) being applied to md_in and stored in md_out
