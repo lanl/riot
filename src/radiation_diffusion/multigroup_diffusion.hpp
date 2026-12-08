@@ -56,7 +56,8 @@ struct MultiGroup {
 
 // Routines in mutigroup_diffusion-solvers.cpp
 template <class temperature>
-std::shared_ptr<parthenon::solvers::SolverBase> GetSolverSptr(ParameterInput *pin);
+std::shared_ptr<parthenon::solvers::SolverBase> GetSolverSptr(ParameterInput *pin,
+                                                              StateDescriptor *pkg);
 
 // Pivot of the cell-local (E, T) Newton step of LocalNewton. Jacobi holds the neighbour
 // E fixed, so the cell's own diffusion diagonal is part of the pivot. FixedFlux holds the

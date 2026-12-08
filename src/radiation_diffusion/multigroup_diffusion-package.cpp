@@ -390,7 +390,7 @@ MultiGroup<temperature>::Initialize(ParameterInput *pin, StateDescriptor *materi
   std::vector<int> sol_shape{ngroup};
 
   std::shared_ptr<parthenon::solvers::SolverBase> solver =
-      GetSolverSptr<temperature>(pin);
+      GetSolverSptr<temperature>(pin, pkg.get());
   solver->initial_guess_is_zero = true;
   pkg->AddParam<>("solver", solver);
 
@@ -527,6 +527,8 @@ TaskCollection MultiGroup<temperature>::Step(Mesh *pmesh, parthenon::SimTime &tm
   // The L1 change of a pass, {sum |dE|, sum E, sum |dT|, sum T}
   auto step_change_l1 = std::make_shared<AllReduce<std::vector<Real>>>();
   step_change_l1->val.resize(4);
+  const bool energy_tol = pkg->Param<bool>("linear_tolerance_energy");
+  auto energy_norm = std::make_shared<AllReduce<Real>>();
   // Set by Completion if the step did not converge in nriter passes
   auto step_unconverged = std::make_shared<bool>(false);
 
@@ -586,6 +588,24 @@ TaskCollection MultiGroup<temperature>::Step(Mesh *pmesh, parthenon::SimTime &tm
     auto set_star = tl.AddTask(geometry_setup, Tasks::SaveStarState, md_base, md_star);
     set_star = tl.AddTask(set_star, Tasks::InitializeStarQuantities, md_base, md_star,
                           md_matrix, dt);
+    if (energy_tol) {
+      // The step's linear absolute tolerance, eps * rms(E^n)
+      auto e2 = parthenon::solvers::utils::DotProduct<parthenon::TypeList<Egroup>>(
+          set_star, tl, energy_norm.get(), md_star, md_star);
+      set_star = tl.AddTask(
+          TaskQualifier::once_per_region | TaskQualifier::local_sync, e2,
+          // e2 is held by value since the task list runs after Step returns
+          [](std::shared_ptr<AllReduce<Real>> e2, std::shared_ptr<Real> abs_tol,
+             std::shared_ptr<Real> rel_tol, Real eps, Real nelements) {
+            *abs_tol = eps * std::sqrt(e2->val / nelements);
+            *rel_tol = 0.0;
+            return TaskStatus::complete;
+          },
+          energy_norm, pkg->Param<std::shared_ptr<Real>>("linear_abs_tol"),
+          pkg->Param<std::shared_ptr<Real>>("linear_rel_tol"),
+          pkg->Param<Real>("linear_energy_tolerance"),
+          static_cast<Real>(pmesh->GetTotalCells() * pkg->Param<int>("ngroup")));
+    }
     // dtcl F^{n+1} in the Egroup fluxes of md_base: the diffusive flux (with the
     // refinement boundary gradient fix) plus the lagged momentum term, flux corrected once
     auto add_implicit_flux = [&](TaskList &list, TaskID dep) {
