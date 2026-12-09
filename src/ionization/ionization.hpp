@@ -71,8 +71,12 @@ TaskStatus CalculateIonThermalDiffusionCoefficient(MeshData<Real> *md_base,
                                                    MeshData<Real> *md, Real dt);
 
 template <TransportSpecies Species>
-TaskStatus UpdateStateFromConduction(MeshData<Real> *md_base, MeshData<Real> *md_u,
-                                     const Real dt);
+TaskStatus UpdateTemperatureFromConduction(MeshData<Real> *md_base,
+                                           MeshData<Real> *md_u, const Real dt);
+
+template <TransportSpecies Species>
+TaskStatus UpdateEnergyFromConductionFlux(MeshData<Real> *md_base,
+                                          MeshData<Real> *md_flux_divergence);
 
 template <TransportSpecies Species>
 TaskStatus SetLocal(MeshData<Real> *md, MeshData<Real> *md_out);
