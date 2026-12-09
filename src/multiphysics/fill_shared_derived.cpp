@@ -58,7 +58,7 @@ KOKKOS_INLINE_FUNCTION void FillAZCacheBlock(const IdxRange_t &idx_range, const 
     const bool needs = eosm.template NeedsLambda<MeanAtomicMass>() ||
                        eosm.template NeedsLambda<MeanAtomicNumber>();
 
-    if (p.active) {
+    if (needs) {
       auto pv_n = RiotLoop::make_sparse_pack_view(idx_range, v, n);
       const int eos_id = p.eos_from_matid(mat_id) + phase_id;
 
