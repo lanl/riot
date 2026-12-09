@@ -20,6 +20,7 @@
 
 #include <singularity-eos/eos/eos.hpp>
 
+#include "ionization/ionization_base.hpp"
 #include "riot_pgen/pgen.hpp"
 
 namespace conduction_analytic {
@@ -66,7 +67,7 @@ void ProblemGenerator(MeshBlock *pmb, ParameterInput *pin) {
   const int ny = pin->GetInteger("conduction_analytic", "ny");
   const int nz = pin->GetInteger("conduction_analytic", "nz");
   const auto &ionization_options = pmb->packages.Get("ionization");
-  const Real Ke = ionization_options->Param<Real>("electron_conductivity");
+  const bool fully_ionized = ionization_options->Param<bool>("fully_ionized");
 
   const Mesh *pmesh = pmb->pmy_mesh;
   const parthenon::RegionSize &mesh_size = pmesh->mesh_size;
@@ -99,20 +100,13 @@ void ProblemGenerator(MeshBlock *pmb, ParameterInput *pin) {
         const Real dy = coords.Dxf<parthenon::X2DIR>(j);
         const Real dz = coords.Dxf<parthenon::X3DIR>(k);
 
-        // EoS parameters, lambdas and electron specific heat
+        // EoS parameters and lambdas
         const Real abar = ion_eos[mat_id].MeanAtomicMass();
-        const Real zbar = ion_eos[mat_id].MeanAtomicNumber();
+        const Real znuc = ion_eos[mat_id].MeanAtomicNumber();
         const int eos_id = eos_from_matid(mat_id);
         auto &eose = electron_eos(eos_id);
         auto &eosi = ion_eos(eos_id);
         RiotEOS::LambdaIndexerMulti<decltype(v)> lambda(v, 0, k, j, i);
-        // specific heat of electrons - should be constant so just pass any
-        // temperature
-        const Real cve =
-            eose.SpecificHeatFromDensityTemperature(rho0, 1., lambda[mat_id]);
-
-        // diffusion coefficient
-        const Real D = Ke / (rho0 * cve);
 
         // density and vol frac
         v(0, ccmat::rho(0), k, j, i) = rho0;
@@ -121,13 +115,14 @@ void ProblemGenerator(MeshBlock *pmb, ParameterInput *pin) {
         // electron temperature - Fourier mode
         // solution at t=0
         const Real Te = constant + cell_average_solution(x, y, z, dx, dy, dz, kx, ky, kz,
-                                                         beta, D, 0.);
+                                                         beta, 0.0, 0.0);
         v(0, ccbulk::electron_temperature(), k, j, i) = Te;
         // set Ti = Te
         const Real Ti = Te;
         v(0, ccbulk::temperature(), k, j, i) = Ti;
 
-        // assume fully ionized
+        Real zbar;
+        Ionization::ComputeIonizationState(abar, znuc, rho0, Te, zbar, fully_ionized);
         const Real ne = rho0 / abar / 1.66054e-24 * zbar;
         v(0, ccbulk::electron_number_density(), k, j, i) = ne;
         v(0, ccmat::ionization_zbar(mat_id), k, j, i) = rho0 * zbar;
@@ -203,6 +198,7 @@ void UserWorkAfterLoop(Mesh *pmesh, ParameterInput *pin, parthenon::SimTime &tm)
   const int nz = pin->GetInteger("conduction_analytic", "nz");
   const auto &ionization_options = pmesh->packages.Get("ionization");
   const Real Ke = ionization_options->Param<Real>("electron_conductivity");
+  const bool fully_ionized = ionization_options->Param<bool>("fully_ionized");
 
   const parthenon::RegionSize &mesh_size = pmesh->mesh_size;
   const Real dx1_mesh = (mesh_size.xmax(X1DIR) - mesh_size.xmin(X1DIR));
@@ -241,7 +237,7 @@ void UserWorkAfterLoop(Mesh *pmesh, ParameterInput *pin, parthenon::SimTime &tm)
         const int eos_id = eos_from_matid(mat_id);
         auto &eose = electron_eos(eos_id);
         auto &eosi = ion_eos(eos_id);
-        RiotEOS::LambdaIndexerMulti<decltype(v)> lambda(v, 0, k, j, i);
+        RiotEOS::LambdaIndexerMulti<decltype(v)> lambda(v, b, k, j, i);
 
         // specific heat of electrons - should be constant so just pass any
         // temperature
@@ -256,20 +252,21 @@ void UserWorkAfterLoop(Mesh *pmesh, ParameterInput *pin, parthenon::SimTime &tm)
 
         // Numerical solution
         const Real Te_num = v(b, ccbulk::electron_temperature(), k, j, i);
-        const Real Te_initial =
-            constant +
-            cell_average_solution(x, y, z, dx, dy, dz, kx, ky, kz, beta, D, 0.0);
+        const Real Te_initial = constant + cell_average_solution(x, y, z, dx, dy, dz, kx,
+                                                                 ky, kz, beta, D, 0.0);
+        Real zbar_initial;
+        Ionization::ComputeIonizationState(eosi.MeanAtomicMass(), eosi.MeanAtomicNumber(),
+                                           rho0, Te_initial, zbar_initial, fully_ionized);
+        RiotEOS::LambdaIndexerSimple initial_lambda(zbar_initial);
         const Real electron_energy_initial =
-            rho0 * eose.InternalEnergyFromDensityTemperature(rho0, Te_initial,
-                                                              lambda[mat_id]);
-        const Real ion_energy_initial =
-            rho0 * eosi.InternalEnergyFromDensityTemperature(rho0, Te_initial,
-                                                              lambda[mat_id]);
+            rho0 *
+            eose.InternalEnergyFromDensityTemperature(rho0, Te_initial, initial_lambda);
+        const Real ion_energy_initial = rho0 * eosi.InternalEnergyFromDensityTemperature(
+                                                   rho0, Te_initial, initial_lambda);
 
         // Compute errors
         rsum.my_array[0] += vol * std::abs(Te_true - Te_num);
-        rsum.my_array[1] +=
-            vol * v(b, ccbulk::electron_internal_energy(), k, j, i);
+        rsum.my_array[1] += vol * v(b, ccbulk::electron_internal_energy(), k, j, i);
         rsum.my_array[2] += vol * electron_energy_initial;
         rsum.my_array[3] += vol * v(b, ccbulk::total_material_energy(), k, j, i);
         rsum.my_array[4] += vol * (electron_energy_initial + ion_energy_initial);
@@ -312,9 +309,8 @@ void UserWorkAfterLoop(Mesh *pmesh, ParameterInput *pin, parthenon::SimTime &tm)
       if ((pfile = std::fopen(fname.c_str(), "w")) == nullptr) {
         PARTHENON_FAIL("Error output file could not be opened");
       }
-      std::fprintf(pfile,
-                   "# Nx1  Nx2  Nx3   Ncycle  Te-L1       Electron-Energy  "
-                   "Total-Energy");
+      std::fprintf(pfile, "# Nx1  Nx2  Nx3   Ncycle  Te-L1       Electron-Energy  "
+                          "Total-Energy");
       std::fprintf(pfile, "\n");
     }
 
@@ -322,8 +318,8 @@ void UserWorkAfterLoop(Mesh *pmesh, ParameterInput *pin, parthenon::SimTime &tm)
     std::fprintf(pfile, "%04d", pmesh->mesh_size.nx(X1DIR));
     std::fprintf(pfile, "  %04d", pmesh->mesh_size.nx(X2DIR));
     std::fprintf(pfile, "  %04d", pmesh->mesh_size.nx(X3DIR));
-    std::fprintf(pfile, "  %05d  %e  %e  %e", tm.ncycle, final_err,
-                 electron_energy_err, total_energy_err);
+    std::fprintf(pfile, "  %05d  %e  %e  %e", tm.ncycle, final_err, electron_energy_err,
+                 total_energy_err);
     std::fprintf(pfile, "\n");
     std::fclose(pfile);
   }
