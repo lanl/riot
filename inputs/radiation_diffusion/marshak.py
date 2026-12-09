@@ -146,9 +146,8 @@ def make_input():
     riot.input(
         "diffusion",
         update_temperature=True,
-        nr_tolerance=1.0e-3,
+        nr_tolerance=1.0e-5,
         nriter=20,
-        local_nriter=0,
         print_per_nr_step=False,
         opacity_temp_min=0.0,
         boundary_condition="constant_temperature",

@@ -14,6 +14,8 @@
 #define RADIATION_DIFFUSION_DIFFUSION_EQUATION_HPP_
 // This file was made in part with generative AI.
 
+#include <type_traits>
+
 #include <parthenon/package.hpp>
 #include <singularity-eos/eos/eos.hpp>
 #include <utils/constants.hpp>
@@ -52,10 +54,10 @@ CalculateFluxes(std::shared_ptr<parthenon::MeshData<Real>> &md_mat,
 
   for (int dim = 0; dim < ndim; ++dim) {
     const auto te = dim == 0 ? TE::F1 : (dim == 1 ? TE::F2 : TE::F3);
-    // The diffusion coefficient arrays are cell mem aligned
+    // All fields of the linear solve have the node memory layout
     using lt = RiotUtils::LoopType<>;
-    auto idx_space =
-        lt::GetIndexSpace(IndexDomain::interior, 0, pack.GetNBlocks(), md.get(), te);
+    auto idx_space = lt::GetIndexSpace(IndexDomain::interior, 0, pack.GetNBlocks(),
+                                       md.get(), te, TE::NN);
 
     const auto dir = static_cast<parthenon::CoordinateDirection>(dim + 1);
     auto offset = idx_space.GetDelta(dir);
@@ -103,7 +105,7 @@ FluxMultiplyMatrix(std::shared_ptr<parthenon::MeshData<Real>> &md_mat,
   using TE = parthenon::TopologicalElement;
   using lt = RiotUtils::LoopType<>;
   auto idx_space = lt::GetIndexSpace(IndexDomain::interior, 0, pack_in.GetNBlocks(),
-                                     md_in.get(), TE::CC);
+                                     md_in.get(), TE::CC, TE::NN);
   const auto di = idx_space.GetDelta(X1DIR);
   const auto dj = idx_space.GetDelta(X2DIR);
   const auto dk = idx_space.GetDelta(X3DIR);
@@ -155,7 +157,7 @@ CalculateLocalLinear(std::shared_ptr<parthenon::MeshData<Real>> &md_mat,
 
   using lt = RiotUtils::LoopType<>;
   auto idx_space = lt::GetIndexSpace(IndexDomain::interior, 0, pack_mat.GetNBlocks(),
-                                     md_mat.get(), TE::CC);
+                                     md_mat.get(), TE::CC, TE::NN);
   RiotLoop::outer(
       idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
         for (int g = 0; g < ngroup; ++g) {
@@ -244,6 +246,19 @@ CorrectRefinementBoundaryFluxes(std::shared_ptr<parthenon::MeshData<Real>> &md) 
   return TaskStatus::complete;
 }
 
+// Make the fluxes of md conservative at fine-coarse faces, by replacing the coarse side
+// fluxes with the restricted fine fluxes. There is nothing to do on two-level composite
+// multigrid grids.
+inline parthenon::TaskID
+AddFluxCorrectionTasks(parthenon::TaskList &tl, parthenon::TaskID depends_on,
+                       std::shared_ptr<parthenon::MeshData<Real>> &md) {
+  if (md->grid.type() == parthenon::GridType::two_level_composite) return depends_on;
+  auto start_flxcor = tl.AddTask(depends_on, parthenon::StartReceiveFluxCorrections, md);
+  auto send_flxcor = tl.AddTask(depends_on, parthenon::LoadAndSendFluxCorrections, md);
+  auto recv_flxcor = tl.AddTask(send_flxcor, parthenon::ReceiveFluxCorrections, md);
+  return tl.AddTask(recv_flxcor, parthenon::SetFluxCorrections, md);
+}
+
 template <class var_t>
 inline parthenon::TaskID
 AddFluxContribution(parthenon::TaskList &tl, parthenon::TaskID depends_on,
@@ -251,14 +266,8 @@ AddFluxContribution(parthenon::TaskList &tl, parthenon::TaskID depends_on,
                     std::shared_ptr<parthenon::MeshData<Real>> &md_in,
                     std::shared_ptr<parthenon::MeshData<Real>> &md_out,
                     const Real fac = 1.0) {
-  auto flux_res = depends_on;
-  if (!(md_in->grid.type() == parthenon::GridType::two_level_composite)) {
-    auto start_flxcor =
-        tl.AddTask(flux_res, parthenon::StartReceiveFluxCorrections, md_in);
-    auto send_flxcor = tl.AddTask(flux_res, parthenon::LoadAndSendFluxCorrections, md_in);
-    auto recv_flxcor = tl.AddTask(send_flxcor, parthenon::ReceiveFluxCorrections, md_in);
-    flux_res = tl.AddTask(recv_flxcor, parthenon::SetFluxCorrections, md_in);
-  }
+  // Only the leaf grid is flux corrected; this adds no tasks on two-level composite grids
+  auto flux_res = AddFluxCorrectionTasks(tl, depends_on, md_in);
   return tl.AddTask(flux_res, FluxMultiplyMatrix<var_t>, md_mat, md_in, md_out, fac);
 }
 
@@ -268,7 +277,7 @@ inline parthenon::TaskStatus Scale(std::shared_ptr<parthenon::MeshData<Real>> &m
   using namespace parthenon;
   const int ndim = md->GetMeshPointer()->ndim;
 
-  auto desc = parthenon::MakePackDescriptor<var_t>(md.get());
+  static auto desc = parthenon::MakePackDescriptor<var_t>(md.get());
   auto pack = desc.GetPack(md.get());
   auto pack_matrix = desc.GetPack(md_matrix.get());
   if (pack.GetNBlocks() == 0) return TaskStatus::complete;
@@ -297,15 +306,19 @@ class LinearizedRadiationDiffusionEquation {
     using namespace parthenon;
     const int ndim = md->GetMeshPointer()->ndim;
 
-    std::set<PDOpt> opts{};
-    if (coarse) opts.emplace(PDOpt::Coarse);
-    auto desc = parthenon::MakePackDescriptor<var_t>(md.get(), {}, opts);
+    static auto desc_same = parthenon::MakePackDescriptor<var_t>(md.get());
+    static auto desc_coarse =
+        parthenon::MakePackDescriptor<var_t>(md.get(), {}, {PDOpt::Coarse});
+    const auto &desc = coarse ? desc_coarse : desc_same;
     auto pack = desc.GetPack(md.get(), GetBlockSelector::OnPhysicalBoundary());
     if (pack.GetNBlocks() > 0) {
       CellLevel cl = coarse ? CellLevel::coarse : CellLevel::same;
       IndexRange ib = md->GetBoundsI(cl, IndexDomain::interior);
       IndexRange jb = md->GetBoundsJ(cl, IndexDomain::interior);
       IndexRange kb = md->GetBoundsK(cl, IndexDomain::interior);
+      IndexRange ibe = md->GetBoundsI(cl, IndexDomain::entire);
+      IndexRange jbe = md->GetBoundsJ(cl, IndexDomain::entire);
+      IndexRange kbe = md->GetBoundsK(cl, IndexDomain::entire);
       const int ngroup = pack.GetSizeHost(0, var_t());
 
       const int scratch_size_in_bytes = 0;
@@ -349,11 +362,33 @@ class LinearizedRadiationDiffusionEquation {
                                          pack(b, var_t(g), k + ok, j + oj, i + oi) =
                                              -pack(b, var_t(g), k, j, i);
                                        });
+            } else if (tot_offset > 1 && pack.IsPhysicalBoundary(b, ok, oj, oi)) {
+              // Nothing else fills the edge and corner ghosts at a physical boundary.
+              // The block smoothers read them with a zero coupling, and the solvers'
+              // vector operations, which include the ghosts, would otherwise let them
+              // grow without bound until 0 * inf gives a NaN.
+              auto ghosts = [](int offset, auto bound, auto entire) {
+                return offset < 0   ? IndexRange{entire.s, bound.s - 1}
+                       : offset > 0 ? IndexRange{bound.e + 1, entire.e}
+                                    : bound;
+              };
+              const auto kg = ghosts(ok, kb, kbe);
+              const auto jg = ghosts(oj, jb, jbe);
+              const auto ig = ghosts(oi, ib, ibe);
+              parthenon::par_for_inner(DEFAULT_INNER_LOOP_PATTERN, member, kg.s, kg.e,
+                                       jg.s, jg.e, ig.s, ig.e,
+                                       [&](const int k, const int j, const int i) {
+                                         pack(b, var_t(g), k, j, i) = 0.0;
+                                       });
             }
           });
     }
     return TaskStatus::complete;
   }
+
+  // A is the divergence of the fluxes divided by the cell volume, and the fluxes are
+  // symmetric if both cells of a face use the same diffusion coefficient
+  bool FluxesAreSymmetric() const { return std::is_same_v<Dlo_t, Dup_t>; }
 
   // Add tasks to calculate the result of the matrix A (which is implicitly defined by
   // this class) being applied to md_in and stored in md_out
@@ -390,7 +425,7 @@ class LinearizedRadiationDiffusionEquation {
     using TE = parthenon::TopologicalElement;
     using lt = RiotUtils::LoopType<LoopConstraint::NoGhost>;
     auto idx_space = lt::GetIndexSpace(IndexDomain::interior, 0, pack.GetNBlocks(),
-                                       md_mat.get(), TE::CC);
+                                       md_mat.get(), TE::CC, TE::NN);
     RiotLoop::outer(
         idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
           const auto &coords = pack.GetCoordinates(b);

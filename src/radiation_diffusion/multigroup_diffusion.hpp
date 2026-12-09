@@ -56,17 +56,35 @@ struct MultiGroup {
 
 // Routines in mutigroup_diffusion-solvers.cpp
 template <class temperature>
-std::shared_ptr<parthenon::solvers::SolverBase> GetSolverSptr(ParameterInput *pin);
+std::shared_ptr<parthenon::solvers::SolverBase> GetSolverSptr(ParameterInput *pin,
+                                                              StateDescriptor *pkg);
+parthenon::TaskID
+AddLinearToleranceTasks(parthenon::TaskList &tl, parthenon::TaskID dep,
+                        std::shared_ptr<parthenon::MeshData<Real>> &md_star,
+                        StateDescriptor *pkg);
+
+// Pivot of the cell-local (E, T) Newton step of LocalNewton. Jacobi holds the neighbour
+// E fixed, so the cell's own diffusion diagonal is part of the pivot. FixedFlux holds the
+// flux divergence fixed.
+enum class LocalPivot { Jacobi, FixedFlux };
 
 template <class temperature>
 struct MultiGroupTasks {
   // Routines in multigroup_diffusion-tasks.cpp
-  static parthenon::TaskStatus Completion(std::shared_ptr<AllReduce<Real>> step_norm,
-                                          Mesh *pmesh, int partition);
+  static parthenon::TaskStatus
+  Completion(std::shared_ptr<AllReduce<Real>> step_norm,
+             std::shared_ptr<AllReduce<std::vector<Real>>> step_l1,
+             std::shared_ptr<bool> step_unconverged, std::shared_ptr<int> passes,
+             Mesh *pmesh, int partition);
 
   static parthenon::TaskStatus
   SaveStarState(std::shared_ptr<parthenon::MeshData<Real>> md,
                 std::shared_ptr<parthenon::MeshData<Real>> md_star);
+
+  static parthenon::TaskStatus
+  InitializeStarQuantities(std::shared_ptr<parthenon::MeshData<Real>> md_base,
+                           std::shared_ptr<parthenon::MeshData<Real>> md_star,
+                           std::shared_ptr<parthenon::MeshData<Real>> md_matrix, Real dt);
 
   static parthenon::TaskStatus
   InitializeRadiationQuantities(std::shared_ptr<parthenon::MeshData<Real>> md_base,
@@ -77,26 +95,46 @@ struct MultiGroupTasks {
   static parthenon::TaskStatus
   ApplyUpdate(std::shared_ptr<parthenon::MeshData<Real>> md_star,
               std::shared_ptr<parthenon::MeshData<Real>> md_u,
-              std::shared_ptr<parthenon::MeshData<Real>> md_base);
+              std::shared_ptr<parthenon::MeshData<Real>> md_base,
+              AllReduce<std::vector<Real>> *l1, bool add_state_sums);
   static parthenon::TaskStatus
-  LocalSolve(std::shared_ptr<parthenon::MeshData<Real>> md_star,
-             std::shared_ptr<parthenon::MeshData<Real>> md_base, Real dt, int niter);
+  LocalNewton(std::shared_ptr<parthenon::MeshData<Real>> md_star,
+              std::shared_ptr<parthenon::MeshData<Real>> md_base,
+              std::shared_ptr<parthenon::MeshData<Real>> md_scratch, Real dt, int niter,
+              LocalPivot pivot, AllReduce<std::vector<Real>> *l1, bool add_state_sums);
+
+  // Volume sums of the step's energy balance, see diffusion/energy_diag_file. Uses dTc as
+  // scratch.
+  static parthenon::TaskStatus
+  EnergyDiagnostic(std::shared_ptr<parthenon::MeshData<Real>> md_star,
+                   std::shared_ptr<parthenon::MeshData<Real>> md_base,
+                   AllReduce<std::vector<Real>> *sums);
 
   static parthenon::TaskStatus
   CorrectTotalEnergy(std::shared_ptr<parthenon::MeshData<Real>> md_base);
 
+  // The extrapolated initial guess, see diffusion/initial_guess
   static parthenon::TaskStatus
-  SetLaggedRadiationMomentumFlux(std::shared_ptr<parthenon::MeshData<Real>> md_star,
+  SaveStepChange(std::shared_ptr<parthenon::MeshData<Real>> md_star,
+                 std::shared_ptr<parthenon::MeshData<Real>> md_base);
+  static parthenon::TaskStatus
+  ApplyInitialGuess(std::shared_ptr<parthenon::MeshData<Real>> md_base, Real ratio);
+
+  static parthenon::TaskStatus
+  AddLaggedRadiationMomentumFlux(std::shared_ptr<parthenon::MeshData<Real>> md_star,
                                  std::shared_ptr<parthenon::MeshData<Real>> md_base,
                                  Real dt);
 
   static parthenon::TaskStatus
-  UpdateRadiationMomentum(std::shared_ptr<parthenon::MeshData<Real>> md_star,
-                          std::shared_ptr<parthenon::MeshData<Real>> md_base, Real dt);
+  UpdateRadiationMomentum(std::shared_ptr<parthenon::MeshData<Real>> md_base, Real dt);
 
   static parthenon::TaskStatus
   InitializeGeometry(std::shared_ptr<parthenon::MeshData<Real>> &md_mat);
 };
+
+// Print the task timings of the diffusion step and the Parthenon solver task timings on
+// rank 0, if diffusion/report_timings is set
+void ReportTimings(Mesh *pmesh);
 } // namespace RadiationDiffusion
 
 #endif // RADIATION_DIFFUSION_MULTIGROUP_DIFFUSION_HPP_

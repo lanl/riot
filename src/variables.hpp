@@ -303,8 +303,13 @@ VARIABLE_FACE(rmg, kappa_face, false);      // ngroups
 VARIABLE_VECTOR(rmg, diag_loc, false, 1);   // ngroups
 VARIABLE_VECTOR(rmg, sigma, false, 1);      // ngroups
 VARIABLE_VECTOR(rmg, dSdT, false, 1);       // ngroups
+VARIABLE_VECTOR(rmg, diag_D, false, 1);     // ngroups, diffusion part of the diagonal
 VARIABLE_SCALAR(rmg, dTc, false);
 VARIABLE_SCALAR(rmg, temperature0, false);
+VARIABLE_SCALAR(rmg, Egas0, false);
+VARIABLE_VECTOR(rmg, dlogE_prev, false,
+                1);                      // ngroups, log(E^{n+1} / E^n) of the last step
+VARIABLE_SCALAR(rmg, dlogT_prev, false); // log(T^{n+1} / T^n) of the last step
 VARIABLE_FACE(rmg, face_area, false);
 VARIABLE_SCALAR(rmg, volume, false);
 VARIABLE_FACE(rmg, DeltaX, false);

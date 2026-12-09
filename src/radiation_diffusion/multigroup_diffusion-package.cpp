@@ -14,10 +14,14 @@
 
 // C++ includes
 #include <cmath>
+#include <cstdio>
+#include <fstream>
+#include <iomanip>
 #include <limits>
 
 // Parthenon includes
 #include <bvals/boundary_conditions_generic.hpp>
+#include <solvers/solver_base.hpp>
 
 // Riot includes
 #include "hydro/hydro.hpp"
@@ -274,21 +278,102 @@ MultiGroup<temperature>::Initialize(ParameterInput *pin, StateDescriptor *materi
   pkg->AddParam<>("diff_rho_min", diff_rho_min);
   pkg->AddParam<>("diff_temp_min", diff_temp_min);
 
-  int nriter = pin->GetOrAddInteger("diffusion", "nriter", 3,
-                                    "Maximum number of Newton-Raphson iterations.");
+  // Each non-linear pass runs the tokens of the schedule in order: L is a Newton step
+  // (the global linearized solve), J is a non-linear Jacobi pass (the cell-local Newton
+  // step with the neighbour E held fixed)
+  std::string nonlinear_schedule = pin->GetOrAddString(
+      "diffusion", "nonlinear_schedule", "LJ",
+      "Tokens of each non-linear pass: L (global linearized solve) and J (non-linear "
+      "Jacobi pass).");
+  PARTHENON_REQUIRE_THROWS(!nonlinear_schedule.empty() &&
+                               nonlinear_schedule.find_first_not_of("LJ") ==
+                                   std::string::npos,
+                           "diffusion/nonlinear_schedule must be a string of L and J");
+  pkg->AddParam<>("nonlinear_schedule", nonlinear_schedule);
+
+  int nriter = pin->GetOrAddInteger("diffusion", "nriter", 20,
+                                    "Maximum number of non-linear passes.");
   pkg->AddParam<>("nriter", nriter);
+  int jacobi_nriter = pin->GetOrAddInteger(
+      "diffusion", "jacobi_nriter", 1, "Number of local Newton iterations per J token.");
+  pkg->AddParam<>("jacobi_nriter", jacobi_nriter);
   int local_nriter = pin->GetOrAddInteger(
-      "diffusion", "local_nriter", 0, "Number of zone-local Newton-Raphson iterations.");
+      "diffusion", "local_nriter", 1,
+      "Number of local Newton iterations of the final fixed flux update (0 turns it "
+      "off).");
   pkg->AddParam<>("local_nriter", local_nriter);
 
-  Real nr_tolerance = pin->GetOrAddReal("diffusion", "nr_tolerance", 1.e-5,
-                                        "Tolerance for Newton-Raphson convergence.");
+  // residual: the relative L1 change of E and T over a pass, max(sum |dE| / sum E,
+  // sum |dT| / sum T). dT: the L2 norm of the scaled temperature change of the Newton
+  // step.
+  const std::string nr_convergence =
+      pin->GetOrAddString("diffusion", "nr_convergence", "residual", {"residual", "dT"},
+                          "Non-linear convergence test, residual or dT.");
+  PARTHENON_REQUIRE_THROWS(nr_convergence == "residual" ||
+                               nonlinear_schedule.find('J') == std::string::npos,
+                           "diffusion/nr_convergence=dT needs a schedule of L only");
+  pkg->AddParam<>("nr_convergence_residual", nr_convergence == "residual");
+  // pass: the residual test is on the change over the whole pass. last: only on the
+  // change of the pass's last token (with LJ, the non-linear Jacobi update after the
+  // linear solve).
+  const std::string nr_test = pin->GetOrAddString(
+      "diffusion", "nr_test", "last", {"pass", "last"},
+      "Change the residual test measures: the whole pass or its last token.");
+  pkg->AddParam<>("nr_test_last", nr_test == "last");
+
+  // extrapolate: start the step from E and T advanced by the last step's diffusion
+  // change, scaled by dt / dt_prev, in log space (and by at most a factor of 2)
+  const std::string initial_guess = pin->GetOrAddString(
+      "diffusion", "initial_guess", "extrapolate", {"none", "extrapolate"},
+      "Initial guess of the step's E and T.");
+  pkg->AddParam<>("initial_guess_extrapolate", initial_guess == "extrapolate");
+  pkg->AddParam<>("dt_prev", Real(0.0), true);
+
+  Real nr_tolerance = pin->GetOrAddReal("diffusion", "nr_tolerance", 1.e-6,
+                                        "Tolerance for non-linear convergence.");
   pkg->AddParam<>("nr_tolerance", nr_tolerance);
 
   bool print_per_nr_step =
       pin->GetOrAddBoolean("diffusion", "print_per_nr_step", false,
                            "Print Newton-Raphson convergence to screen.");
   pkg->AddParam<>("print_per_nr_step", print_per_nr_step);
+
+  // Diagnostic files, written by rank 0. The streams are null when a file is not asked
+  // for.
+  auto open_file = [](const std::string &name, const std::string &header) {
+    std::shared_ptr<std::ofstream> out;
+    if (name.empty() || parthenon::Globals::my_rank != 0) return out;
+    out = std::make_shared<std::ofstream>(name);
+    PARTHENON_REQUIRE_THROWS(out->is_open(), "Could not open " + name);
+    *out << header;
+    return out;
+  };
+  const std::string history_file = pin->GetOrAddString(
+      "diffusion", "history_file", "",
+      "If non-empty, one line per non-linear pass: the L1 changes of E and T, the L2 "
+      "dT change (dT test only) and the step's linear iterations so far.");
+  pkg->AddParam<>("history_stream",
+                  open_file(history_file, "# ncycle time dt pass l1_dE l1_dT l2_dT "
+                                          "linear_iterations converged\n"));
+  // The L1 sums of a pass are only reduced if the residual test or the history file
+  // needs them. This is set on every rank; the stream is only open on rank 0.
+  pkg->AddParam<>("reduce_l1", nr_convergence == "residual" || !history_file.empty());
+  const std::string energy_diag_file = pin->GetOrAddString(
+      "diffusion", "energy_diag_file", "",
+      "If non-empty, one line per step of volume sums: Egas(T^{n+1}) - eint, "
+      "Egas(T^{n+1}) - Egas(T^n), the change of Erad, the net outflow dt c A F, "
+      "sum |Egas(T^{n+1}) - Egas(T^n)| and the total Egas + Erad. The balance is "
+      "degas + derad + outflow.");
+  pkg->AddParam<>("energy_diag_stream",
+                  open_file(energy_diag_file, "# ncycle time dt deint degas derad "
+                                              "outflow exchange total\n"));
+  pkg->AddParam<>("energy_diag", !energy_diag_file.empty());
+
+  // Reducers of the step. Each AllReduce dups MPI_COMM_WORLD on construction and
+  // disconnects it on destruction, both collective, so they persist across steps.
+  pkg->AddParam<>("step_change_norm", std::make_shared<AllReduce<Real>>());
+  pkg->AddParam<>("step_change_l1", std::make_shared<AllReduce<std::vector<Real>>>());
+  pkg->AddParam<>("energy_sums", std::make_shared<AllReduce<std::vector<Real>>>());
 
   pkg->AddParam<>("TimingAccumulatorDict",
                   std::make_shared<TimingAccumulatorDictionary>());
@@ -359,7 +444,7 @@ MultiGroup<temperature>::Initialize(ParameterInput *pin, StateDescriptor *materi
   std::vector<int> sol_shape{ngroup};
 
   std::shared_ptr<parthenon::solvers::SolverBase> solver =
-      GetSolverSptr<temperature>(pin);
+      GetSolverSptr<temperature>(pin, pkg.get());
   solver->initial_guess_is_zero = true;
   pkg->AddParam<>("solver", solver);
 
@@ -367,6 +452,7 @@ MultiGroup<temperature>::Initialize(ParameterInput *pin, StateDescriptor *materi
                   parthenon::Params::Mutability::Mutable);
   pkg->AddParam<int>("step_solver_iterations", 0, parthenon::Params::Mutability::Mutable);
   pkg->AddParam<int>("step_newt_iterations", 0, parthenon::Params::Mutability::Mutable);
+  pkg->AddParam<int>("unconverged_steps", 0, parthenon::Params::Mutability::Mutable);
 
   bool report_timings =
       pin->GetOrAddBoolean("diffusion", "report_timings", false,
@@ -387,11 +473,14 @@ MultiGroup<temperature>::Initialize(ParameterInput *pin, StateDescriptor *materi
   static const parthenon::MetadataFlag OperatorSplit =
       Metadata::GetOrAddFlag(riot::metadata::OperatorSplit);
 
-  auto m_egroup =
-      Metadata({Metadata::Cell, Metadata::Independent, Metadata::FillGhost,
-                Metadata::WithFluxes, Metadata::GMGRestrict, Metadata::CommunicateOne,
-                Metadata::GMGProlongate, OperatorSplit},
-               sol_shape);
+  // The fields of the linear solve are node mem aligned (cell fields) or not cell mem
+  // aligned (face fields), so they share one memory layout and the A x kernels vectorize
+  // with D an exchangeable face field.
+  std::vector<MetadataFlag> egroup_flags{
+      Metadata::Cell,           Metadata::Independent, Metadata::FillGhost,
+      Metadata::WithFluxes,     Metadata::GMGRestrict, Metadata::GMGProlongate,
+      Metadata::NodeMemAligned, OperatorSplit};
+  auto m_egroup = Metadata(egroup_flags, sol_shape);
   m_egroup.RegisterRefinementOps<ProlongatePiecewiseConstant, RestrictAverage>();
   pkg->AddField<Egroup>(m_egroup);
 
@@ -401,27 +490,36 @@ MultiGroup<temperature>::Initialize(ParameterInput *pin, StateDescriptor *materi
   m_fgroup.RegisterRefinementOps<ProlongatePiecewiseConstant, RestrictAverage>();
   pkg->AddField<Fgroup>(m_fgroup);
 
+  // Not cell mem aligned, so that the ghosts can be exchanged for the block local
+  // smoothers
   auto m_D = Metadata({Metadata::Independent, Metadata::OneCopy, Metadata::Face,
-                       Metadata::GMGRestrict, Metadata::CellMemAligned, OperatorSplit},
+                       Metadata::GMGRestrict, Metadata::FillGhost, OperatorSplit},
                       sol_shape);
   m_D.RegisterRefinementOps<ProlongateSharedLinear, RestrictAverage>();
   pkg->AddField<D>(m_D);
 
   auto m_c = Metadata({Metadata::Independent, Metadata::OneCopy, Metadata::Cell,
-                       Metadata::GMGRestrict, OperatorSplit},
+                       Metadata::GMGRestrict, Metadata::NodeMemAligned, OperatorSplit},
                       sol_shape);
   m_c.RegisterRefinementOps<ProlongateSharedLinear, RestrictAverage>();
-  pkg->AddField<diag_loc>(m_c);
+  auto m_dloc = Metadata({Metadata::Independent, Metadata::OneCopy, Metadata::Cell,
+                          Metadata::GMGRestrict, Metadata::FillGhost,
+                          Metadata::NodeMemAligned, OperatorSplit},
+                         sol_shape);
+  m_dloc.RegisterRefinementOps<ProlongateSharedLinear, RestrictAverage>();
+  pkg->AddField<diag_loc>(m_dloc);
   pkg->AddField<sigma>(m_c);
   pkg->AddField<dSdT>(m_c);
 
-  auto m_kappa_cell = Metadata(
-      {Metadata::Cell, Metadata::Derived, Metadata::OneCopy, OperatorSplit}, sol_shape);
+  // kappa_cell and kappa_face share the node memory layout of D, so the face
+  // coefficient loop indexes all three in one memory space
+  auto m_kappa_cell = Metadata({Metadata::Cell, Metadata::Derived, Metadata::OneCopy,
+                                Metadata::NodeMemAligned, OperatorSplit},
+                               sol_shape);
   pkg->AddField<kappa_cell>(m_kappa_cell);
 
-  auto m_kappa_face = Metadata({Metadata::Face, Metadata::Derived, Metadata::OneCopy,
-                                Metadata::CellMemAligned, OperatorSplit},
-                               sol_shape);
+  auto m_kappa_face = Metadata(
+      {Metadata::Face, Metadata::Derived, Metadata::OneCopy, OperatorSplit}, sol_shape);
   pkg->AddField<kappa_face>(m_kappa_face);
 
   auto m_T0 =
@@ -431,14 +529,37 @@ MultiGroup<temperature>::Initialize(ParameterInput *pin, StateDescriptor *materi
   auto m_dTc =
       Metadata({Metadata::Cell, Metadata::Derived, Metadata::OneCopy, OperatorSplit});
   pkg->AddField<dTc>(m_dTc);
+  pkg->AddField<Egas0>(m_dTc);
+
+  // The diffusion part of the stencil diagonal, sum_faces D A / (dx V), set once per step
+  // by InitializeStarQuantities. It is the neighbour coupling the Jacobi pivot of
+  // LocalNewton (the 'J' token) folds into the cell's own diagonal.
+  auto m_diag_D = Metadata({Metadata::Cell, Metadata::Derived, Metadata::OneCopy,
+                            Metadata::NodeMemAligned, OperatorSplit},
+                           sol_shape);
+  pkg->AddField<diag_D>(m_diag_D);
+
+  // The last step's change for the extrapolated initial guess, carried across steps and
+  // remeshes
+  if (pkg->Param<bool>("initial_guess_extrapolate")) {
+    auto m_prev = Metadata(
+        {Metadata::Cell, Metadata::Independent, Metadata::OneCopy, OperatorSplit},
+        sol_shape);
+    m_prev.RegisterRefinementOps<ProlongatePiecewiseConstant, RestrictAverage>();
+    pkg->AddField<dlogE_prev>(m_prev);
+    auto m_prev_t = Metadata(
+        {Metadata::Cell, Metadata::Independent, Metadata::OneCopy, OperatorSplit});
+    m_prev_t.RegisterRefinementOps<ProlongatePiecewiseConstant, RestrictAverage>();
+    pkg->AddField<dlogT_prev>(m_prev_t);
+  }
 
   // Cached geometry
-  auto m_face = Metadata({Metadata::Face, Metadata::Derived, Metadata::OneCopy,
-                          Metadata::CellMemAligned, OperatorSplit});
+  auto m_face =
+      Metadata({Metadata::Face, Metadata::Derived, Metadata::OneCopy, OperatorSplit});
   pkg->AddField<face_area>(m_face);
   pkg->AddField<DeltaX>(m_face);
-  auto m_cell =
-      Metadata({Metadata::Cell, Metadata::Derived, Metadata::OneCopy, OperatorSplit});
+  auto m_cell = Metadata({Metadata::Cell, Metadata::Derived, Metadata::OneCopy,
+                          Metadata::NodeMemAligned, OperatorSplit});
   pkg->AddField<volume>(m_cell);
 
   return pkg;
@@ -464,13 +585,37 @@ TaskCollection MultiGroup<temperature>::Step(Mesh *pmesh, parthenon::SimTime &tm
 
   const int nriter = pkg->Param<int>("nriter");
   const int local_nriter = pkg->Param<int>("local_nriter");
+  const int jacobi_nriter = pkg->Param<int>("jacobi_nriter");
+  const auto &schedule = pkg->Param<std::string>("nonlinear_schedule");
+  const bool dT_test = !pkg->Param<bool>("nr_convergence_residual");
+  const bool test_last = pkg->Param<bool>("nr_test_last");
+  const bool extrapolate = pkg->Param<bool>("initial_guess_extrapolate");
+  // dt_prev is 0 before the first step, which turns the extrapolation off
+  const Real dt_prev = pkg->Param<Real>("dt_prev");
+  const Real guess_ratio = (extrapolate && dt_prev > 0.0) ? dt / dt_prev : 0.0;
+  if (extrapolate) pkg->UpdateParam("dt_prev", dt);
   pkg->UpdateParam("sim_time", tm);
 
   const int num_partitions = pmesh->DefaultNumPartitions();
 
   TaskCollection tc;
   TaskRegion &region = tc.AddRegion(num_partitions);
-  auto step_change_norm = std::make_shared<AllReduce<Real>>();
+  auto step_change_norm =
+      pkg->Param<std::shared_ptr<AllReduce<Real>>>("step_change_norm");
+  // The L1 change of a pass, {sum |dE|, sum E, sum |dT|, sum T}
+  auto step_change_l1 =
+      pkg->Param<std::shared_ptr<AllReduce<std::vector<Real>>>>("step_change_l1");
+  step_change_l1->val.assign(4, 0.0);
+  const bool track_l1 = pkg->Param<bool>("reduce_l1");
+  auto *l1 = track_l1 ? step_change_l1.get() : nullptr;
+  // Set by Completion if the step did not converge in nriter passes
+  auto step_unconverged = std::make_shared<bool>(false);
+  // Energy balance sums of the step, see EnergyDiagnostic
+  auto energy_stream = pkg->Param<std::shared_ptr<std::ofstream>>("energy_diag_stream");
+  const bool energy_diag = pkg->Param<bool>("energy_diag");
+  auto energy_sums =
+      pkg->Param<std::shared_ptr<AllReduce<std::vector<Real>>>>("energy_sums");
+  energy_sums->val.assign(6, 0.0);
 
   bool multilevel = pmesh->multilevel;
 
@@ -526,56 +671,145 @@ TaskCollection MultiGroup<temperature>::Step(Mesh *pmesh, parthenon::SimTime &tm
     auto setup_time = timings->GetOrAddAndRegister("Setup", tl);
     setup_time->StartCollectingTasks();
     auto set_star = tl.AddTask(geometry_setup, Tasks::SaveStarState, md_base, md_star);
+    set_star = tl.AddTask(set_star, Tasks::InitializeStarQuantities, md_base, md_star,
+                          md_matrix, dt);
+    set_star = AddLinearToleranceTasks(tl, set_star, md_star, pkg.get());
+    if (guess_ratio > 0.0) {
+      set_star = tl.AddTask(set_star, Tasks::ApplyInitialGuess, md_base, guess_ratio);
+      set_star = AddBoundaryExchangeTasks<parthenon::BoundaryType::any>(
+          set_star, tl, md_base_comm, multilevel);
+    }
+    // dtcl F^{n+1} in the Egroup fluxes of md_base: the diffusive flux (with the
+    // refinement boundary gradient fix) plus the lagged momentum term, flux corrected
+    // once
+    auto add_implicit_flux = [&](TaskList &list, TaskID dep) {
+      auto id = list.AddTask(dep, CalculateFluxes<Egroup, D, D>, md_matrix, md_base);
+      id = list.AddTask(id, CorrectRefinementBoundaryFluxes<Egroup>, md_base);
+      id = list.AddTask(id, Tasks::AddLaggedRadiationMomentumFlux, md_star, md_base, dt);
+      return AddFluxCorrectionTasks(list, id, md_base);
+    };
     auto [itl, nr_id] = tl.AddSublist(set_star, {1, nriter});
     { // Iterative tasks
-      auto init = itl.AddTask(none, Tasks::InitializeRadiationQuantities, md_base,
-                              md_star, md_matrix, md_rhs, dt);
-      init = itl.AddTask(init, CalculateFluxes<Egroup, D, D>, md_matrix, md_base);
-      init = itl.AddTask(init, CorrectRefinementBoundaryFluxes<Egroup>, md_base);
-      init = AddFluxContribution<Egroup>(itl, init, md_matrix, md_base, md_rhs, -1.0);
-      init =
-          itl.AddTask(init, Tasks::SetLaggedRadiationMomentumFlux, md_star, md_base, dt);
-      init = AddFluxContribution<Egroup>(itl, init, md_matrix, md_base, md_rhs, -1.0);
-      setup_time->StopCollectingTasks();
+      auto passes = std::make_shared<int>(0);
+      auto prev = itl.AddTask(
+          TaskQualifier::once_per_region | TaskQualifier::local_sync, none,
+          [](AllReduce<std::vector<Real>> *l1) {
+            if (l1 != nullptr)
+              for (auto &v : l1->val)
+                v = 0.0;
+            return TaskStatus::complete;
+          },
+          l1);
+      for (std::size_t t = 0; t < schedule.size(); ++t) {
+        const bool last = t + 1 == schedule.size();
+        auto *l1_tok = (last || !test_last) ? l1 : nullptr;
+        // Every token starts from E and T with current ghosts
+        if (t > 0)
+          prev = AddBoundaryExchangeTasks<parthenon::BoundaryType::any>(
+              prev, itl, md_base_comm, multilevel);
+        if (schedule[t] == 'J') {
+          auto jac = add_implicit_flux(itl, prev);
+          prev = itl.AddTask(jac, Tasks::LocalNewton, md_star, md_base, md_rhs, dt,
+                             jacobi_nriter, LocalPivot::Jacobi, l1_tok, last);
+        } else {
+          // The 'L' token: the global linearized solve
+          auto init = itl.AddTask(prev, Tasks::InitializeRadiationQuantities, md_base,
+                                  md_star, md_matrix, md_rhs, dt);
+          init = add_implicit_flux(itl, init);
+          init = itl.AddTask(init, FluxMultiplyMatrix<Egroup>, md_matrix, md_base, md_rhs,
+                             -1.0);
+          setup_time->StopCollectingTasks();
 
-      auto solve_setup_time = timings->GetOrAddAndRegister("Solve Setup", itl);
-      solve_setup_time->StartCollectingTasks();
-      auto init_mat = solver->AddSetupTasks(itl, init, partition, pmesh);
-      solve_setup_time->StopCollectingTasks();
-      auto solve_time = timings->GetOrAddAndRegister("Solve", itl);
-      solve_time->StartCollectingTasks();
-      auto solve = solver->AddTasks(itl, init_mat, partition, pmesh);
-      solve_time->StopCollectingTasks();
+          auto solve_setup_time = timings->GetOrAddAndRegister("Solve Setup", itl);
+          solve_setup_time->StartCollectingTasks();
+          auto init_mat = solver->AddSetupTasks(itl, init, partition, pmesh);
+          solve_setup_time->StopCollectingTasks();
+          auto solve_time = timings->GetOrAddAndRegister("Solve", itl);
+          solve_time->StartCollectingTasks();
+          auto solve = solver->AddTasks(itl, init_mat, partition, pmesh);
+          solve_time->StopCollectingTasks();
 
-      setup_time->StartCollectingTasks();
-      auto update = itl.AddTask(solve, Tasks::ApplyUpdate, md_star, md_u, md_base);
-      auto convergence = parthenon::solvers::utils::DotProduct<parthenon::TypeList<dTc>>(
-          update, itl, step_change_norm.get(), md_base, md_base);
+          setup_time->StartCollectingTasks();
+          auto count = itl.AddTask(
+              TaskQualifier::once_per_region, solve,
+              [](StateDescriptor *pkg, parthenon::solvers::SolverBase *solver) {
+                *pkg->MutableParam<int>("step_solver_iterations") +=
+                    solver->GetFinalIterations();
+                return TaskStatus::complete;
+              },
+              pkg.get(), solver.get());
+          prev = itl.AddTask(solve | count, Tasks::ApplyUpdate, md_star, md_u, md_base,
+                             l1_tok, last);
+          if (dT_test)
+            prev = parthenon::solvers::utils::DotProduct<parthenon::TypeList<dTc>>(
+                prev, itl, step_change_norm.get(), md_base, md_base);
+        }
+      }
+      if (track_l1) {
+        auto start = itl.AddTask(TaskQualifier::once_per_region, prev,
+                                 &AllReduce<std::vector<Real>>::StartReduce, l1, MPI_SUM);
+        prev = itl.AddTask(TaskQualifier::once_per_region | TaskQualifier::local_sync,
+                           start, &AllReduce<std::vector<Real>>::CheckReduce, l1);
+      }
 
       auto comm = AddBoundaryExchangeTasks<parthenon::BoundaryType::any>(
-          convergence, itl, md_base_comm, multilevel);
+          prev, itl, md_base_comm, multilevel);
       auto sync = itl.AddTask(TaskQualifier::local_sync, comm,
                               []() { return TaskStatus::complete; });
       auto check = itl.AddTask(TaskQualifier::completion, sync, Tasks::Completion,
-                               step_change_norm, pmesh, partition);
+                               step_change_norm, step_change_l1, step_unconverged, passes,
+                               pmesh, partition);
       setup_time->StopCollectingTasks();
     }
 
     auto final_time = timings->GetOrAddAndRegister("Finalize", tl);
     final_time->StartCollectingTasks();
 
-    auto local_update =
-        tl.AddTask(nr_id, Tasks::LocalSolve, md_star, md_base, dt, local_nriter);
-    auto update_fluid =
-        false ? local_update
-              : tl.AddTask(local_update, Tasks::CorrectTotalEnergy, md_base);
-
+    // The fixed flux update: the local Newton with the divergence of F^{n+1} held fixed,
+    // which makes the step conservative. It changes E and T after the last exchange.
+    auto final_flux = add_implicit_flux(tl, nr_id);
+    auto local_update = final_flux;
+    if (local_nriter > 0) {
+      // After an unconverged step it would be an explicit diffusion update, which is
+      // unstable in optically thin cells, so it is skipped
+      local_update = tl.AddTask(final_flux, [=]() {
+        if (*step_unconverged) return TaskStatus::complete;
+        return Tasks::LocalNewton(md_star, md_base, md_rhs, dt, local_nriter,
+                                  LocalPivot::FixedFlux, nullptr, false);
+      });
+      local_update = AddBoundaryExchangeTasks<parthenon::BoundaryType::any>(
+          local_update, tl, md_base_comm, multilevel);
+    }
     auto update_momentum =
-        tl.AddTask(update_fluid, CalculateFluxes<Egroup, D, D>, md_matrix, md_base);
-    update_momentum =
-        tl.AddTask(update_momentum, CorrectRefinementBoundaryFluxes<Egroup>, md_base);
-    update_momentum =
-        tl.AddTask(update_momentum, Tasks::UpdateRadiationMomentum, md_star, md_base, dt);
+        tl.AddTask(final_flux, Tasks::UpdateRadiationMomentum, md_base, dt);
+    if (energy_diag) {
+      auto ediag =
+          tl.AddTask(TaskQualifier::local_sync, local_update, Tasks::EnergyDiagnostic,
+                     md_star, md_base, energy_sums.get());
+      auto start = tl.AddTask(TaskQualifier::once_per_region, ediag,
+                              &AllReduce<std::vector<Real>>::StartReduce,
+                              energy_sums.get(), MPI_SUM);
+      auto reduce =
+          tl.AddTask(TaskQualifier::once_per_region | TaskQualifier::local_sync, start,
+                     &AllReduce<std::vector<Real>>::CheckReduce, energy_sums.get());
+      local_update = tl.AddTask(
+          TaskQualifier::once_per_region, reduce,
+          [](std::shared_ptr<std::ofstream> out,
+             std::shared_ptr<AllReduce<std::vector<Real>>> sums, SimTime tm) {
+            if (out) {
+              *out << tm.ncycle << std::scientific << std::setprecision(12) << " "
+                   << tm.time << " " << tm.dt;
+              for (const Real v : sums->val)
+                *out << " " << v;
+              *out << std::endl;
+            }
+            return TaskStatus::complete;
+          },
+          energy_stream, energy_sums, tm);
+    }
+    if (extrapolate)
+      local_update = tl.AddTask(local_update, Tasks::SaveStepChange, md_star, md_base);
+    auto update_fluid = tl.AddTask(local_update, Tasks::CorrectTotalEnergy, md_base);
     final_time->StopCollectingTasks();
 
     // Call con2prim
@@ -680,8 +914,7 @@ template <class temperature>
 AmrTag MultiGroup<temperature>::CheckRefinement(MeshBlockData<Real> *rc) {
   namespace ccbulk = cell_variables::cell_averaged::bulk;
   using namespace MultiGroupVars;
-  static const auto desc =
-      parthenon::MakePackDescriptor<temperature, ccbulk::rho, Egroup>(rc);
+  static const auto desc = parthenon::MakePackDescriptor<temperature, ccbulk::rho>(rc);
   auto pack = desc.GetPack(rc);
   auto pmesh = rc->GetMeshPointer();
 
@@ -747,6 +980,27 @@ AmrTag MultiGroup<temperature>::CheckRefinement(MeshBlockData<Real> *rc) {
 
   if (minmax.max_val > amr_threshold) return AmrTag::refine;
   return AmrTag::derefine;
+}
+
+void ReportTimings(Mesh *pmesh) {
+  if (!pmesh->packages.AllPackages().count("multigroup_diffusion_package")) return;
+  auto pkg = pmesh->packages.Get("multigroup_diffusion_package");
+  if (parthenon::Globals::my_rank != 0 || !pkg->Param<bool>("report_timings")) return;
+  // Task timings are only collected on rank 0 and include the fences around each task
+  auto timings = pkg->Param<std::shared_ptr<parthenon::TimingAccumulatorDictionary>>(
+      "TimingAccumulatorDict");
+  printf("\nRadiation diffusion task timings on rank 0 (s)\n");
+  for (const auto &[label, acc] : *timings)
+    printf("  %-40s %12.6f\n", label.c_str(), acc->GetTotalTime());
+  // With the calls, and the time between the end of the previous task and the start of
+  // each (the scheduling overhead)
+  printf("\nParthenon solver task timings on rank 0 (s, calls, scheduling s)\n");
+  for (const auto &[label, acc] : parthenon::solvers::SolverBase::solver_timings)
+    printf("  %-40s %12.6f %9ld %12.6f\n", label.c_str(), acc->GetTotalTime(),
+           acc->GetTotalCalls(), acc->GetGapTime());
+  printf("\nAll tasks on rank 0: %.6f s in %ld calls, %.6f s scheduling\n",
+         parthenon::Task::total_task_time, parthenon::Task::total_calls,
+         parthenon::Task::total_gap_time);
 }
 
 template struct MultiGroup<cell_variables::cell_averaged::bulk::temperature>;

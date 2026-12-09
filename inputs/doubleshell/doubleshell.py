@@ -1092,9 +1092,8 @@ def make_input(args):
         riot.input(
             "diffusion",
             update_temperature=True,
-            nr_tolerance=1.0e-3,
+            nr_tolerance=1.0e-5,
             nriter=20,
-            local_nriter=0,
             print_per_nr_step=True,
             opacity_temp_min=COLD_T,
             cfl=1.0e100,

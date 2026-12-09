@@ -14,6 +14,8 @@
 #define RADIATION_DIFFUSION_MATERIAL_HELPERS_HPP_
 // This file was made in part with generative AI.
 
+#include <tuple>
+
 #include <parthenon/package.hpp>
 #include <ports-of-call/robust_utils.hpp>
 
@@ -174,8 +176,12 @@ struct MaterialHelpers {
     namespace ccmat = cell_variables::cell_averaged::mat;
     namespace cm = cell_variables::material_averaged;
 
-    constexpr bool calculate_a = true;
-    constexpr bool calculate_s = true;
+    // Only evaluate the coefficients that some requested output needs
+    constexpr bool calculate_s =
+        (std::is_same_v<typename output_ts::tag, AlphaTotMGTag> || ...);
+    constexpr bool calculate_a =
+        calculate_s || (std::is_same_v<typename output_ts::tag, AlphaAbsMGTag> || ...) ||
+        (std::is_same_v<typename output_ts::tag, dAlphaAbsMGdTTag> || ...);
 
     using idx_t = typename idx_range_t::inner_idx_t;
     const int ng = ngroup;
@@ -251,17 +257,19 @@ struct BlackBodyHelper {
   auto GetBB(int g, Real T) const {
     using PortsOfCall::Robust::ratio;
     const Real aT3 = a * T * T * T;
-    auto [bl, dbldT] = IncompleteBose3FromZero<5>(ratio(group_energies_in_K(g), T));
-    auto [bu, dbudT] = IncompleteBose3FromZero<5>(ratio(group_energies_in_K(g + 1), T));
-    dbldT *= -ratio(group_energies_in_K(g), (T * T));
-    dbudT *= -ratio(group_energies_in_K(g + 1), (T * T));
-    if (g == 0) {
-      bl = 0.0;
-      dbldT = 0.0;
+    // Gray: the group spans [0, inf), so bl = 0 and bu = 1 without the polylogs
+    if (ngroup == 1) return std::make_tuple(aT3 * T, 4.0 * aT3);
+    // The lowest group starts at zero energy and the highest extends to infinity
+    Real bl = 0.0, dbldT = 0.0, bu = 1.0, dbudT = 0.0;
+    if (g > 0) {
+      const Real eg = group_energies_in_K(g);
+      std::tie(bl, dbldT) = IncompleteBose3FromZero<5>(ratio(eg, T));
+      dbldT *= -ratio(eg, (T * T));
     }
-    if (g == ngroup - 1) {
-      bu = 1.0;
-      dbudT = 0.0;
+    if (g < ngroup - 1) {
+      const Real eg = group_energies_in_K(g + 1);
+      std::tie(bu, dbudT) = IncompleteBose3FromZero<5>(ratio(eg, T));
+      dbudT *= -ratio(eg, (T * T));
     }
     const Real B = aT3 * T * (bu - bl);
     const Real dBdT = 4.0 * aT3 * (bu - bl) + aT3 * T * (dbudT - dbldT);

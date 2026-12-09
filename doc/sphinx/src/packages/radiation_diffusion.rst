@@ -68,7 +68,32 @@ The number of frequency groups :math:`N_\nu` and the group boundaries are *not* 
 Numerical Method
 ----------------
 
-The package is applied as an *operator-split* step after the hydrodynamic update on each cycle. Within the step, the non-linear radiation–matter coupling is resolved by an outer Newton–Raphson iteration (at most ``nriter`` passes), converged on the relative change in temperature to ``nr_tolerance``. Each Newton pass assembles the linear system for the group energy densities and solves it with a Parthenon **BiCGSTAB** Krylov solver preconditioned by **geometric multigrid**; the linear solver’s own controls (tolerances, iteration and cycle limits) live in the ``<diffusion/linear_solver_params>`` block and are parsed by Parthenon. An optional set of zone-local Newton iterations (``local_nriter``, default none) can further relax the cell-local energy/temperature balance after the global solve.
+The package is applied as an *operator-split* step after the hydrodynamic update on each cycle. The step solves, in every cell and group, the backward Euler equations
+
+.. math::
+
+     R_{E,g} &= E_g - E_g^{n} - S_g(T, E_g) + \nabla\!\cdot\!\left(c\,\Delta t\,\vec{F}_g^{n+1}\right) = 0, \\[2pt]
+     R_T &= E_{\text{gas}}(T) - E_{\text{gas}}(T^n) + \textstyle\sum_g S_g(T, E_g) = 0,
+
+where :math:`S_g` is the emission minus absorption over the step and :math:`c\,\Delta t\,\vec{F}_g^{n+1} = -D_g\nabla E_g + c\,\Delta t\,\vec{F}_g^{n}/(1 + c\,\Delta t\,\sigma_{t,g}^{\text{face}})` is the flux of the implicit discretization above. The opacities in :math:`D_g` and in the lagged flux term are evaluated once per step at :math:`T^n`, as are :math:`E_{\text{gas}}(T^n)` (``Egas0``) and the diffusion part of the stencil diagonal (``diag_D``).
+
+The flux is assembled in one place: the diffusive flux, the gradient correction at fine-coarse faces, the lagged flux term, and one flux correction round, so that the coarse side of a fine-coarse face carries the restricted fine flux. Every update that reads a flux divergence uses this flux, and the final :math:`\vec{F}_g^{n+1}` is set from it, so the step is conservative on adaptive meshes.
+
+Non-linear iteration
+~~~~~~~~~~~~~~~~~~~~
+
+A non-linear *pass* runs the stages of ``nonlinear_schedule``, a string of the tokens
+
+* ``L``, a global linearized solve. The equations are linearized about the current :math:`(E, T)`, the temperature change is eliminated cell by cell, and the resulting system for the group energies is solved with a Parthenon **BiCGSTAB** Krylov solver preconditioned by **geometric multigrid**. :math:`E` and :math:`T` are then updated together.
+* ``J``, ``jacobi_nriter`` cell-local Newton iterations on :math:`(R_E, R_T)` with the neighbour energies held fixed. The cell's own coupling through the flux is part of the pivot, :math:`1 + \tau_g + D^{\text{diag}}_g`, where :math:`\tau_g` is the linearized absorption.
+
+The default, ``LJ``, follows each global solve with a cheap local relaxation of the stiff matter coupling. Ghost values of :math:`E` and :math:`T` are exchanged between stages. At most ``nriter`` passes are made. With ``nr_convergence = residual`` (the default) the step has converged when the relative L1 change of a pass, :math:`\max(\sum|\Delta E|/\sum E,\ \sum|\Delta T|/\sum T)`, is below ``nr_tolerance``. With ``nr_test = last`` (the default) the change is that of the pass's last stage only, the local relaxation after the global solve with ``LJ``; ``nr_test = pass`` measures the change over the whole pass, which is larger and stops sooner at a given tolerance. ``nr_convergence = dT`` keeps the older test on the L2 norm of the scaled temperature change of a Newton step, and needs a schedule of ``L`` tokens only. A step that does not converge in ``nriter`` passes is reported with a warning and counted, and it completes with the last iterate.
+
+With ``initial_guess = extrapolate`` (the default) a step starts from :math:`E` and :math:`T` advanced by the previous step's change, scaled by :math:`\Delta t / \Delta t_{\text{prev}}`. The extrapolation is in the logarithm, so it keeps both positive, and it changes a value by at most a factor of 2. The first step, and the first step after a restart, start from the old state.
+
+After the passes, a *fixed flux update* runs ``local_nriter`` cell-local Newton iterations with the flux divergence of the converged state held fixed (``local_nriter = 0`` turns it off). It removes the remaining cell-local residual without changing the fluxes, so the energy change of each cell balances its net flux. It is skipped after an unconverged step, where it would be an explicit diffusion update that is unstable in optically thin cells. Recovering from an unconverged step, for example by retrying with a smaller time step, is not yet implemented.
+
+The linear tolerance is set per step when ``linear_tolerance_mode = energy`` (the default): BiCGSTAB stops when :math:`\mathrm{rms}(r_g/d_g)`, the error a local update makes from the residual :math:`r_g` with local pivot :math:`d_g`, is below ``linear_energy_tolerance`` :math:`\times\ \mathrm{rms}(E^n)`. There is no relative test in this mode. With ``linear_tolerance_mode = solver`` the tolerances of ``<diffusion/linear_solver_params>`` are used as given. The linear solver's other controls (iteration and cycle limits, smoothers) live in that block and are parsed by Parthenon.
 
 Boundary conditions for the radiation energy are selected with ``boundary_condition``: a fixed-temperature (Robin) condition, a zero-flux (reflecting) condition, or a time-dependent ``double_shell`` drive.
 
@@ -98,18 +123,46 @@ Radiation diffusion is enabled with ``multigroup_diffusion`` ``= true`` in the 
      - bool
      - ``false``
      - Update the matter temperature from radiation exchange within the implicit solve (enables inter-group coupling terms).
+   * - nonlinear_schedule
+     - string
+     - ``LJ``
+     - Stages of a non-linear pass: ``L`` is a global linearized solve, ``J`` a cell-local Newton relaxation with the neighbours held fixed.
    * - nriter
      - int
-     - ``3``
-     - Maximum outer Newton–Raphson iterations.
-   * - local_nriter
-     - int
-     - ``0``
-     - Additional zone-local Newton iterations after the global solve.
+     - ``20``
+     - Maximum number of non-linear passes.
+   * - nr_convergence
+     - string
+     - ``residual``
+     - Convergence test: ``residual`` (relative L1 change of :math:`E` and :math:`T` over a pass) or ``dT`` (L2 norm of the scaled temperature change, ``L`` schedules only).
+   * - nr_test
+     - string
+     - ``last``
+     - Change the ``residual`` test measures: ``last``, that of the pass's last stage, or ``pass``, that of the whole pass.
    * - nr_tolerance
      - Real
+     - ``1e-6``
+     - Tolerance of the convergence test.
+   * - initial_guess
+     - string
+     - ``extrapolate``
+     - Starting iterate of a step: ``extrapolate`` (the previous step's change, scaled by the time step ratio) or ``none`` (the old state).
+   * - jacobi_nriter
+     - int
+     - ``1``
+     - Cell-local Newton iterations per ``J`` stage.
+   * - local_nriter
+     - int
+     - ``1``
+     - Cell-local Newton iterations of the final fixed flux update (``0`` turns it off).
+   * - linear_tolerance_mode
+     - string
+     - ``energy``
+     - ``energy``: per-step absolute linear tolerance from :math:`\mathrm{rms}(E^n)` on the local error norm. ``solver``: the tolerances of ``<diffusion/linear_solver_params>``.
+   * - linear_energy_tolerance
+     - Real
      - ``1e-5``
-     - Convergence tolerance on the relative temperature change.
+     - Linear tolerance relative to :math:`\mathrm{rms}(E^n)` with ``linear_tolerance_mode = energy``.
    * - print_per_nr_step
      - bool
      - ``false``
@@ -134,6 +187,14 @@ Radiation diffusion is enabled with ``multigroup_diffusion`` ``= true`` in the 
      - bool
      - ``false``
      - Report a solver timing breakdown at the end of the run.
+   * - history_file
+     - string
+     - (none)
+     - If set, rank 0 writes one line per non-linear pass: the L1 changes of :math:`E` and :math:`T`, the L2 temperature change (``dT`` test only), the step's linear iterations so far and whether the pass converged.
+   * - energy_diag_file
+     - string
+     - (none)
+     - If set, rank 0 writes one line per step of the energy balance: the gas, radiation and internal energy changes and the net outflow :math:`c\,\Delta t\,A\,F` through the boundary.
 
 .. list-table:: Time-step controls in the ``<diffusion>`` block.
    :class: wraptable
@@ -227,7 +288,7 @@ The package registers the fields in the table below under the ``rmg::`` (radiati
    * - rmg::Egroup
      - :math:`E_g`
      - :math:`N_\nu`
-     - Cell, Independent, FillGhost, WithFluxes, GMGRestrict, GMGProlongate, CommunicateOne, OperatorSplit; group radiation energy density.
+     - Cell, Independent, FillGhost, WithFluxes, GMGRestrict, GMGProlongate, NodeMemAligned, OperatorSplit; group radiation energy density.
    * - rmg::Fgroup
      - :math:`\vec{F}_g`
      - :math:`N_\nu`
@@ -235,23 +296,27 @@ The package registers the fields in the table below under the ``rmg::`` (radiati
    * - rmg::D
      - :math:`D_g`
      - :math:`N_\nu`
-     - Face, Independent, OneCopy, GMGRestrict, CellMemAligned, OperatorSplit; P1 diffusion coefficient.
+     - Face, Independent, OneCopy, GMGRestrict, FillGhost, OperatorSplit; P1 diffusion coefficient.
    * - rmg::diag_loc
      - —
      - :math:`N_\nu`
-     - Cell, Independent, OneCopy, GMGRestrict, OperatorSplit; local diagonal of the linear operator.
+     - Cell, Independent, OneCopy, GMGRestrict, FillGhost, NodeMemAligned, OperatorSplit; local diagonal of the linear operator.
    * - rmg::sigma, dSdT
      - —
      - :math:`N_\nu`
-     - Cell, Independent, OneCopy, GMGRestrict, OperatorSplit; source-linearization scratch.
+     - Cell, Independent, OneCopy, GMGRestrict, NodeMemAligned, OperatorSplit; source-linearization scratch.
    * - rmg::kappa_cell
      - :math:`\sigma_{t,g}`
      - :math:`N_\nu`
-     - Cell, Derived, OneCopy, OperatorSplit; cell group total opacity.
+     - Cell, Derived, OneCopy, NodeMemAligned, OperatorSplit; cell group total opacity.
    * - rmg::kappa_face
      - :math:`\sigma_{t,g}^{\text{face}}`
      - :math:`N_\nu`
-     - Face, Derived, OneCopy, CellMemAligned, OperatorSplit; face group total opacity.
+     - Face, Derived, OneCopy, OperatorSplit; face group total opacity.
+   * - rmg::diag_D
+     - :math:`D^{\text{diag}}_g`
+     - :math:`N_\nu`
+     - Cell, Derived, OneCopy, NodeMemAligned, OperatorSplit; diffusion part of the stencil diagonal, :math:`\sum_{\text{faces}} D_g A/(\Delta x\,V)`, for the ``J`` pivot.
    * - rmg::temperature0
      - :math:`T^{n}`
      - 1
@@ -259,15 +324,19 @@ The package registers the fields in the table below under the ``rmg::`` (radiati
    * - rmg::dTc
      - :math:`\Delta T`
      - 1
-     - Cell, Derived, OneCopy, OperatorSplit; Newton temperature increment.
+     - Cell, Derived, OneCopy, OperatorSplit; temperature scratch: the linearized and then the scaled temperature change of an ``L`` stage, and the entry temperature of a cell-local Newton stage.
+   * - rmg::Egas0
+     - :math:`E_{\text{gas}}(T^n)`
+     - 1
+     - Cell, Derived, OneCopy, OperatorSplit; gas energy at the start of the step temperature.
    * - rmg::face_area, DeltaX
      - —
      - 1
-     - Face, Derived, OneCopy, CellMemAligned, OperatorSplit; cached face area and cell spacing.
+     - Face, Derived, OneCopy, OperatorSplit; cached face area and cell spacing.
    * - rmg::volume
      - —
      - 1
-     - Cell, Derived, OneCopy, OperatorSplit; cached cell volume.
+     - Cell, Derived, OneCopy, NodeMemAligned, OperatorSplit; cached cell volume.
 
 ..
 

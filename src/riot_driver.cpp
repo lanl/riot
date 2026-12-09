@@ -36,6 +36,7 @@
 #include "levelsets/levelsets.hpp"
 #include "materials/materials.hpp"
 #include "mix/mix.hpp"
+#include "radiation_diffusion/multigroup_diffusion.hpp"
 #include "multiphysics/fill_shared_derived.hpp"
 #include "riot_driver.hpp"
 #include "riot_utils/fpe_trap.hpp"
@@ -561,5 +562,10 @@ uint64_t RiotDriver::GetMaxRss() {
   getrusage(RUSAGE_SELF, &usage);
   return usage.ru_maxrss * 1024;
 }
+
+//----------------------------------------------------------------------------------------
+//! \fn  void RiotDriver::ReportSolverTimings
+//! \brief Print the radiation diffusion task and solver timings (diffusion/report_timings)
+void RiotDriver::ReportSolverTimings() { RadiationDiffusion::ReportTimings(pmesh); }
 
 } // namespace riot
