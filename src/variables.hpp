@@ -211,6 +211,8 @@ VARIABLE_SCALAR(c.m, ionization_zbar, true);
 // JMM: Used for initial guesses for EOS root finding.
 VARIABLE_SCALAR(c.m, lT_cache, true);
 VARIABLE_SCALAR(c.m, lr_cache, true);
+VARIABLE_SCALAR(c.m, abar_cache, true);
+VARIABLE_SCALAR(c.m, znuc_cache, true);
 } // namespace material_averaged
 } // namespace cell_variables
 

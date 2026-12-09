@@ -121,6 +121,10 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
   // Phases
   std::vector<int> nphase;
 
+  // EOS settings, flags
+  std::vector<Real> eos_abar_const;
+  std::vector<Real> eos_znuc_const;
+
   // -------------------------------------------------------------------------------------
   // Initialize materials vector
   std::string base_name("material");
@@ -210,6 +214,11 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
   // JMM: Caching for root finds used by some equations of state
   auto cm_lT_cache = SparsePool::Make<cm::lT_cache>(m, control_field);
   auto cm_lr_cache = SparsePool::Make<cm::lr_cache>(m, control_field);
+  auto cm_abar_cache = SparsePool::Make<cm::abar_cache>(m, control_field);
+  // AH: Using znuc as name to avoid ambiguity with _zbar used for ionization state.
+  // Currently, this is used for the Helmholtz EOS, which assumes a fully ionized plasma
+  // and is therefore incompatible with ionization.
+  auto cm_znuc_cache = SparsePool::Make<cm::znuc_cache>(m, control_field);
 
   // THINC interface profile states
   auto ccmat_thinc_states = SparsePool::Make<ccmat::thinc_states>(m, control_field);
@@ -494,6 +503,13 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
       // is safe to do.
       const bool actually_load = (global_rank0) || !use_mpi_shared_memory;
       eos_host.push_back(RiotEOS::InitializeEOS(pin, eos_block, false, actually_load));
+
+      // TODO(AH): Move the default values to a global constant, to ensure that the same
+      // values are added here as in eos_riot.cpp
+      const Real Abar = pin->GetOrAddReal(eos_block, "mean_atomic_mass", 2.0);
+      const Real Znuc = pin->GetOrAddReal(eos_block, "mean_atomic_number", 1.0);
+      eos_abar_const.push_back(Abar);
+      eos_znuc_const.push_back(Znuc);
     };
 
     // For adding electron EOS...
@@ -746,12 +762,18 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
 
   bool add_lR = false;
   bool add_lT = false;
+  bool add_abar = false;
+  bool add_znuc = false;
   auto check_lambdas = [&](auto &eos_vec) {
     for (auto &eos : eos_vec) {
       if (eos.template NeedsLambda<singularity::IndexableTypes::LogDensity>())
         add_lR = true;
       if (eos.template NeedsLambda<singularity::IndexableTypes::LogTemperature>())
         add_lT = true;
+      if (eos.template NeedsLambda<singularity::IndexableTypes::MeanAtomicMass>())
+        add_abar = true;
+      if (eos.template NeedsLambda<singularity::IndexableTypes::MeanAtomicNumber>())
+        add_znuc = true;
       if (!do_ionization &&
           eos.template NeedsLambda<singularity::IndexableTypes::MeanIonizationState>()) {
         PARTHENON_THROW(
@@ -761,10 +783,32 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
   };
   check_lambdas(eos_host);
   check_lambdas(electron_eos_host);
+
+  // NOTE(AH): This guard is rather restrictive and currently only relevant for the
+  // Helmholtz EOS. In the future this guard might need adjustment if an EOS
+  // is added where the guard does not apply.
+  for (const auto matid : matids) {
+    for (int p = 0; p < nphase[matid]; p++) {
+      const auto &eos = eos_host[eos_from_matid[matid] + p];
+      if (eos.template NeedsLambda<singularity::IndexableTypes::MeanAtomicMass>() ||
+          eos.template NeedsLambda<singularity::IndexableTypes::MeanAtomicNumber>()) {
+        const std::string mat_name = "material" + std::to_string(matid);
+        PARTHENON_REQUIRE_THROWS(nphase[matid] == 1,
+                                 mat_name + ": EOS requiring mean atomic mass/number "
+                                            "is not supported for multiphase materials.");
+        PARTHENON_REQUIRE_THROWS(!do_ionization,
+                                 mat_name + ": EOS requiring mean atomic mass/number "
+                                            "is not compatible with ionization.");
+      }
+    }
+  }
+
   for (const auto matid : matids) {
     std::vector<int> phase_size = {nphase[matid]};
     if (add_lR) AddMatId(matid, phase_size, cm_lr_cache);
     if (add_lT) AddMatId(matid, phase_size, cm_lT_cache);
+    if (add_abar) AddMatId(matid, phase_size, cm_abar_cache);
+    if (add_znuc) AddMatId(matid, phase_size, cm_znuc_cache);
   }
 
   // ...and opacity objects on device
@@ -781,7 +825,7 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
            cm_bulk_modulus, cm_cv, mat_stress, stress, mat_eps, eps, gmod, strength_j2,
            mat_iso, iso, phase_rho_sum, phase_fraction, ccmat_ionization_zbar,
            cm_ionization_zbar, cm_ue, cm_sie_e, cm_electron_internal_energy, cm_lr_cache,
-           cm_lT_cache, ccmat_thinc_states);
+           cm_lT_cache, cm_abar_cache, cm_znuc_cache, ccmat_thinc_states);
 
   // Instantiate device ParArray1D of EOS and Opacity objects, setup PTE list vector
   const int num_eos = eos_host.size();
@@ -808,6 +852,8 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
   auto max_lev_mat_d = RiotUtils::VectorToDevice(max_lev_mat_v, "max_lev_mat");
   auto max_lev_bnd_d = RiotUtils::VectorToDevice(max_lev_bnd_v, "max_lev_bnd");
   auto eos_from_matid_d = RiotUtils::VectorToDevice(eos_from_matid, "eos starting index");
+  auto eos_abar_const_d = RiotUtils::VectorToDevice(eos_abar_const, "eos_abar_const");
+  auto eos_znuc_const_d = RiotUtils::VectorToDevice(eos_znuc_const, "eos_znuc_const");
   auto opac_from_matid_d =
       RiotUtils::VectorToDevice(opac_from_matid, "opac starting index");
   auto strength_map_d =
@@ -836,6 +882,11 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
   params.Add("num_eos", eos_host.size());
   params.Add("d.EOS_from_matid", eos_from_matid_d);
   params.Add("h.EOS_from_matid", eos_from_matid);
+  params.Add("EOS_needs_az_cache", add_abar || add_znuc);
+  params.Add("d.EOS_abar_const", eos_abar_const_d);
+  params.Add("h.EOS_abar_const", eos_abar_const);
+  params.Add("d.EOS_znuc_const", eos_znuc_const_d);
+  params.Add("h.EOS_znuc_const", eos_znuc_const);
   // Electron EOS
   if (do_ionization) {
     params.Add("d.d.electron_EOS", electron_eos_device);
