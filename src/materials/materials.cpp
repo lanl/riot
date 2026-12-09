@@ -943,36 +943,64 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
   params.Add("d.Isotope Fractions", iso_fractions_d);
   params.Add("num_iso_per_mat", num_iso_per_mat_d);
 
-  // Read isotope masses and charges from HDF5 if requested
+  // Read isotope masses and charges from HDF5 if requested. As a fallback
+  // masses and charges are infered from ZAIDs if an EOS needs them.
   // This happens during initialization since masses/charges are fixed material properties
-  if (read_isotope_data) {
+  const bool need_iso_az = read_isotope_data || add_abar || add_znuc;
+  std::vector<std::vector<Real>> iso_masses_per_mat;
+  std::vector<std::vector<int>> iso_charges_per_mat;
+  bool used_zaid_fallback = false;
+  // Read data for each material
+  for (const auto &mat_zaids : iso_zaids) {
+    std::vector<Real> mat_masses;
+    std::vector<int> mat_charges;
+    if (need_iso_az && !mat_zaids.empty()) {
+      if (read_isotope_data) {
 #ifdef SPINER_USE_HDF
-    std::vector<std::vector<Real>> iso_masses_per_mat;
-    std::vector<std::vector<int>> iso_charges_per_mat;
-
-    // Read data for each material
-    for (const auto &mat_zaids : iso_zaids) {
-      if (mat_zaids.empty()) {
-        iso_masses_per_mat.push_back(std::vector<Real>());
-        iso_charges_per_mat.push_back(std::vector<int>());
-        continue;
+        read_isotope_data_from_hdf5(isotope_filename, mat_zaids, mat_masses, mat_charges);
+#else
+        PARTHENON_THROW(
+            "read_isotope_data=true requires HDF5 support (SPINER_USE_HDF). "
+            "Rebuild with HDF5 enabled or set read=false in <isotope_data> block.");
+#endif
+      } else {
+        for (const int zaid : mat_zaids) {
+          const int Z = zaid / 1000;
+          const int A = zaid % 1000;
+          PARTHENON_REQUIRE_THROWS(
+              A > 0 && A < 300, "Cannot infer mass of isotope " + std::to_string(zaid) +
+                                    " from its ZAID. Provide an <isotope_data> block.");
+          mat_masses.push_back(static_cast<Real>(A));
+          mat_charges.push_back(Z);
+        }
+        used_zaid_fallback = true;
       }
-
-      std::vector<Real> mat_masses;
-      std::vector<int> mat_charges;
-      read_isotope_data_from_hdf5(isotope_filename, mat_zaids, mat_masses, mat_charges);
-      iso_masses_per_mat.push_back(mat_masses);
-      iso_charges_per_mat.push_back(mat_charges);
     }
-
-    // Store in params for access by other packages
+    iso_masses_per_mat.push_back(std::move(mat_masses));
+    iso_charges_per_mat.push_back(std::move(mat_charges));
+  }
+  if (used_zaid_fallback && global_rank0) {
+    fprintf(stderr, "No <isotope_data> block: using ZAID mass numbers as isotope masses "
+                    "for mean atomic mass. Provide isotope data for exact masses.\n");
+  }
+  // Flatten to the layout of iso_fractions and store per-material offsets
+  std::vector<Real> iso_A_flat, iso_Z_flat;
+  std::vector<int> iso_offset{0};
+  for (std::size_t m = 0; m < iso_zaids.size(); m++) {
+    for (std::size_t i = 0; i < iso_masses_per_mat[m].size(); i++) {
+      iso_A_flat.push_back(iso_masses_per_mat[m][i]);
+      // Convert charge to Real to avoid typecasting during cache update
+      iso_Z_flat.push_back(static_cast<Real>(iso_charges_per_mat[m][i]));
+    }
+    iso_offset.push_back(iso_offset.back() + num_iso_per_mat[m]);
+  }
+  // Store in params for access by other packages
+  params.Add("d.Isotope A", RiotUtils::VectorToDevice(iso_A_flat, "isotope A"));
+  params.Add("d.Isotope Z", RiotUtils::VectorToDevice(iso_Z_flat, "isotope Z"));
+  params.Add("d.Isotope offset", RiotUtils::VectorToDevice(iso_offset, "isotope offset"));
+  if (read_isotope_data) {
     params.Add("Isotope Masses", iso_masses_per_mat);
     params.Add("Isotope Charges", iso_charges_per_mat);
-#else
-    PARTHENON_THROW(
-        "read_isotope_data=true requires HDF5 support (SPINER_USE_HDF). "
-        "Rebuild with HDF5 enabled or set read=false in <isotope_data> block.");
-#endif
   }
 
   // Alert user if invoking ideal gas PTE solver
