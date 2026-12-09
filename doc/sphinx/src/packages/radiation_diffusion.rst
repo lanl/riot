@@ -87,7 +87,9 @@ A non-linear *pass* runs the stages of ``nonlinear_schedule``, a string of the t
 * ``L``, a global linearized solve. The equations are linearized about the current :math:`(E, T)`, the temperature change is eliminated cell by cell, and the resulting system for the group energies is solved with a Parthenon **BiCGSTAB** Krylov solver preconditioned by **geometric multigrid**. :math:`E` and :math:`T` are then updated together.
 * ``J``, ``jacobi_nriter`` cell-local Newton iterations on :math:`(R_E, R_T)` with the neighbour energies held fixed. The cell's own coupling through the flux is part of the pivot, :math:`1 + \tau_g + D^{\text{diag}}_g`, where :math:`\tau_g` is the linearized absorption.
 
-The default, ``LJ``, follows each global solve with a cheap local relaxation of the stiff matter coupling. Ghost values of :math:`E` and :math:`T` are exchanged between stages. At most ``nriter`` passes are made. With ``nr_convergence = residual`` (the default) the step has converged when the relative L1 change of a pass, :math:`\max(\sum|\Delta E|/\sum E,\ \sum|\Delta T|/\sum T)`, is below ``nr_tolerance``. ``nr_convergence = dT`` keeps the older test on the L2 norm of the scaled temperature change of a Newton step, and needs a schedule of ``L`` tokens only. A step that does not converge in ``nriter`` passes is reported with a warning and counted, and it completes with the last iterate.
+The default, ``LJ``, follows each global solve with a cheap local relaxation of the stiff matter coupling. Ghost values of :math:`E` and :math:`T` are exchanged between stages. At most ``nriter`` passes are made. With ``nr_convergence = residual`` (the default) the step has converged when the relative L1 change of a pass, :math:`\max(\sum|\Delta E|/\sum E,\ \sum|\Delta T|/\sum T)`, is below ``nr_tolerance``. With ``nr_test = last`` (the default) the change is that of the pass's last stage only, the local relaxation after the global solve with ``LJ``; ``nr_test = pass`` measures the change over the whole pass, which is larger and stops sooner at a given tolerance. ``nr_convergence = dT`` keeps the older test on the L2 norm of the scaled temperature change of a Newton step, and needs a schedule of ``L`` tokens only. A step that does not converge in ``nriter`` passes is reported with a warning and counted, and it completes with the last iterate.
+
+With ``initial_guess = extrapolate`` (the default) a step starts from :math:`E` and :math:`T` advanced by the previous step's change, scaled by :math:`\Delta t / \Delta t_{\text{prev}}`. The extrapolation is in the logarithm, so it keeps both positive, and it changes a value by at most a factor of 2. The first step, and the first step after a restart, start from the old state.
 
 After the passes, a *fixed flux update* runs ``local_nriter`` cell-local Newton iterations with the flux divergence of the converged state held fixed (``local_nriter = 0`` turns it off). It removes the remaining cell-local residual without changing the fluxes, so the energy change of each cell balances its net flux. It is skipped after an unconverged step, where it would be an explicit diffusion update that is unstable in optically thin cells. Recovering from an unconverged step, for example by retrying with a smaller time step, is not yet implemented.
 
@@ -133,10 +135,18 @@ Radiation diffusion is enabled with ``multigroup_diffusion`` ``= true`` in the 
      - string
      - ``residual``
      - Convergence test: ``residual`` (relative L1 change of :math:`E` and :math:`T` over a pass) or ``dT`` (L2 norm of the scaled temperature change, ``L`` schedules only).
+   * - nr_test
+     - string
+     - ``last``
+     - Change the ``residual`` test measures: ``last``, that of the pass's last stage, or ``pass``, that of the whole pass.
    * - nr_tolerance
      - Real
-     - ``1e-4``
+     - ``1e-6``
      - Tolerance of the convergence test.
+   * - initial_guess
+     - string
+     - ``extrapolate``
+     - Starting iterate of a step: ``extrapolate`` (the previous step's change, scaled by the time step ratio) or ``none`` (the old state).
    * - jacobi_nriter
      - int
      - ``1``

@@ -313,8 +313,23 @@ MultiGroup<temperature>::Initialize(ParameterInput *pin, StateDescriptor *materi
                                nonlinear_schedule.find('J') == std::string::npos,
                            "diffusion/nr_convergence=dT needs a schedule of L only");
   pkg->AddParam<>("nr_convergence_residual", nr_convergence == "residual");
+  // pass: the residual test is on the change over the whole pass. last: only on the
+  // change of the pass's last token (with LJ, the non-linear Jacobi update after the
+  // linear solve).
+  const std::string nr_test = pin->GetOrAddString(
+      "diffusion", "nr_test", "last", {"pass", "last"},
+      "Change the residual test measures: the whole pass or its last token.");
+  pkg->AddParam<>("nr_test_last", nr_test == "last");
 
-  Real nr_tolerance = pin->GetOrAddReal("diffusion", "nr_tolerance", 1.e-4,
+  // extrapolate: start the step from E and T advanced by the last step's diffusion
+  // change, scaled by dt / dt_prev, in log space (and by at most a factor of 2)
+  const std::string initial_guess = pin->GetOrAddString(
+      "diffusion", "initial_guess", "extrapolate", {"none", "extrapolate"},
+      "Initial guess of the step's E and T.");
+  pkg->AddParam<>("initial_guess_extrapolate", initial_guess == "extrapolate");
+  pkg->AddParam<>("dt_prev", Real(0.0), true);
+
+  Real nr_tolerance = pin->GetOrAddReal("diffusion", "nr_tolerance", 1.e-6,
                                         "Tolerance for non-linear convergence.");
   pkg->AddParam<>("nr_tolerance", nr_tolerance);
 
@@ -524,6 +539,20 @@ MultiGroup<temperature>::Initialize(ParameterInput *pin, StateDescriptor *materi
                            sol_shape);
   pkg->AddField<diag_D>(m_diag_D);
 
+  // The last step's change for the extrapolated initial guess, carried across steps and
+  // remeshes
+  if (pkg->Param<bool>("initial_guess_extrapolate")) {
+    auto m_prev = Metadata(
+        {Metadata::Cell, Metadata::Independent, Metadata::OneCopy, OperatorSplit},
+        sol_shape);
+    m_prev.RegisterRefinementOps<ProlongatePiecewiseConstant, RestrictAverage>();
+    pkg->AddField<dlogE_prev>(m_prev);
+    auto m_prev_t = Metadata(
+        {Metadata::Cell, Metadata::Independent, Metadata::OneCopy, OperatorSplit});
+    m_prev_t.RegisterRefinementOps<ProlongatePiecewiseConstant, RestrictAverage>();
+    pkg->AddField<dlogT_prev>(m_prev_t);
+  }
+
   // Cached geometry
   auto m_face =
       Metadata({Metadata::Face, Metadata::Derived, Metadata::OneCopy, OperatorSplit});
@@ -559,6 +588,12 @@ TaskCollection MultiGroup<temperature>::Step(Mesh *pmesh, parthenon::SimTime &tm
   const int jacobi_nriter = pkg->Param<int>("jacobi_nriter");
   const auto &schedule = pkg->Param<std::string>("nonlinear_schedule");
   const bool dT_test = !pkg->Param<bool>("nr_convergence_residual");
+  const bool test_last = pkg->Param<bool>("nr_test_last");
+  const bool extrapolate = pkg->Param<bool>("initial_guess_extrapolate");
+  // dt_prev is 0 before the first step, which turns the extrapolation off
+  const Real dt_prev = pkg->Param<Real>("dt_prev");
+  const Real guess_ratio = (extrapolate && dt_prev > 0.0) ? dt / dt_prev : 0.0;
+  if (extrapolate) pkg->UpdateParam("dt_prev", dt);
   pkg->UpdateParam("sim_time", tm);
 
   const int num_partitions = pmesh->DefaultNumPartitions();
@@ -639,6 +674,11 @@ TaskCollection MultiGroup<temperature>::Step(Mesh *pmesh, parthenon::SimTime &tm
     set_star = tl.AddTask(set_star, Tasks::InitializeStarQuantities, md_base, md_star,
                           md_matrix, dt);
     set_star = AddLinearToleranceTasks(tl, set_star, md_star, pkg.get());
+    if (guess_ratio > 0.0) {
+      set_star = tl.AddTask(set_star, Tasks::ApplyInitialGuess, md_base, guess_ratio);
+      set_star = AddBoundaryExchangeTasks<parthenon::BoundaryType::any>(
+          set_star, tl, md_base_comm, multilevel);
+    }
     // dtcl F^{n+1} in the Egroup fluxes of md_base: the diffusive flux (with the
     // refinement boundary gradient fix) plus the lagged momentum term, flux corrected
     // once
@@ -662,6 +702,7 @@ TaskCollection MultiGroup<temperature>::Step(Mesh *pmesh, parthenon::SimTime &tm
           l1);
       for (std::size_t t = 0; t < schedule.size(); ++t) {
         const bool last = t + 1 == schedule.size();
+        auto *l1_tok = (last || !test_last) ? l1 : nullptr;
         // Every token starts from E and T with current ghosts
         if (t > 0)
           prev = AddBoundaryExchangeTasks<parthenon::BoundaryType::any>(
@@ -669,7 +710,7 @@ TaskCollection MultiGroup<temperature>::Step(Mesh *pmesh, parthenon::SimTime &tm
         if (schedule[t] == 'J') {
           auto jac = add_implicit_flux(itl, prev);
           prev = itl.AddTask(jac, Tasks::LocalNewton, md_star, md_base, md_rhs, dt,
-                             jacobi_nriter, LocalPivot::Jacobi, l1, last);
+                             jacobi_nriter, LocalPivot::Jacobi, l1_tok, last);
         } else {
           // The 'L' token: the global linearized solve
           auto init = itl.AddTask(prev, Tasks::InitializeRadiationQuantities, md_base,
@@ -698,7 +739,7 @@ TaskCollection MultiGroup<temperature>::Step(Mesh *pmesh, parthenon::SimTime &tm
               },
               pkg.get(), solver.get());
           prev = itl.AddTask(solve | count, Tasks::ApplyUpdate, md_star, md_u, md_base,
-                             l1, last);
+                             l1_tok, last);
           if (dT_test)
             prev = parthenon::solvers::utils::DotProduct<parthenon::TypeList<dTc>>(
                 prev, itl, step_change_norm.get(), md_base, md_base);
@@ -766,6 +807,8 @@ TaskCollection MultiGroup<temperature>::Step(Mesh *pmesh, parthenon::SimTime &tm
           },
           energy_stream, energy_sums, tm);
     }
+    if (extrapolate)
+      local_update = tl.AddTask(local_update, Tasks::SaveStepChange, md_star, md_base);
     auto update_fluid = tl.AddTask(local_update, Tasks::CorrectTotalEnergy, md_base);
     final_time->StopCollectingTasks();
 

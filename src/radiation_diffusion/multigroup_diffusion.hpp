@@ -113,6 +113,13 @@ struct MultiGroupTasks {
   static parthenon::TaskStatus
   CorrectTotalEnergy(std::shared_ptr<parthenon::MeshData<Real>> md_base);
 
+  // The extrapolated initial guess, see diffusion/initial_guess
+  static parthenon::TaskStatus
+  SaveStepChange(std::shared_ptr<parthenon::MeshData<Real>> md_star,
+                 std::shared_ptr<parthenon::MeshData<Real>> md_base);
+  static parthenon::TaskStatus
+  ApplyInitialGuess(std::shared_ptr<parthenon::MeshData<Real>> md_base, Real ratio);
+
   static parthenon::TaskStatus
   AddLaggedRadiationMomentumFlux(std::shared_ptr<parthenon::MeshData<Real>> md_star,
                                  std::shared_ptr<parthenon::MeshData<Real>> md_base,

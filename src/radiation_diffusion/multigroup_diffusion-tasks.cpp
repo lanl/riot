@@ -645,6 +645,77 @@ parthenon::TaskStatus MultiGroupTasks<temperature>::InitializeGeometry(
   return TaskStatus::complete;
 }
 
+// Store log(E / E^n) and log(T / T^n) of the step for the next step's initial guess
+template <class temperature>
+parthenon::TaskStatus MultiGroupTasks<temperature>::SaveStepChange(
+    std::shared_ptr<parthenon::MeshData<Real>> md_star,
+    std::shared_ptr<parthenon::MeshData<Real>> md_base) {
+  using namespace parthenon;
+  using namespace MultiGroupVars;
+  using TE = parthenon::TopologicalElement;
+  static const auto desc =
+      parthenon::MakePackDescriptor<temperature, Egroup, dlogE_prev, dlogT_prev>(
+          md_base.get());
+  auto pack = desc.GetPack(md_base.get());
+  static const auto desc_star =
+      parthenon::MakePackDescriptor<temperature0, Egroup>(md_star.get());
+  auto pack_star = desc_star.GetPack(md_star.get());
+  auto pkg = md_base->GetMeshPointer()->packages.Get("multigroup_diffusion_package");
+  const int ngroup = pkg->Param<int>("ngroup");
+
+  auto dlog = [](const Real a, const Real b) {
+    return (a > 0.0 && b > 0.0) ? std::log(a / b) : 0.0;
+  };
+  using lt = RiotUtils::LoopType<>;
+  auto idx_space = lt::GetIndexSpace(IndexDomain::interior, 0, pack.GetNBlocks(),
+                                     md_base.get(), TE::CC);
+  RiotLoop::outer(
+      idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
+        RiotLoop::inner(idx_range, [&](const int k, const int j, const int i) {
+          pack(b, dlogT_prev(), k, j, i) = dlog(pack(b, temperature(), k, j, i),
+                                                pack_star(b, temperature0(), k, j, i));
+          for (int g = 0; g < ngroup; ++g)
+            pack(b, dlogE_prev(g), k, j, i) =
+                dlog(pack(b, Egroup(g), k, j, i), pack_star(b, Egroup(g), k, j, i));
+        });
+      });
+  return TaskStatus::complete;
+}
+
+// Advance E and T by ratio times the last step's log change, by at most a factor of 2
+template <class temperature>
+parthenon::TaskStatus MultiGroupTasks<temperature>::ApplyInitialGuess(
+    std::shared_ptr<parthenon::MeshData<Real>> md_base, Real ratio) {
+  using namespace parthenon;
+  using namespace MultiGroupVars;
+  using TE = parthenon::TopologicalElement;
+  static const auto desc =
+      parthenon::MakePackDescriptor<temperature, Egroup, dlogE_prev, dlogT_prev>(
+          md_base.get());
+  auto pack = desc.GetPack(md_base.get());
+  auto pkg = md_base->GetMeshPointer()->packages.Get("multigroup_diffusion_package");
+  const int ngroup = pkg->Param<int>("ngroup");
+  const bool update_temperature = pkg->Param<bool>("update_temperature");
+
+  const Real lmax = std::log(2.0);
+  auto factor = [=](const Real dl) {
+    return std::exp(std::min(std::max(ratio * dl, -lmax), lmax));
+  };
+  using lt = RiotUtils::LoopType<>;
+  auto idx_space = lt::GetIndexSpace(IndexDomain::interior, 0, pack.GetNBlocks(),
+                                     md_base.get(), TE::CC);
+  RiotLoop::outer(
+      idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
+        RiotLoop::inner(idx_range, [&](const int k, const int j, const int i) {
+          if (update_temperature)
+            pack(b, temperature(), k, j, i) *= factor(pack(b, dlogT_prev(), k, j, i));
+          for (int g = 0; g < ngroup; ++g)
+            pack(b, Egroup(g), k, j, i) *= factor(pack(b, dlogE_prev(g), k, j, i));
+        });
+      });
+  return TaskStatus::complete;
+}
+
 template struct MultiGroupTasks<cell_variables::cell_averaged::bulk::temperature>;
 template struct MultiGroupTasks<
     cell_variables::cell_averaged::bulk::electron_temperature>;
