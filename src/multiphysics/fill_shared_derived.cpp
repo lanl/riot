@@ -27,6 +27,7 @@ using parthenon::IndexSplit;
 // RIOT includes
 #include "hydro/hydro.hpp"
 #include "ionization/ionization.hpp"
+#include "materials/materials.hpp"
 #include "microphysics/eos_riot.hpp"
 #include "microphysics/pte_closure.hpp"
 #include "microphysics/strength_models.hpp"
@@ -35,6 +36,82 @@ using parthenon::IndexSplit;
 #include "variables.hpp"
 
 namespace Multiphysics {
+
+// NOTE(AH): ccmat::iso is passed in a separate pack (viso). It is only allocated for
+// materials with isotopes, so it should not be in a pack used with make_sparse_pack_view.
+template <typename IdxRange_t, typename Pack_t, typename IsoPack_t>
+KOKKOS_INLINE_FUNCTION void FillAZCacheBlock(const IdxRange_t &idx_range, const Pack_t &v,
+                                             const IsoPack_t &viso, const int b,
+                                             const Materials::IsoPropsParams &p) {
+  namespace ccmat = cell_variables::cell_averaged::mat;
+  namespace cm = cell_variables::material_averaged;
+  using namespace singularity::IndexableTypes;
+
+  const int nmat = v.GetSize(b, ccmat::rho());
+  int slot_iso = 0;
+  for (int n = 0; n < nmat; n++) {
+    const int mat_id = v(b, ccmat::rho(n)).sparse_id;
+    const int phase_id = v(b, ccmat::rho(n)).v;
+    const int niso = p.num_iso_per_mat(mat_id);
+
+    const auto &eosm = p.eos(p.eos_from_matid(mat_id) + phase_id);
+    const bool needs = eosm.template NeedsLambda<MeanAtomicMass>() ||
+                       eosm.template NeedsLambda<MeanAtomicNumber>();
+
+    if (p.active) {
+      auto pv_n = RiotLoop::make_sparse_pack_view(idx_range, v, n);
+      const int eos_id = p.eos_from_matid(mat_id) + phase_id;
+
+      if (niso == 0) {
+        // Fixed composition case
+        // NOTE(AH): In this case one could pre-fill the cache during the initialization
+        // instead of every loop. Since a fixed composition is likely not realistic
+        // for expensive production runs, this is keept here to avoid cluttering
+        // the code with a separate function for this case
+        RiotLoop::inner(idx_range, [&](const auto kji) {
+          pv_n(cm::abar_cache(), kji) = p.abar_const(eos_id);
+          pv_n(cm::znuc_cache(), kji) = p.znuc_const(eos_id);
+        });
+      } else {
+        // Variable composition
+        RiotLoop::inner(idx_range, [&](const auto kji) {
+          pv_n(cm::abar_cache(), kji) = 0.0;
+          pv_n(cm::znuc_cache(), kji) = 0.0;
+        });
+        const int i0 = p.iso_offset(mat_id);
+        for (int i = 0; i < niso; i++) {
+          const Real inv_A = 1.0 / p.iso_A(i0 + i);
+          const Real Z_over_A = p.iso_Z(i0 + i) * inv_A;
+          auto iso_i = RiotLoop::make_var_view(idx_range, viso, ccmat::iso(slot_iso + i));
+          idx_range.TeamBarrier();
+          RiotLoop::inner(idx_range, [&](const auto kji) {
+            const Real x = Kokkos::max(iso_i(kji), 0.0);
+            pv_n(cm::abar_cache(), kji) += x * inv_A;
+            pv_n(cm::znuc_cache(), kji) += x * Z_over_A;
+          });
+        }
+        idx_range.TeamBarrier();
+        RiotLoop::inner(idx_range, [&](const auto kji) {
+          const Real s1 = pv_n(cm::abar_cache(), kji);
+          const Real s2 = pv_n(cm::znuc_cache(), kji);
+          const Real rho = pv_n(ccmat::rho(), kji);
+          const bool ok = (s1 > 0.0) && (rho > 0.0);
+          // TOOD(AH): This implementation assumes that a full isotopic composition
+          // is tracked. Future setups might carry a separate electron fraction variable
+          // and Z is set by Z = A * Y_e. This needs to be implemented
+          // separately when the need arises.
+          pv_n(cm::abar_cache(), kji) = ok ? rho / s1 : p.abar_const(eos_id);
+          pv_n(cm::znuc_cache(), kji) = ok ? s2 / s1 : p.znuc_const(eos_id);
+        });
+      }
+      idx_range.TeamBarrier();
+    }
+
+    const bool last_phase =
+        (n == nmat - 1) || (v(b, ccmat::rho(n + 1)).sparse_id != mat_id);
+    if (last_phase) slot_iso += niso;
+  }
+}
 
 //----------------------------------------------------------------------------------------
 //! \fn  void Multiphysics::FillInteriorDerived
@@ -65,11 +142,16 @@ void FillInteriorDerived(MeshData<Real> *md) {
       riot->Param<bool>("do_hydro") && pm->packages.Get("hydro")->Param<bool>("do_mhd");
 
   // ccbulk::bfield is only registered with MHD; it is only accessed when do_mhd
-  auto v = riot::MakePack<ccmat::rho, ccbulk::rho, ccbulk::momentum, ccbulk::velocity,
-                          ccbulk::total_material_energy, ccbulk::internal_energy,
-                          ccbulk::electron_internal_energy, ccbulk::pressure,
-                          ccbulk::electron_pressure, ccmat::ionization_zbar,
-                          cm::ionization_zbar, ccbulk::bfield>(md);
+  auto v =
+      riot::MakePack<ccmat::rho, ccbulk::rho, ccbulk::momentum, ccbulk::velocity,
+                     ccbulk::total_material_energy, ccbulk::internal_energy,
+                     ccbulk::electron_internal_energy, ccbulk::pressure,
+                     ccbulk::electron_pressure, ccmat::ionization_zbar,
+                     cm::ionization_zbar, cm::abar_cache, cm::znuc_cache, ccbulk::bfield>(
+          md);
+  auto viso = riot::MakePack<ccmat::iso>(md);
+
+  const auto azp = Materials::GetIsoPropsParams(pm);
 
   if (v.GetNBlocks() == 0) return;
 
@@ -130,6 +212,10 @@ void FillInteriorDerived(MeshData<Real> *md) {
                                                   (pv_sp(ccmat::rho(), kji) + 1.e-100);
             });
           }
+        }
+        if (azp.active) {
+          idx_range.TeamBarrier();
+          FillAZCacheBlock(idx_range, v, viso, b, azp);
         }
       });
 
@@ -196,17 +282,21 @@ void PostCommsFillDerived(MeshData<Real> *md) {
   // Cell-centered magnetic field over the entire domain from the communicated face field
   if (do_mhd) Hydro::FaceToCellB(md, IndexDomain::entire);
 
-  auto v = riot::MakePack<
-      ccmat::rho, ccmat::volume_fraction, ccmat::internal_energy,
-      ccmat::electron_internal_energy, cm::ionization_zbar, cm::rho, cm::sie,
-      cm::internal_energy, cm::temperature, cm::pressure, cm::bulk_modulus,
-      cm::specific_heat, cm::electron_sie, cm::electron_internal_energy, cm::lT_cache,
-      cm::lr_cache, ccbulk::rho, ccbulk::momentum, ccbulk::total_material_energy,
-      ccbulk::velocity, ccbulk::internal_energy, ccbulk::pressure, ccbulk::bulk_modulus,
-      ccbulk::temperature, ccbulk::electron_internal_energy, ccbulk::electron_temperature,
-      ccbulk::electron_pressure, ccbulk::electron_number_density,
-      ccbulk::electron_bulk_modulus, ccbulk::electron_gruneisen_parameter,
-      ccbulk::bfield>(md);
+  auto v = riot::MakePack<ccmat::rho, ccmat::volume_fraction, ccmat::internal_energy,
+                          ccmat::electron_internal_energy, cm::ionization_zbar, cm::rho,
+                          cm::sie, cm::internal_energy, cm::temperature, cm::pressure,
+                          cm::bulk_modulus, cm::specific_heat, cm::electron_sie,
+                          cm::electron_internal_energy, cm::lT_cache, cm::lr_cache,
+                          cm::abar_cache, cm::znuc_cache, ccbulk::rho, ccbulk::momentum,
+                          ccbulk::total_material_energy, ccbulk::velocity,
+                          ccbulk::internal_energy, ccbulk::pressure, ccbulk::bulk_modulus,
+                          ccbulk::temperature, ccbulk::electron_internal_energy,
+                          ccbulk::electron_temperature, ccbulk::electron_pressure,
+                          ccbulk::electron_number_density, ccbulk::electron_bulk_modulus,
+                          ccbulk::electron_gruneisen_parameter, ccbulk::bfield>(md);
+  auto viso = riot::MakePack<ccmat::iso>(md);
+
+  const auto azp = Materials::GetIsoPropsParams(pm);
 
   using lt = RiotUtils::LoopType<>;
   auto idx_space = lt::GetIndexSpace(IndexDomain::entire, 0, v.GetNBlocks(), md,
@@ -240,6 +330,10 @@ void PostCommsFillDerived(MeshData<Real> *md) {
             pv_n(ccmat::volume_fraction(), kji) /= std::max(vfrac_sum(kji), 1.0e-16);
           });
           idx_range.TeamBarrier();
+        }
+
+        if (azp.active) {
+          FillAZCacheBlock(idx_range, v, viso, b, azp);
         }
 
         // Mask fields of materials below mass fraction and volume fraction thresholds

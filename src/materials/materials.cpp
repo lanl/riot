@@ -1168,4 +1168,24 @@ void read_isotope_data_from_hdf5(const std::string &filename,
   H5Fclose(file);
 }
 #endif
+
+IsoPropsParams GetIsoPropsParams(Mesh *pm) {
+  auto &materials = pm->packages.Get("materials");
+  IsoPropsParams p;
+  p.active = materials->Param<bool>("EOS_needs_az_cache");
+  // NOTE(AH): Currently, the full set of iso props is only
+  // needed when the az_cache needs to be updated. This needs to be
+  // removed if an application needs the full set up properties
+  // without a cache update.
+  if (!p.active) return p;
+  p.eos = materials->Param<RiotEOS::EOS_Array_t>("d.d.EOS");
+  p.eos_from_matid = materials->Param<parthenon::ParArray1D<int>>("d.EOS_from_matid");
+  p.num_iso_per_mat = materials->Param<parthenon::ParArray1D<int>>("num_iso_per_mat");
+  p.iso_offset = materials->Param<parthenon::ParArray1D<int>>("d.Isotope offset");
+  p.iso_A = materials->Param<parthenon::ParArray1D<Real>>("d.Isotope A");
+  p.iso_Z = materials->Param<parthenon::ParArray1D<Real>>("d.Isotope Z");
+  p.abar_const = materials->Param<parthenon::ParArray1D<Real>>("d.EOS_abar_const");
+  p.znuc_const = materials->Param<parthenon::ParArray1D<Real>>("d.EOS_znuc_const");
+  return p;
+}
 } // namespace Materials
