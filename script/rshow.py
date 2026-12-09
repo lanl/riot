@@ -69,6 +69,23 @@ COLORS = (
     "#000000",
 )
 
+CMAP_LIST= [
+    "viridis",
+    "plasma",
+    "inferno",
+    "magma",
+    "cividis",
+    "RdBu",
+    "coolwarm",
+]
+
+try:
+    import cmasher as cmr
+    cmr_maps = [f"cmr.{c}" for c in cmr.get_cmap_list() if "_r" not in c]
+    CMAP_LIST.extend(cmr_maps)
+except ImportError:
+    pass
+
 
 def configure_publication_style() -> None:
     """Apply compact, vector-output-friendly plotting defaults."""
@@ -192,6 +209,7 @@ class PhdfPlotGui(tk.Tk):
         self.indices_var = tk.StringVar(value="0")
         self.shape_var = tk.StringVar(value="No field loaded")
         self.cmap_var = tk.StringVar(value="viridis")
+        self.cmap_reverse = tk.BooleanVar(value=False)
         self.font_size_var = tk.StringVar(value="14")
         self.auto_style_var = tk.BooleanVar(value=True)
         self.fps_var = tk.StringVar(value="5")
@@ -330,15 +348,7 @@ class PhdfPlotGui(tk.Tk):
         self.cmap_combo = ttk.Combobox(
             panel,
             textvariable=self.cmap_var,
-            values=(
-                "viridis",
-                "plasma",
-                "inferno",
-                "magma",
-                "cividis",
-                "RdBu_r",
-                "coolwarm",
-            ),
+            values=CMAP_LIST,
             width=16,
         )
         self.cmap_combo.grid(row=row, column=1, sticky="ew", padx=2, pady=2)
@@ -365,6 +375,11 @@ class PhdfPlotGui(tk.Tk):
             text="Log scale",
             variable=self.log_var,
             command=self._log_toggled,
+        ).pack(anchor="w")
+        ttk.Checkbutton(
+            checks,
+            text="Reverse color map",
+            variable=self.cmap_reverse,
         ).pack(anchor="w")
         ttk.Checkbutton(checks, text="Block outlines", variable=self.mesh_var).pack(
             anchor="w"
@@ -1122,7 +1137,10 @@ class PhdfPlotGui(tk.Tk):
                     yedges,
                     data,
                     norm=norm,
-                    cmap=self.cmap_var.get(),
+                    cmap=(
+                        self.cmap_var.get() + "_r"
+                        if self.cmap_reverse.get() else self.cmap_var.get()
+                    ),
                     shading="flat",
                     rasterized=True,
                 )
