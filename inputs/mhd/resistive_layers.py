@@ -13,9 +13,9 @@
 # ========================================================================================
 # This file was made in part with generative AI.
 #
-# Resistive decay of a field B_y(x) through two layers of different resistivity in a
+# Resistive decay of a field B_y(x) through two layers of different diffusivity in a
 # periodic slab 0 < x < 1. The gas has density 1 for x < 1/2 and contrast^(1/alpha)
-# above, so the power law resistivity eta = eta (rho)^-alpha is eta in the light layer
+# above, so the power law diffusivity eta = eta (rho)^-alpha is eta in the light layer
 # and eta / contrast in the dense one. The discrete field obeys
 #   dB_i/dt = [eta_{i+1/2} (B_{i+1} - B_i) - eta_{i-1/2} (B_i - B_{i-1})] / dx^2,
 # with eta_{i-1/2} the harmonic mean of the two cells on the edge between them. B_y
@@ -28,7 +28,7 @@ import numpy as np
 
 
 def layer_eta(nx, eta, contrast):
-    """Cell resistivity of the two layers"""
+    """Cell magnetic diffusivity of the two layers"""
     return np.where(np.arange(nx) < nx // 2, eta, eta / contrast)
 
 
@@ -56,10 +56,10 @@ def make_input():
     parser.add_argument("--ny", type=int, default=1, help="Number of cells along y")
     parser.add_argument("--nblock", type=int, default=16, help="Meshblock size along x")
     parser.add_argument(
-        "--eta", type=float, default=1.0, help="Resistivity of the light layer"
+        "--eta", type=float, default=1.0, help="Magnetic diffusivity of the light layer"
     )
     parser.add_argument(
-        "--contrast", type=float, default=10.0, help="Ratio of the layer resistivities"
+        "--contrast", type=float, default=10.0, help="Ratio of the layer diffusivities"
     )
     parser.add_argument(
         "--alpha", type=float, default=1.0, help="Exponent of the power law in rho"

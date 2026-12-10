@@ -14,11 +14,14 @@
 #define RESISTIVITY_RESISTIVITY_HPP_
 // This file was made in part with generative AI.
 //
-// Ohmic resistivity for CT MHD, dB/dt = -curl(eta J) with J = curl B (Heaviside-Lorentz
-// units) and eta the magnetic diffusivity. The resistive EMF eta J lives on the cell
-// edges, like the ideal EMF, so the update keeps div B at round-off. The total energy,
-// which includes B^2/2, carries the resistive Poynting flux eta J x B, so the dissipated
-// magnetic energy is deposited as Ohmic heating eta J^2.
+// Ohmic resistivity for CT MHD, dB/dt = -curl(eta J) with J = curl B, for B in
+// Heaviside-Lorentz units and the factors of c absorbed into J and the EMF
+// (J = J_HL / c, EMF = c E_HL). Throughout the package eta (and the Deta fields) is the
+// magnetic diffusivity D_eta in length^2/time, not the resistivity, which in Gaussian
+// units is 4 pi D_eta / c^2 (s). The resistive EMF eta J lives on the cell edges, like
+// the ideal EMF, so the update keeps div B at round-off. The total energy, which includes
+// B^2/2, carries the resistive Poynting flux eta J x B, so the dissipated magnetic energy
+// is deposited as Ohmic heating eta J^2.
 //
 // The explicit mode adds eta J to the ideal EMF and eta J x B to the energy flux in the
 // hydro step (AddResistiveFluxes). The implicit mode is an operator split backward Euler

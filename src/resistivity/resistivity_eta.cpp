@@ -60,8 +60,8 @@ void FillEdgeEtaDir(MeshData<Real> *md, const Pack_t &v) {
   RiotLoop::outer(
       idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
         auto &coords = v.GetCoordinates(b);
-        auto eta = RiotLoop::make_var_view(idx_range, v, TE::CC, ccbulk::eta());
-        auto eta_e = RiotLoop::make_var_view(idx_range, v, EdgeTE(n), eebulk::eta());
+        auto eta = RiotLoop::make_var_view(idx_range, v, TE::CC, ccbulk::Deta());
+        auto eta_e = RiotLoop::make_var_view(idx_range, v, EdgeTE(n), eebulk::Deta());
         RiotLoop::inner(idx_range, [&](const auto e) {
           const Index3 c(idx_range.GetKJI(e));
           const Index3 op = KJI(dp);
@@ -92,8 +92,8 @@ void FillFaceEtaDir(MeshData<Real> *md, const Pack_t &v) {
   const auto dd = idx_space.GetDelta(Dir(d));
   RiotLoop::outer(
       idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
-        auto eta = RiotLoop::make_var_view(idx_range, v, TE::CC, ccbulk::eta());
-        auto eta_f = RiotLoop::make_var_view(idx_range, v, FaceTE(d), ffbulk::eta());
+        auto eta = RiotLoop::make_var_view(idx_range, v, TE::CC, ccbulk::Deta());
+        auto eta_f = RiotLoop::make_var_view(idx_range, v, FaceTE(d), ffbulk::Deta());
         RiotLoop::inner(idx_range,
                         [&](const auto f) { eta_f(f) = 0.5 * (eta(f) + eta(f - dd)); });
       });
@@ -111,25 +111,25 @@ void FillCellResistivity(MeshData<Real> *md, const IndexDomain domain) {
   using lt = RiotUtils::LoopType<>;
 
   if (pkg->Param<std::string>("model") != "spitzer") {
-    auto v = riot::MakePack<ccbulk::rho, ccbulk::eta>(md);
+    auto v = riot::MakePack<ccbulk::rho, ccbulk::Deta>(md);
     if (v.GetNBlocks() == 0) return;
     const auto model = pkg->Param<PowerLaw>("power_law");
     auto idx_space = lt::GetIndexSpace(domain, 0, v.GetNBlocks(), md, TE::CC);
     RiotLoop::outer(
         idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
           auto rho = RiotLoop::make_var_view(idx_range, v, ccbulk::rho());
-          auto eta = RiotLoop::make_var_view(idx_range, v, ccbulk::eta());
+          auto eta = RiotLoop::make_var_view(idx_range, v, ccbulk::Deta());
           RiotLoop::inner(idx_range, [&](const auto c) { eta(c) = model(rho(c)); });
         });
     return;
   }
 
-  // Spitzer: sum the volume fraction weighted conductivities of the materials (in
+  // Spitzer: sum the volume fraction weighted inverse diffusivities of the materials (in
   // parallel, so a conducting material shorts out the cell), with the Coulomb logarithm
   // and floors of the ionization package
   auto v =
       riot::MakePack<ccmat::rho, cm::rho, ccmat::volume_fraction, cm::ionization_zbar,
-                     ccbulk::electron_temperature, ccbulk::temperature, ccbulk::eta>(md);
+                     ccbulk::electron_temperature, ccbulk::temperature, ccbulk::Deta>(md);
   if (v.GetNBlocks() == 0) return;
   const auto model = pkg->Param<Spitzer>("spitzer");
   auto &ionization = pm->packages.Get("ionization");
@@ -149,7 +149,7 @@ void FillCellResistivity(MeshData<Real> *md, const IndexDomain domain) {
         const int nmat = v.GetSize(b, ccmat::rho());
         std::array<int, RiotLimits::MAX_MATERIALS> eos_map;
         RiotEOS::FillEosMap<ccmat::rho>(v, b, nmat, eos_from_matid, nphase, eos_map);
-        auto sigma = RiotLoop::make_var_view(idx_range, v, ccbulk::eta());
+        auto inv_diff = RiotLoop::make_var_view(idx_range, v, ccbulk::Deta());
         auto tele = RiotLoop::make_var_view(idx_range, v, ccbulk::electron_temperature());
         auto tion = RiotLoop::make_var_view(idx_range, v, ccbulk::temperature());
         for (int m = 0; m < nmat; ++m) {
@@ -163,13 +163,14 @@ void FillCellResistivity(MeshData<Real> *md, const IndexDomain domain) {
             const Real zbar = std::max(zbarm(kji), zbar_floor);
             const Real clog = Ionization::EvaluateCoulombLogarithm(
                 tele(kji), tion(kji), zbar * ni, ni, mi, zbar, log_kind);
-            const Real sigma_m = fvm(kji) * SpitzerConductivity(tele(kji), zbar, clog);
-            sigma(kji) = (m == 0) ? sigma_m : sigma(kji) + sigma_m;
+            const Real inv_diff_m =
+                fvm(kji) * SpitzerInverseDiffusivity(tele(kji), zbar, clog);
+            inv_diff(kji) = (m == 0) ? inv_diff_m : inv_diff(kji) + inv_diff_m;
           });
           idx_range.TeamBarrier();
         }
         RiotLoop::inner(idx_range,
-                        [&](const auto kji) { sigma(kji) = model(sigma(kji)); });
+                        [&](const auto kji) { inv_diff(kji) = model(inv_diff(kji)); });
       });
 }
 
@@ -178,7 +179,7 @@ void FillCellResistivity(MeshData<Real> *md, const IndexDomain domain) {
 //! \brief Set eta in the cells from the state (ghosts included), then on the interior
 //!        edges and faces
 TaskStatus FillResistivity(MeshData<Real> *md) {
-  auto v = riot::MakePack<ccbulk::eta, eebulk::eta, ffbulk::eta>(md);
+  auto v = riot::MakePack<ccbulk::Deta, eebulk::Deta, ffbulk::Deta>(md);
   if (v.GetNBlocks() == 0) return TaskStatus::complete;
   FillCellResistivity(md, IndexDomain::entire);
   FillEdgeEtaDir<0>(md, v);

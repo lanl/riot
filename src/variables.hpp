@@ -158,8 +158,8 @@ VARIABLE_SCALAR(c.c.bulk, laser_tau_max, false);
 // face_variables::face_averaged::bulk::bfield) and its divergence.
 VARIABLE_VECTOR(c.c.bulk, bfield, false, 3);
 VARIABLE_SCALAR(c.c.bulk, divb, false);
-// Resistivity: magnetic diffusivity eta from the resistivity model
-VARIABLE_SCALAR(c.c.bulk, eta, false);
+// Resistivity: magnetic diffusivity D_eta from the resistivity model
+VARIABLE_SCALAR(c.c.bulk, Deta, false);
 } // namespace bulk
 
 namespace mat {
@@ -242,9 +242,9 @@ VARIABLE_FACE(f.f.bulk, bfield, false);
 VARIABLE_FACE(f.f.bulk, bnormal, false);
 VARIABLE_FACE(f.f.bulk, vrho, false);
 VARIABLE_FACE_VECTOR(f.f.bulk, emf, false, 2);
-// Resistivity: eta on the faces (the mean of the two cells, for the grad div term), and
-// the face field solved for in the implicit resistive step
-VARIABLE_FACE(f.f.bulk, eta, false);
+// Resistivity: magnetic diffusivity D_eta on the faces (the mean of the two cells, for
+// the grad div term), and the face field solved for in the implicit resistive step
+VARIABLE_FACE(f.f.bulk, Deta, false);
 VARIABLE_FACE(f.f.bulk, resistive_bfield, false);
 } // namespace bulk
 } // namespace face_averaged
@@ -256,9 +256,9 @@ VARIABLE_FACE(f.m, diffusive_fluxes, true);
 namespace edge_variables {
 namespace edge_averaged {
 namespace bulk {
-// Resistivity: eta on the edges (the harmonic mean of the cells sharing the edge, for
-// the curl curl term)
-VARIABLE_EDGE(e.e.bulk, eta, false);
+// Resistivity: magnetic diffusivity D_eta on the edges (the harmonic mean of the cells
+// sharing the edge, for the curl curl term)
+VARIABLE_EDGE(e.e.bulk, Deta, false);
 } // namespace bulk
 } // namespace edge_averaged
 } // namespace edge_variables

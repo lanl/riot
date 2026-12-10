@@ -27,7 +27,7 @@
 # odd and B_z is nonzero on the axis.
 #
 # With --soak an axial field B_z = B0 soaks into a conductor r < a = 1/2 (density 1,
-# resistivity eta) from a near vacuum (density 1 / contrast, so resistivity eta contrast
+# diffusivity eta) from a near vacuum (density 1 / contrast, so diffusivity eta contrast
 # through the power law) that starts at B_z = 0 inside. The gas is held fixed and the
 # step is implicit. The outer boundary has J_phi = 0, so the total flux is conserved and
 # the vacuum field falls as it soaks in. As the contrast grows the vacuum field is
@@ -47,7 +47,7 @@ A_CORE = 0.5
 
 
 def soak_field(r, t, eta, nmodes=400, nsteps=None):
-    """B_z(r <= a, t) of the soak problem for an infinite vacuum resistivity. The core
+    """B_z(r <= a, t) of the soak problem for an infinite vacuum diffusivity. The core
     modes J0(k r) meet a uniform vacuum field holding the rest of the flux, so k solves
     (R^2 - a^2) k J0(k a) + 2 a J1(k a) = 0. They are orthogonal under
     int_0^a f g r dr + (R^2 - a^2) f(a) g(a) / 2, which gives their amplitudes. With
@@ -82,7 +82,7 @@ def make_input():
     parser.add_argument("--poloidal", action="store_true", help="Poloidal field")
     parser.add_argument("--soak", action="store_true", help="Field soaking into a core")
     parser.add_argument(
-        "--contrast", type=float, default=1.0e3, help="Vacuum to core resistivity"
+        "--contrast", type=float, default=1.0e3, help="Vacuum to core diffusivity ratio"
     )
     parser.add_argument(
         "--nsteps", type=int, default=50, help="Number of steps (with --soak)"

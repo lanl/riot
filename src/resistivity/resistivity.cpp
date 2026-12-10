@@ -82,10 +82,10 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
 
   const bool do_ionization = pin->GetOrAddBoolean("physics", "ionization", false);
 
-  const Real eta =
-      pin->GetReal("resistivity", "eta",
-                   "Magnetic diffusivity eta (Ohmic resistivity), in length^2/time; eta0 "
-                   "of the power law, and a multiplier of the Spitzer resistivity");
+  const Real eta = pin->GetReal(
+      "resistivity", "eta",
+      "Magnetic diffusivity D_eta (not the resistivity), in length^2/time; "
+      "D_eta0 of the power law, and a multiplier of the Spitzer diffusivity");
   PARTHENON_REQUIRE_THROWS(eta > 0.0, "resistivity/eta must be > 0");
   const std::string mode = pin->GetOrAddString(
       "resistivity", "mode", "explicit", std::vector<std::string>{"explicit", "implicit"},
@@ -94,13 +94,13 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
   const bool implicit = (mode == "implicit");
   params.Add("implicit", implicit);
 
-  // The power law eta (rho / rho0)^-alpha (the constant model is alpha = 0), or eta times
-  // the Spitzer resistivity. Both are clamped to [eta_min, eta_max].
+  // The power law diffusivity eta (rho / rho0)^-alpha (the constant model is alpha = 0),
+  // or eta times the Spitzer diffusivity. Both are clamped to [eta_min, eta_max].
   const std::string model = pin->GetOrAddString(
       "resistivity", "model", "constant",
       std::vector<std::string>{"constant", "power_law", "spitzer"},
-      "Resistivity model: constant, the power law eta (rho/rho0)^-exponent, or the "
-      "Spitzer resistivity");
+      "Diffusivity model: constant, the power law eta (rho/rho0)^-exponent, or the "
+      "magnetic diffusivity of the Spitzer resistivity");
   params.Add("model", model);
   const bool power_law = (model == "power_law");
   const Real rho0 = power_law ? pin->GetReal("resistivity", "rho0",
@@ -110,11 +110,11 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
       power_law ? pin->GetReal("resistivity", "exponent",
                                "Exponent alpha of the power law, eta ~ rho^-alpha")
                 : 0.0;
-  const Real eta_min =
-      pin->GetOrAddReal("resistivity", "eta_min", 0.0, "Lower bound of the resistivity");
+  const Real eta_min = pin->GetOrAddReal("resistivity", "eta_min", 0.0,
+                                         "Lower bound of the magnetic diffusivity");
   const Real eta_max =
       pin->GetOrAddReal("resistivity", "eta_max", std::numeric_limits<Real>::max(),
-                        "Upper bound of the resistivity, e.g. its vacuum value");
+                        "Upper bound of the magnetic diffusivity, e.g. its vacuum value");
   PARTHENON_REQUIRE_THROWS(rho0 > 0.0, "resistivity/rho0 must be > 0");
   PARTHENON_REQUIRE_THROWS(0.0 <= eta_min && eta_min <= eta_max,
                            "Need 0 <= resistivity/eta_min <= resistivity/eta_max");
@@ -123,8 +123,8 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
   params.Add("power_law", PowerLaw{eta, rho0, alpha, eta_min, eta_max});
   params.Add("spitzer", Spitzer{eta, eta_min, eta_max});
 
-  // The resistivity, filled from the state before each use. In the implicit step the
-  // edge and face values are coefficients of the solve, restricted to the multigrid
+  // The magnetic diffusivity, filled from the state before each use. In the implicit step
+  // the edge and face values are coefficients of the solve, restricted to the multigrid
   // levels.
   static const parthenon::MetadataFlag OperatorSplit =
       Metadata::GetOrAddFlag(riot::metadata::OperatorSplit);
@@ -142,9 +142,9 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
     }
     return m;
   };
-  pkg->AddField<ccbulk::eta>(metadata(Metadata::Cell));
-  pkg->AddField<eebulk::eta>(metadata(Metadata::Edge));
-  pkg->AddField<ffbulk::eta>(metadata(Metadata::Face));
+  pkg->AddField<ccbulk::Deta>(metadata(Metadata::Cell));
+  pkg->AddField<eebulk::Deta>(metadata(Metadata::Edge));
+  pkg->AddField<ffbulk::Deta>(metadata(Metadata::Face));
 
   if constexpr (parthenon::IsCoord<parthenon::UniformCylindrical>()) {
     using parthenon::BoundaryFunction::BCSide;
@@ -199,7 +199,7 @@ Real EstimateTimestepMesh(MeshData<Real> *md) {
   using TE = parthenon::TopologicalElement;
   auto pm = md->GetParentPointer();
   FillCellResistivity(md, IndexDomain::interior);
-  auto v = riot::MakePack<ccbulk::eta>(md);
+  auto v = riot::MakePack<ccbulk::Deta>(md);
   const int ndim = pm->ndim;
 
   using rt = RiotUtils::ReductionType<Kokkos::Min<Real>>;
@@ -207,7 +207,7 @@ Real EstimateTimestepMesh(MeshData<Real> *md) {
       rt::GetIndexSpace(IndexDomain::interior, 0, v.GetNBlocks(), md, TE::CC);
   const Real min_dt = RiotLoop::outer_reduce(
       idx_space, KOKKOS_LAMBDA(const rt::idx_range_t &idx_range, const int b) {
-        auto eta = RiotLoop::make_var_view(idx_range, v, ccbulk::eta());
+        auto eta = RiotLoop::make_var_view(idx_range, v, ccbulk::Deta());
         auto &coords = v.GetCoordinates(b);
         RiotLoop::inner_reduce(idx_range, [&](const auto idx, Real &ldt) {
           const auto [k, j, i] = idx_range.GetKJI(idx);
@@ -252,8 +252,8 @@ parthenon::TaskCollection ResistiveStep(Mesh *pmesh, parthenon::SimTime &tm,
   for (int i = 0; i < num_partitions; i++) {
     auto &tl = tr[i];
     auto &md_base = pmesh->mesh_data.GetOrAdd("base", i);
-    const std::vector<std::string> base_fields{rbfield::name(), eebulk::eta::name(),
-                                               ffbulk::eta::name()};
+    const std::vector<std::string> base_fields{rbfield::name(), eebulk::Deta::name(),
+                                               ffbulk::Deta::name()};
     auto &md = pmesh->mesh_data.Add("resistivity_base", md_base, base_fields);
     auto &md_u = pmesh->mesh_data.Add("resistivity_u", md, {rbfield::name()});
     auto &md_rhs = pmesh->mesh_data.Add("resistivity_rhs", md, {rbfield::name()});

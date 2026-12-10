@@ -70,7 +70,7 @@ void SetResistiveEMFDir(MeshData<Real> *md, const PackIn_t &vin, const PackOut_t
         auto &coords = vin.GetCoordinates(b);
         auto pv = RiotLoop::make_pack_view(idx_range, vin);
         auto fv = RiotLoop::make_flux_pack_view(idx_range, vout);
-        auto eta_e = RiotLoop::make_var_view(idx_range, veta, EdgeTE(n), eebulk::eta());
+        auto eta_e = RiotLoop::make_var_view(idx_range, veta, EdgeTE(n), eebulk::Deta());
         RiotLoop::inner(idx_range, [&](const auto e) {
           const Real emf =
               eta_e(e) * DiscreteOperators::DualCurl<n, in_t>(
@@ -93,7 +93,7 @@ void SetResistiveEMF(MeshData<Real> *md_in, MeshData<Real> *md_out,
   auto vin = riot::MakePack<in_t>(md_in);
   auto vout = riot::MakePack<out_t>(md_out, std::vector<int>{},
                                     std::set<PDOpt>{PDOpt::WithFluxes});
-  auto veta = riot::MakePack<eebulk::eta>(md_eta);
+  auto veta = riot::MakePack<eebulk::Deta>(md_eta);
   if (vin.GetNBlocks() == 0) return;
   SetResistiveEMFDir<0, add, in_t, out_t>(md_in, vin, vout, veta);
   SetResistiveEMFDir<1, add, in_t, out_t>(md_in, vin, vout, veta);
@@ -142,8 +142,8 @@ void SetPoyntingFluxDir(MeshData<Real> *md, const PackIn_t &vin, const PackOut_t
       idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
         auto &coords = vin.GetCoordinates(b);
         auto pv = RiotLoop::make_pack_view(idx_range, vin);
-        auto eta_p = RiotLoop::make_var_view(idx_range, veta, EdgeTE(p), eebulk::eta());
-        auto eta_q = RiotLoop::make_var_view(idx_range, veta, EdgeTE(q), eebulk::eta());
+        auto eta_p = RiotLoop::make_var_view(idx_range, veta, EdgeTE(p), eebulk::Deta());
+        auto eta_q = RiotLoop::make_var_view(idx_range, veta, EdgeTE(q), eebulk::Deta());
         RiotLoop::inner(idx_range, [&](const auto f) {
           const Index3 c(idx_range.GetKJI(f));
           const Index3 cm = c - KJI(dd);
@@ -180,7 +180,7 @@ void SetPoyntingFlux(MeshData<Real> *md_in, MeshData<Real> *md_out) {
   auto vin = riot::MakePack<in_t>(md_in);
   auto vout = riot::MakePack<ccbulk::total_material_energy>(
       md_out, std::vector<int>{}, std::set<PDOpt>{PDOpt::WithFluxes});
-  auto veta = riot::MakePack<eebulk::eta>(md_out);
+  auto veta = riot::MakePack<eebulk::Deta>(md_out);
   if (vin.GetNBlocks() == 0) return;
   const int ndim = md_in->GetMeshPointer()->ndim;
   SetPoyntingFluxDir<0, add, in_t>(md_in, vin, vout, veta);
@@ -277,7 +277,7 @@ void ApplyResistiveDir(MeshData<Real> *md, const Pack_t &vin, const Pack_t &vout
         auto pv = RiotLoop::make_pack_view(idx_range, vin);
         auto bout = RiotLoop::make_var_view(idx_range, vout, te, rbfield());
         auto fv = RiotLoop::make_flux_pack_view(idx_range, vin);
-        auto eta_f = RiotLoop::make_var_view(idx_range, veta, te, ffbulk::eta());
+        auto eta_f = RiotLoop::make_var_view(idx_range, veta, te, ffbulk::Deta());
         RiotLoop::inner(idx_range, [&](const auto f) {
           const Index3 c(idx_range.GetKJI(f));
           const Real rate =
@@ -298,7 +298,7 @@ TaskStatus ApplyResistive(std::shared_ptr<MeshData<Real>> &md_mat,
       riot::MakePack<rbfield>(md, std::vector<int>{}, std::set<PDOpt>{PDOpt::WithFluxes});
   auto vout = riot::MakePack<rbfield>(md_out.get(), std::vector<int>{},
                                       std::set<PDOpt>{PDOpt::WithFluxes});
-  auto veta = riot::MakePack<ffbulk::eta>(md_mat.get());
+  auto veta = riot::MakePack<ffbulk::Deta>(md_mat.get());
   if (vin.GetNBlocks() == 0) return TaskStatus::complete;
   const Real dt = md->GetMeshPointer()->packages.Get("resistivity")->Param<Real>("dt");
   ApplyResistiveDir<0>(md, vin, vout, veta, dt);
@@ -367,9 +367,9 @@ void SetResistiveDiagonalDir(MeshData<Real> *md, const Pack_t &v, const PackEta_
       idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
         auto &coords = v.GetCoordinates(b);
         auto diag = RiotLoop::make_var_view(idx_range, v, te, rbfield());
-        auto eta_p = RiotLoop::make_var_view(idx_range, veta, EdgeTE(p), eebulk::eta());
-        auto eta_q = RiotLoop::make_var_view(idx_range, veta, EdgeTE(q), eebulk::eta());
-        auto eta_f = RiotLoop::make_var_view(idx_range, veta, te, ffbulk::eta());
+        auto eta_p = RiotLoop::make_var_view(idx_range, veta, EdgeTE(p), eebulk::Deta());
+        auto eta_q = RiotLoop::make_var_view(idx_range, veta, EdgeTE(q), eebulk::Deta());
+        auto eta_f = RiotLoop::make_var_view(idx_range, veta, te, ffbulk::Deta());
         RiotLoop::inner(idx_range, [&](const auto f) {
           const Index3 c(idx_range.GetKJI(f));
           Real a = 1.0;
@@ -452,7 +452,7 @@ TaskStatus ResistiveEquation::SetDiagonal(std::shared_ptr<MeshData<Real>> &md_ma
                                           std::shared_ptr<MeshData<Real>> &md_diag) {
   auto *md = md_diag.get();
   auto v = riot::MakePack<rbfield>(md);
-  auto veta = riot::MakePack<eebulk::eta, ffbulk::eta>(md_mat.get());
+  auto veta = riot::MakePack<eebulk::Deta, ffbulk::Deta>(md_mat.get());
   if (v.GetNBlocks() == 0) return TaskStatus::complete;
   const Real dt = md->GetMeshPointer()->packages.Get("resistivity")->Param<Real>("dt");
   SetResistiveDiagonalDir<0>(md, v, veta, dt);

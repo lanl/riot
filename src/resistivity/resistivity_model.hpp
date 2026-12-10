@@ -24,8 +24,8 @@
 namespace Resistivity {
 using parthenon::Real;
 
-//! Magnetic diffusivity eta = eta0 (rho / rho0)^-alpha, clamped to [eta_min, eta_max].
-//! alpha = 0 is a constant resistivity.
+//! Magnetic diffusivity D_eta = eta0 (rho / rho0)^-alpha, clamped to [eta_min, eta_max].
+//! alpha = 0 is a constant diffusivity.
 struct PowerLaw {
   Real eta0, rho0, alpha, eta_min, eta_max;
 
@@ -35,17 +35,20 @@ struct PowerLaw {
   }
 };
 
-//! Spitzer conductivity perpendicular to B, as the inverse of a magnetic diffusivity
-//! (s/cm^2), from the electron temperature (K), charge state and Coulomb logarithm:
-//!   1 / eta = 4 pi n_e e^2 tau_e / (c^2 m_e),
+//! Inverse of the Spitzer magnetic diffusivity perpendicular to B (s/cm^2), from the
+//! electron temperature (K), charge state and Coulomb logarithm:
+//!   1 / D_eta = 4 pi n_e e^2 tau_e / (c^2 m_e),
 //!   tau_e = 3 sqrt(m_e) (k T_e)^3/2 / (4 sqrt(2 pi) n_i Z^2 e^4 lnLambda).
-//! With n_e = Z n_i, eta = 1.03e-2 Z lnLambda T_eV^-3/2 Ohm cm (the transverse Spitzer
-//! resistivity of the NRL Plasma Formulary, Transport Coefficients) times c^2 / 4 pi.
+//! With n_e = Z n_i, this is D_eta = (c^2 / 4 pi) eta for the transverse Spitzer
+//! resistivity eta = 1.03e-2 Z lnLambda T_eV^-3/2 Ohm cm of the NRL Plasma Formulary
+//! (Transport Coefficients). With eta converted from Ohm cm to s (/ 8.988e11),
+//! D_eta [cm^2/s] = 7.96e7 eta [Ohm cm]. The inverse is returned since the material
+//! values are mixed as conductivities, which differ from it by the constant c^2 / 4 pi.
 //! lnLambda is the electron-ion Coulomb logarithm chosen by ionization/coulomb_logarithm
 //! (Ionization::EvaluateCoulombLogarithm, Brysk 1974 by default), the same one the
 //! Spitzer-Harm electron conduction uses.
-KOKKOS_INLINE_FUNCTION Real SpitzerConductivity(const Real tele, const Real zbar,
-                                                const Real clog) {
+KOKKOS_INLINE_FUNCTION Real SpitzerInverseDiffusivity(const Real tele, const Real zbar,
+                                                      const Real clog) {
   using namespace Ionization::CouplingModelConstants;
   constexpr Real c2_ov_4pi = 2.99792458e10 * 2.99792458e10 / (4.0 * pi);
   constexpr Real four_sqrt_2pi_ov_3 = 3.3421710328152657;
@@ -54,13 +57,13 @@ KOKKOS_INLINE_FUNCTION Real SpitzerConductivity(const Real tele, const Real zbar
   return kt * std::sqrt(kt) / (coeff * zbar * clog);
 }
 
-//! Magnetic diffusivity scale / sigma from the volume fraction weighted sum sigma of the
-//! material Spitzer conductivities, clamped to [eta_min, eta_max]
+//! Magnetic diffusivity scale / inv_diff from the volume fraction weighted sum inv_diff
+//! of the material inverse Spitzer diffusivities, clamped to [eta_min, eta_max]
 struct Spitzer {
   Real scale, eta_min, eta_max;
 
-  KOKKOS_INLINE_FUNCTION Real operator()(const Real sigma) const {
-    return std::min(std::max(scale / sigma, eta_min), eta_max);
+  KOKKOS_INLINE_FUNCTION Real operator()(const Real inv_diff) const {
+    return std::min(std::max(scale / inv_diff, eta_min), eta_max);
   }
 };
 

@@ -37,7 +37,7 @@ def make_input():
     parser = argparse.ArgumentParser()
     parser.add_argument("--nx", type=int, default=128, help="Number of cells along x")
     parser.add_argument("--nblock", type=int, default=32, help="Meshblock size along x")
-    parser.add_argument("--eta", type=float, default=0.01, help="Resistivity")
+    parser.add_argument("--eta", type=float, default=0.01, help="Magnetic diffusivity")
     parser.add_argument("--b0", type=float, default=1.0, help="Uniform field B0")
     parser.add_argument("--b1", type=float, default=0.01, help="Perturbation b1")
     parser.add_argument("--rho", type=float, default=1.0e8, help="Gas density")
