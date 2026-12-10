@@ -12,6 +12,7 @@
 //========================================================================================
 
 #include "laser.hpp"
+#include "ionization/ionization.hpp"
 #include "riot_utils/riot_utils.hpp"
 #include "variables.hpp"
 
@@ -423,25 +424,13 @@ TaskCollection LaserUpdateTasks(Mesh *pm, const Real t0, const Real dt) {
   return tc;
 }
 
-TaskCollection LaserDepositionTasks(Mesh *pm, const Real dt) {
-  using namespace ::parthenon::Update;
-  TaskID none;
-  const int num_partitions = pm->DefaultNumPartitions();
-  TaskCollection tc;
-  auto &reg = tc.AddRegion(num_partitions);
-  for (int i = 0; i < num_partitions; i++) {
-    auto &tl = reg[i];
-    auto &md_sp = pm->mesh_data.GetOrAdd("base", i);
-    auto md = md_sp.get();
-    auto update_mat_energies = tl.AddTask(none, UpdateMatEnergy, md, dt);
-    auto int_derived =
-        tl.AddTask(update_mat_energies, PreCommFillDerived<MeshData<Real>>, md);
-    // probably don't need to send/recv _everything_
-    auto comms =
-        parthenon::AddBoundaryExchangeTasks(int_derived, tl, md_sp, pm->multilevel);
-    auto derive = tl.AddTask(comms, FillDerived<MeshData<Real>>, md);
+TaskID AddDepositionTasks(parthenon::TaskList &tl, MeshData<Real> *md, Real dt,
+                          bool relaxation_mode) {
+  auto deposit = tl.AddTask(TaskID(0), UpdateMatEnergy, md, dt);
+  if (relaxation_mode) {
+    deposit = tl.AddTask(deposit, Ionization::AddElectronEnergyToMaterials, md, dt);
   }
-  return tc;
+  return deposit;
 }
 
 TaskStatus SetElectrons(MeshData<Real> *md) {

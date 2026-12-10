@@ -113,7 +113,7 @@ RiotDriver::RiotDriver(ParameterInput *pin, ApplicationInput *app_in, Mesh *pm)
   sparse_dealloc = riot_pkg->Param<bool>("sparse_dealloc");
   use_general_pte = (do_hydro) ? mat_pkg->Param<bool>("use_general_pte") : false;
   do_mhd = (do_hydro) ? hydro_pkg->Param<bool>("do_mhd") : false;
-  relaxation_closure = do_hydro && Closure::RelaxationMode(pm);
+  do_relaxation_closure = do_hydro && Closure::RelaxationMode(pm);
 }
 
 //----------------------------------------------------------------------------------------
@@ -208,18 +208,35 @@ TaskCollection RiotDriver::RiotStepTasks() {
   // Return empty TaskCollection if hydro disabled
   if (!(do_hydro)) return tc;
 
-  if (fixed_fluid && relaxation_closure)
-    return FixedFluidRelaxationTasks();
-  else if (fixed_fluid && do_lasers)
-    return Laser::LaserDepositionTasks(pmesh, integrator->dt);
-  else if (fixed_fluid)
-    return tc;
-
   using namespace ::parthenon::Update;
   namespace mdname = container_names;
   TaskID none(0);
   const auto any = parthenon::BoundaryType::any;
   const int num_partitions = pmesh->DefaultNumPartitions();
+
+  if (fixed_fluid) {
+    if (!do_lasers && !do_relaxation_closure) return tc;
+    const Real dt = integrator->dt;
+    auto &region = tc.AddRegion(num_partitions);
+    for (int i = 0; i < num_partitions; ++i) {
+      auto &tl = region[i];
+      auto &md = do_relaxation_closure
+                     ? RiotUtils::GetOrAddPartition(pmesh, mdname::u0, i)
+                     : pmesh->mesh_data.GetOrAdd("base", i);
+      auto update = none;
+      if (do_lasers) {
+        update = Laser::AddDepositionTasks(tl, md.get(), dt, do_relaxation_closure);
+      }
+      if (do_relaxation_closure) {
+        update = Closure::AddFixedFluidRelaxationTask(tl, update, md.get(), dt);
+      }
+      auto derived = tl.AddTask(update, PreCommFillDerived<MeshData<Real>>, md.get());
+      auto comms =
+          parthenon::AddBoundaryExchangeTasks(derived, tl, md, pmesh->multilevel);
+      tl.AddTask(comms, FillDerived<MeshData<Real>>, md.get());
+    }
+    return tc;
+  }
 
   if (!stage_fields) SelectStageFields();
 
@@ -367,14 +384,14 @@ TaskCollection RiotDriver::RiotStepTasks() {
 
       // Use the stage densities before UpdateToNextStage advances them.
       auto update_mat = none;
-      if (relaxation_closure) {
+      if (do_relaxation_closure) {
         update_mat = tl.AddTask(update_deps, Closure::UpdateMaterialState, mu0.get(),
                                 mu1.get(), gam0, gam1, beta * dt);
       }
       auto update = tl.AddTask(update_deps | update_mat, sparse_update::UpdateToNextStage,
                                mu0.get(), mu1.get(), gam0, gam1, beta * dt,
                                &*stage_fields, dudt_args);
-      if (relaxation_closure) {
+      if (do_relaxation_closure) {
         update_mat = update;
         // the TN energy sources, which UpdateToNextStage gives only rhobar_m and the bulk
         if (do_tn) {
@@ -447,7 +464,7 @@ TaskCollection RiotDriver::RiotStepTasks() {
       }
 
       auto relax = none;
-      if (relaxation_closure) {
+      if (do_relaxation_closure) {
         relax =
             tl.AddTask(update | update_mat | radial_return | electron_entropy_to_energy,
                        Closure::RelaxationTask, mu0.get(), beta * dt,
@@ -456,7 +473,7 @@ TaskCollection RiotDriver::RiotStepTasks() {
 
       // set initial guesses for volume fractions for general PTE
       auto set_vfrac = none;
-      if (use_general_pte && !relaxation_closure) {
+      if (use_general_pte && !do_relaxation_closure) {
         // need to get an initial guess for volume fractions
         set_vfrac = tl.AddTask(update | radial_return | electron_entropy_to_energy,
                                Hydro::GuessCellVolumeFractions, mu0.get());
@@ -476,38 +493,6 @@ TaskCollection RiotDriver::RiotStepTasks() {
     } // npartitions
   } // nstages
 
-  return tc;
-}
-
-//----------------------------------------------------------------------------------------
-//! \fn  TaskCollection RiotDriver::FixedFluidRelaxationTasks
-//! \brief relaxation mode on a fixed fluid: the step is the relaxation of the material
-//! state alone (after the laser deposition), over one stage from the start of the step,
-//! at the exact rate
-TaskCollection RiotDriver::FixedFluidRelaxationTasks() {
-  using namespace ::parthenon::Update;
-  namespace mdname = container_names;
-  TaskCollection tc;
-  TaskID none(0);
-  const Real dt = integrator->dt;
-  const int num_partitions = pmesh->DefaultNumPartitions();
-  auto &tr = tc.AddRegion(num_partitions);
-  for (int i = 0; i < num_partitions; i++) {
-    auto &tl = tr[i];
-    auto &mu0 = RiotUtils::GetOrAddPartition(pmesh, mdname::u0, i);
-    // the laser deposition (Laser::LaserDepositionTasks), then its share in E_m
-    auto laser = none;
-    if (do_lasers) {
-      laser = tl.AddTask(none, Laser::UpdateMatEnergy, mu0.get(), dt);
-      laser = tl.AddTask(laser, Ionization::AddElectronEnergyToMaterials, mu0.get(), dt);
-    }
-    auto relax = tl.AddTask(laser, Closure::RelaxationTask, mu0.get(), dt,
-                            Closure::Stage{dt, 1.0, 0.0, 0.0, 1.0});
-    auto int_derived = tl.AddTask(relax, PreCommFillDerived<MeshData<Real>>, mu0.get());
-    auto set_bc =
-        parthenon::AddBoundaryExchangeTasks(int_derived, tl, mu0, pmesh->multilevel);
-    tl.AddTask(set_bc, FillDerived<MeshData<Real>>, mu0.get());
-  }
   return tc;
 }
 

@@ -191,4 +191,10 @@ TaskStatus RelaxationTask(MeshData<Real> *md, const Real dt, const Stage stage) 
   return Relax(md, dt, stage);
 }
 
+parthenon::TaskID AddFixedFluidRelaxationTask(parthenon::TaskList &tl,
+                                              parthenon::TaskID dependency,
+                                              MeshData<Real> *md, Real dt) {
+  return tl.AddTask(dependency, RelaxationTask, md, dt, Stage{dt, 1.0, 0.0, 0.0, 1.0});
+}
+
 } // namespace Closure

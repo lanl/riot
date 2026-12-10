@@ -20,6 +20,7 @@
 
 #include <Kokkos_Core.hpp>
 #include <parthenon/package.hpp>
+#include <tasks/tasks.hpp>
 #include <time_integration/staged_integrator.hpp>
 
 namespace Closure {
@@ -112,6 +113,10 @@ KOKKOS_INLINE_FUNCTION Real StageWeight(const Real tau, const Stage &stage) {
   const Real w = 1.0 - r_end / (stage.gam0 * r_start + stage.gam1);
   return Kokkos::fmin(Kokkos::fmax(w, Real(0.0)), Real(1.0));
 }
+
+parthenon::TaskID AddFixedFluidRelaxationTask(parthenon::TaskList &tl,
+                                              parthenon::TaskID dependency,
+                                              MeshData<Real> *md, Real dt);
 
 TaskStatus RelaxationTask(MeshData<Real> *md, const Real dt, const Stage stage);
 
