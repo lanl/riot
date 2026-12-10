@@ -12,7 +12,6 @@
 //========================================================================================
 
 #include "laser.hpp"
-#include "ionization/ionization.hpp"
 #include "riot_utils/riot_utils.hpp"
 #include "variables.hpp"
 
@@ -422,15 +421,6 @@ TaskCollection LaserUpdateTasks(Mesh *pm, const Real t0, const Real dt) {
     auto recv = itl.AddTask(reset_comms, parthenon::ReceiveSwarmsMesh, md_sp);
   }
   return tc;
-}
-
-TaskID AddDepositionTasks(parthenon::TaskList &tl, MeshData<Real> *md, Real dt,
-                          bool relaxation_mode) {
-  auto deposit = tl.AddTask(TaskID(0), UpdateMatEnergy, md, dt);
-  if (relaxation_mode) {
-    deposit = tl.AddTask(deposit, Ionization::AddElectronEnergyToMaterials, md, dt);
-  }
-  return deposit;
 }
 
 TaskStatus SetElectrons(MeshData<Real> *md) {

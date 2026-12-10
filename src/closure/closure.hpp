@@ -114,9 +114,10 @@ KOKKOS_INLINE_FUNCTION Real StageWeight(const Real tau, const Stage &stage) {
   return Kokkos::fmin(Kokkos::fmax(w, Real(0.0)), Real(1.0));
 }
 
-parthenon::TaskID AddFixedFluidRelaxationTask(parthenon::TaskList &tl,
-                                              parthenon::TaskID dependency,
-                                              MeshData<Real> *md, Real dt);
+using FixedFluidTask = TaskStatus (*)(MeshData<Real> *, Real);
+parthenon::TaskCollection FixedFluidTasks(Mesh *pm, Real dt,
+                                          const std::vector<FixedFluidTask> &tasks);
+TaskStatus RelaxFixedFluid(MeshData<Real> *md, Real dt);
 
 TaskStatus RelaxationTask(MeshData<Real> *md, const Real dt, const Stage stage);
 

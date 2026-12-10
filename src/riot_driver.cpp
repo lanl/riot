@@ -208,35 +208,22 @@ TaskCollection RiotDriver::RiotStepTasks() {
   // Return empty TaskCollection if hydro disabled
   if (!(do_hydro)) return tc;
 
+  if (fixed_fluid) {
+    std::vector<Closure::FixedFluidTask> tasks;
+    if (do_lasers) {
+      tasks.push_back(Laser::UpdateMatEnergy);
+      if (do_relaxation_closure)
+        tasks.push_back(Ionization::AddElectronEnergyToMaterials);
+    }
+    if (do_relaxation_closure) tasks.push_back(Closure::RelaxFixedFluid);
+    return Closure::FixedFluidTasks(pmesh, integrator->dt, tasks);
+  }
+
   using namespace ::parthenon::Update;
   namespace mdname = container_names;
   TaskID none(0);
   const auto any = parthenon::BoundaryType::any;
   const int num_partitions = pmesh->DefaultNumPartitions();
-
-  if (fixed_fluid) {
-    if (!do_lasers && !do_relaxation_closure) return tc;
-    const Real dt = integrator->dt;
-    auto &region = tc.AddRegion(num_partitions);
-    for (int i = 0; i < num_partitions; ++i) {
-      auto &tl = region[i];
-      auto &md = do_relaxation_closure
-                     ? RiotUtils::GetOrAddPartition(pmesh, mdname::u0, i)
-                     : pmesh->mesh_data.GetOrAdd("base", i);
-      auto update = none;
-      if (do_lasers) {
-        update = Laser::AddDepositionTasks(tl, md.get(), dt, do_relaxation_closure);
-      }
-      if (do_relaxation_closure) {
-        update = Closure::AddFixedFluidRelaxationTask(tl, update, md.get(), dt);
-      }
-      auto derived = tl.AddTask(update, PreCommFillDerived<MeshData<Real>>, md.get());
-      auto comms =
-          parthenon::AddBoundaryExchangeTasks(derived, tl, md, pmesh->multilevel);
-      tl.AddTask(comms, FillDerived<MeshData<Real>>, md.get());
-    }
-    return tc;
-  }
 
   if (!stage_fields) SelectStageFields();
 

@@ -16,12 +16,15 @@
 #include <string>
 #include <vector>
 
+#include <bvals/comms/bvals_in_one.hpp>
+#include <interface/update.hpp>
 #include <parthenon/package.hpp>
 
 #include "closure/closure.hpp"
 #include "closure/relaxation.hpp"
 #include "materials/materials.hpp"
 #include "microphysics/pte_closure.hpp"
+#include "riot_utils/riot_utils.hpp"
 #include "variables.hpp"
 
 using namespace parthenon::package::prelude;
@@ -191,10 +194,33 @@ TaskStatus RelaxationTask(MeshData<Real> *md, const Real dt, const Stage stage) 
   return Relax(md, dt, stage);
 }
 
-parthenon::TaskID AddFixedFluidRelaxationTask(parthenon::TaskList &tl,
-                                              parthenon::TaskID dependency,
-                                              MeshData<Real> *md, Real dt) {
-  return tl.AddTask(dependency, RelaxationTask, md, dt, Stage{dt, 1.0, 0.0, 0.0, 1.0});
+TaskStatus RelaxFixedFluid(MeshData<Real> *md, Real dt) {
+  return RelaxationTask(md, dt, Stage{dt, 1.0, 0.0, 0.0, 1.0});
+}
+
+parthenon::TaskCollection FixedFluidTasks(Mesh *pm, Real dt,
+                                          const std::vector<FixedFluidTask> &tasks) {
+  using namespace parthenon::Update;
+  parthenon::TaskCollection tc;
+  if (tasks.empty()) return tc;
+
+  const bool relaxation_mode = RelaxationMode(pm);
+  const int num_partitions = pm->DefaultNumPartitions();
+  auto &region = tc.AddRegion(num_partitions);
+  for (int i = 0; i < num_partitions; ++i) {
+    auto &tl = region[i];
+    auto &md = relaxation_mode
+                   ? RiotUtils::GetOrAddPartition(pm, riot::container_names::u0, i)
+                   : pm->mesh_data.GetOrAdd("base", i);
+    parthenon::TaskID update(0);
+    for (auto task : tasks) {
+      update = tl.AddTask(update, task, md.get(), dt);
+    }
+    auto derived = tl.AddTask(update, PreCommFillDerived<MeshData<Real>>, md.get());
+    auto comms = parthenon::AddBoundaryExchangeTasks(derived, tl, md, pm->multilevel);
+    tl.AddTask(comms, FillDerived<MeshData<Real>>, md.get());
+  }
+  return tc;
 }
 
 } // namespace Closure
