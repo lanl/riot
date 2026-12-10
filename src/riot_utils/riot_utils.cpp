@@ -19,7 +19,9 @@
 
 #include <spiner/databox.hpp>
 
+#include <bvals/comms/bvals_in_one.hpp>
 #include <interface/metadata.hpp>
+#include <interface/update.hpp>
 #include <parthenon/package.hpp>
 
 #include "riot_utils.hpp"
@@ -30,6 +32,28 @@ using parthenon::MakeVarLabel;
 using parthenon::MetadataFlag;
 
 namespace RiotUtils {
+
+parthenon::TaskCollection FixedFluidTasks(Mesh *pm, const std::string &state, Real dt,
+                                          FixedFluidTask update,
+                                          std::initializer_list<FixedFluidTask> sources) {
+  using namespace parthenon::Update;
+  parthenon::TaskCollection tc;
+  const int num_partitions = pm->DefaultNumPartitions();
+  auto &region = tc.AddRegion(num_partitions);
+  for (int i = 0; i < num_partitions; ++i) {
+    auto &tl = region[i];
+    auto &md = GetOrAddPartition(pm, state, i);
+    parthenon::TaskID ready(0);
+    for (auto source : sources) {
+      ready = tl.AddTask(ready, source, md.get(), dt);
+    }
+    auto updated = tl.AddTask(ready, update, md.get(), dt);
+    auto derived = tl.AddTask(updated, PreCommFillDerived<MeshData<Real>>, md.get());
+    auto comms = parthenon::AddBoundaryExchangeTasks(derived, tl, md, pm->multilevel);
+    tl.AddTask(comms, FillDerived<MeshData<Real>>, md.get());
+  }
+  return tc;
+}
 
 //----------------------------------------------------------------------------------------
 //! \fn  void RiotUtils::ToUpper

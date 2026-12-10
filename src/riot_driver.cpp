@@ -209,14 +209,17 @@ TaskCollection RiotDriver::RiotStepTasks() {
   if (!(do_hydro)) return tc;
 
   if (fixed_fluid) {
-    std::vector<Closure::FixedFluidTask> tasks;
-    if (do_lasers) {
-      tasks.push_back(Laser::UpdateMatEnergy);
-      if (do_relaxation_closure)
-        tasks.push_back(Ionization::AddElectronEnergyToMaterials);
+    const Real dt = integrator->dt;
+    if (do_relaxation_closure) {
+      if (do_lasers) {
+        return Closure::FixedFluidRelaxationTasks(
+            pmesh, dt,
+            {Laser::UpdateMatEnergy, Ionization::AddElectronEnergyToMaterials});
+      }
+      return Closure::FixedFluidRelaxationTasks(pmesh, dt);
     }
-    if (do_relaxation_closure) tasks.push_back(Closure::RelaxFixedFluid);
-    return Closure::FixedFluidTasks(pmesh, integrator->dt, tasks);
+    if (do_lasers) return Laser::LaserDepositionTasks(pmesh, dt);
+    return tc;
   }
 
   using namespace ::parthenon::Update;

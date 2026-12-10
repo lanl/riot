@@ -23,6 +23,8 @@
 #include <tasks/tasks.hpp>
 #include <time_integration/staged_integrator.hpp>
 
+#include "riot_utils/riot_utils.hpp"
+
 namespace Closure {
 using namespace parthenon::package::prelude;
 
@@ -114,10 +116,9 @@ KOKKOS_INLINE_FUNCTION Real StageWeight(const Real tau, const Stage &stage) {
   return Kokkos::fmin(Kokkos::fmax(w, Real(0.0)), Real(1.0));
 }
 
-using FixedFluidTask = TaskStatus (*)(MeshData<Real> *, Real);
-parthenon::TaskCollection FixedFluidTasks(Mesh *pm, Real dt,
-                                          const std::vector<FixedFluidTask> &tasks);
-TaskStatus RelaxFixedFluid(MeshData<Real> *md, Real dt);
+parthenon::TaskCollection
+FixedFluidRelaxationTasks(Mesh *pm, Real dt,
+                          std::initializer_list<RiotUtils::FixedFluidTask> sources = {});
 
 TaskStatus RelaxationTask(MeshData<Real> *md, const Real dt, const Stage stage);
 

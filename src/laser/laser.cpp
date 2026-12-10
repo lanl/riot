@@ -423,6 +423,10 @@ TaskCollection LaserUpdateTasks(Mesh *pm, const Real t0, const Real dt) {
   return tc;
 }
 
+TaskCollection LaserDepositionTasks(Mesh *pm, const Real dt) {
+  return RiotUtils::FixedFluidTasks(pm, "base", dt, UpdateMatEnergy);
+}
+
 TaskStatus SetElectrons(MeshData<Real> *md) {
   auto node_interp_order =
       md->GetMeshPointer()->packages.Get("laser")->Param<int>("node_interp_order");
