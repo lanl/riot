@@ -19,7 +19,6 @@
 #include <parthenon/package.hpp>
 
 #include "closure/closure.hpp"
-#include "closure/relaxation.hpp"
 #include "materials/materials.hpp"
 #include "microphysics/pte_closure.hpp"
 #include "riot_utils/riot_utils.hpp"
@@ -56,7 +55,7 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin,
   // The relaxation times for rate.  tau_v and tau_T are constants.  tau_p is a constant
   // or a per-cell model: that of Pandare et al. (2021), c_tau max_m h / c_s,m with c_tau
   // = 0.25 from Dobrev et al. (2016), or the slowest acoustic rate of layers of thickness
-  // alpha_m h and impedance rho_m c_s,m (see RelaxationTask).
+  // alpha_m h and impedance rho_m c_s,m (see Relax).
   TauP tau_p_model = TauP::constant;
   if (pressure == Relaxation::rate) {
     const std::string choice =
@@ -185,19 +184,11 @@ void ApplyPTE(MeshData<Real> *md, IndexDomain domain) {
   }
 }
 
-//----------------------------------------------------------------------------------------
-//! \fn  TaskStatus Closure::RelaxationTask
-//! \brief Relaxes the material state toward p* and T*.
-TaskStatus RelaxationTask(MeshData<Real> *md, const Stage stage) {
-  if (!RelaxationMode(md->GetParentPointer())) return TaskStatus::complete;
-  return Relax(md, stage);
-}
-
 parthenon::TaskCollection
 FixedFluidRelaxationTasks(Mesh *pm, Real dt,
                           std::initializer_list<RiotUtils::FixedFluidTask> sources) {
   auto relax = [](MeshData<Real> *md, Real dt) {
-    return RelaxationTask(md, Stage{dt, 1.0, 0.0, 0.0, 1.0});
+    return Relax(md, Stage{dt, 1.0, 0.0, 0.0, 1.0});
   };
   return RiotUtils::FixedFluidTasks(pm, riot::container_names::u0, dt, relax, sources);
 }

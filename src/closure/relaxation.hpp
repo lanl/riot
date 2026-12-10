@@ -28,9 +28,6 @@
 namespace Closure {
 using namespace parthenon::package::prelude;
 
-// relaxation mode: relaxes each interior cell toward p* and T* over a stage
-TaskStatus Relax(MeshData<Real> *md, const Stage stage);
-
 namespace relaxation_impl {
 using RiotLimits::MAX_MATERIALS;
 

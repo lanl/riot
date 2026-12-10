@@ -362,9 +362,9 @@ TaskCollection RiotDriver::RiotStepTasks() {
         auto *smd = RiotUtils::GetOrAddSubsetPartition(pmesh, pkg, "dudt", i).get();
         dudt_args.emplace_back(smd, &fields);
       }
-      const auto update_deps = hydro_flx | mix_flx | set_flx | geom_source |
-                               strength_source | gravity_source | plugin_sources |
-                               mix_source | tn_shared_source | ionization_source;
+      auto before_update = hydro_flx | mix_flx | set_flx | geom_source | strength_source |
+                           gravity_source | plugin_sources | mix_source |
+                           tn_shared_source | ionization_source;
       // constrained-transport update of the face magnetic field
       auto update_b = none;
       if (do_mhd) {
@@ -373,16 +373,15 @@ TaskCollection RiotDriver::RiotStepTasks() {
       }
 
       // Use the stage densities before UpdateToNextStage advances them.
-      auto update_mat = none;
       if (do_relaxation_closure) {
-        update_mat = tl.AddTask(update_deps, Closure::UpdateMaterialState, mu0.get(),
-                                mu1.get(), gam0, gam1, beta * dt);
+        before_update = tl.AddTask(before_update, Closure::UpdateMaterialState, mu0.get(),
+                                   mu1.get(), gam0, gam1, beta * dt);
       }
-      auto update = tl.AddTask(update_deps | update_mat, sparse_update::UpdateToNextStage,
-                               mu0.get(), mu1.get(), gam0, gam1, beta * dt,
-                               &*stage_fields, dudt_args);
+      auto update =
+          tl.AddTask(before_update, sparse_update::UpdateToNextStage, mu0.get(),
+                     mu1.get(), gam0, gam1, beta * dt, &*stage_fields, dudt_args);
+      auto update_mat = update;
       if (do_relaxation_closure) {
-        update_mat = update;
         // the TN energy sources, which UpdateToNextStage gives only rhobar_m and the bulk
         if (do_tn) {
           update_mat = tl.AddTask(
@@ -455,9 +454,9 @@ TaskCollection RiotDriver::RiotStepTasks() {
 
       auto relax = none;
       if (do_relaxation_closure) {
-        relax = tl.AddTask(
-            update | update_mat | radial_return | electron_entropy_to_energy,
-            Closure::RelaxationTask, mu0.get(), Closure::MakeStage(*integrator, stage));
+        relax =
+            tl.AddTask(update_mat | radial_return | electron_entropy_to_energy,
+                       Closure::Relax, mu0.get(), Closure::MakeStage(*integrator, stage));
       }
 
       // set initial guesses for volume fractions for general PTE
