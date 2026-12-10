@@ -142,6 +142,7 @@ VARIABLE_SCALAR(c.c, cell_delta, false);
 VARIABLE_SCALAR(c.c.bulk, laser_deposition, false);
 VARIABLE_SCALAR(c.c.bulk, laser_energy_density, false);
 VARIABLE_SCALAR(c.c.bulk, laser_tau_max, false);
+VARIABLE_SCALAR(c.c.bulk, laser_electron_heat_capacity, false);
 // Ideal MHD: cell-centered magnetic field (average of the face field
 // face_variables::face_averaged::bulk::bfield) and its divergence.
 VARIABLE_VECTOR(c.c.bulk, bfield, false, 3);
@@ -245,10 +246,9 @@ namespace laser {
 VARIABLE_SCALAR(p.l, particles, false);
 PARTICLE_VARIABLE(Real, p.l, t);
 PARTICLE_VARIABLE(Real, p.l, energy);
-PARTICLE_VARIABLE(Real, p.l, vx);
-PARTICLE_VARIABLE(Real, p.l, vy);
-PARTICLE_VARIABLE(Real, p.l, vz);
 PARTICLE_VARIABLE(Real, p.l, wavelength);
+PARTICLE_VARIABLE(Real, p.l, deposit_next_cell);
+PARTICLE_VARIABLE(Real, p.l, refraction_enabled);
 } // namespace laser
 
 namespace ray_tracer {

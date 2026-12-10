@@ -24,34 +24,24 @@ namespace sample {
 enum LaserSample { x, y, z, nx, ny, nz, wgt, nvalues };
 }
 
-// class to store and provide laser energy between two time points.
-// works by representing the cumulative energy released on a
-// uniform grid in t, interpolating at start and stop points
-// and then returning the difference, which is the integral of
-// the power over the time interval
+// class to store and provide laser energy between two time points by exactly integrating
+// the piecewise-linear input power history
 class LaserEnergy {
  public:
   LaserEnergy() : initialized(false) {}
-  LaserEnergy(std::vector<Real> &t, std::vector<Real> &p) : initialized(true) {
-    InterpToUniform(t, p);
-  }
+  LaserEnergy(const std::vector<Real> &t, const std::vector<Real> &p);
 
   Real GetEnergy(const Real tlo, const Real thi) const;
   bool initialized;
 
  private:
-  Real t0, t1, dt;
-  std::vector<Real> energy;
+  std::vector<Real> time, power, cumulative_energy;
 
-  Real interp(const Real tsamp, const int i, std::vector<Real> &t, std::vector<Real> &p) {
-    const Real w = (tsamp - t[i]) / (t[i + 1] - t[i]);
-    return (1.0 - w) * p[i] + w * p[i + 1];
-  }
-
-  Real integral_average(std::vector<Real> &t, std::vector<Real> &p, const Real tlo,
-                        const Real thi);
-  void InterpToUniform(std::vector<Real> &t, std::vector<Real> &p);
+  Real CumulativeEnergy(const Real t) const;
 };
+
+Real SourceRescaleFactor(const std::vector<LaserEnergy> &lasers, const Real t0,
+                         const Real dt_trial, const Real dt_used);
 
 class LaserProfile {
  public:
