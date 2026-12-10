@@ -171,17 +171,6 @@ Stage MakeStage(const parthenon::LowStorageIntegrator &integrator, int stage) {
 }
 
 //----------------------------------------------------------------------------------------
-//! \fn  void Closure::Apply
-//! \brief Applies the mixed-cell closure on the given domain
-void Apply(MeshData<Real> *md, IndexDomain domain) {
-  if (RelaxationMode(md->GetParentPointer())) {
-    DepositEnergy(md, domain);
-    return;
-  }
-  ApplyPTE(md, domain);
-}
-
-//----------------------------------------------------------------------------------------
 //! \fn  void Closure::ApplyPTE
 //! \brief Applies the PTE closure on the given domain
 void ApplyPTE(MeshData<Real> *md, IndexDomain domain) {

@@ -907,19 +907,24 @@ TaskStatus Relax(MeshData<Real> *md, const Real dt, const Stage stage) {
 }
 
 //----------------------------------------------------------------------------------------
-//! \fn  void Closure::DepositEnergy
+//! \fn  void Closure::Apply
 //! \brief Deposits into E_m (ccmat::total_material_energy) the change dE of
 //! ccbulk::internal_energy made by the radiation since the last fill of the derived
 //! fields, which left ccbulk::internal_energy = sum ccmat::internal_energy.  Each
 //! material receives the energy of its local solve, s_m = rhobar_m [e_m(rho_m, T_m^rad) -
-//! e_m(rho_m, T_m)] with T_m^rad its temperature there (cm::rad_temperature), and the
+//! e_m(rho_m, T_m)] with T_m^rad its temperature there, and the
 //! rest dE - sum s_m (the transport's part of the Jacobi feedback, the solve tolerance,
 //! the intensity clip) by C_m = rhobar_m c_v,m.  If the s_m are not finite, all of dE is
 //! split by C_m (or by mass).
-void DepositEnergy(MeshData<Real> *md, IndexDomain domain) {
+template <typename MaterialTemperature>
+void Apply(MeshData<Real> *md, IndexDomain domain) {
   using closure_impl::LocalEosIndexer;
 
   auto pm = md->GetParentPointer();
+  if (!RelaxationMode(pm)) {
+    ApplyPTE(md, domain);
+    return;
+  }
   auto &materials = pm->packages.Get("materials");
   auto &eos = materials->Param<RiotEOS::EOS_Array_t>("d.d.EOS");
   auto &eos_from_matid = materials->Param<parthenon::ParArray1D<int>>("d.EOS_from_matid");
@@ -927,7 +932,7 @@ void DepositEnergy(MeshData<Real> *md, IndexDomain domain) {
 
   auto v =
       riot::MakePack<ccmat::total_material_energy, ccmat::rho, ccmat::internal_energy,
-                     cm::rho, cm::temperature, cm::rad_temperature, cm::lr_cache,
+                     cm::rho, cm::temperature, MaterialTemperature, cm::lr_cache,
                      cm::lT_cache, cm::ionization_zbar, ccbulk::internal_energy>(md);
   const int nblocks = v.GetNBlocks();
   if (nblocks == 0) return;
@@ -975,7 +980,7 @@ void DepositEnergy(MeshData<Real> *md, IndexDomain domain) {
             const Real rhob = v(b, ccmat::rho(m), k, j, i);
             const Real rho = v(b, cm::rho(m), k, j, i);
             const Real T0 = v(b, cm::temperature(m), k, j, i);
-            const Real T1 = v(b, cm::rad_temperature(m), k, j, i);
+            const Real T1 = v(b, MaterialTemperature(m), k, j, i);
             const Real e0 =
                 eos_c[s].InternalEnergyFromDensityTemperature(rho, T0, lambda_c[s]);
             const Real e1 =
@@ -1009,6 +1014,11 @@ void DepositEnergy(MeshData<Real> *md, IndexDomain domain) {
         });
       });
 }
+
+template void Apply<cell_variables::cell_averaged::rad::material_temperature>(MeshData<Real> *,
+                                                                         IndexDomain);
+template void Apply<RadiationDiffusion::MultiGroupVars::material_temperature>(MeshData<Real> *,
+                                                                         IndexDomain);
 
 //----------------------------------------------------------------------------------------
 //! \fn  TaskStatus Closure::AddMaterialSources

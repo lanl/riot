@@ -44,8 +44,8 @@ namespace cm = cell_variables::material_averaged;
 void SaveMaterialTemperatures(std::shared_ptr<parthenon::MeshData<Real>> md) {
   using TE = parthenon::TopologicalElement;
   static const auto desc =
-      parthenon::MakePackDescriptor<ccmat::rho, cm::temperature, cm::rad_temperature>(
-          md.get());
+      parthenon::MakePackDescriptor<ccmat::rho, cm::temperature,
+                                    MultiGroupVars::material_temperature>(md.get());
   auto pack = desc.GetPack(md.get());
   using lt = RiotUtils::LoopType<>;
   auto idx_space = lt::GetIndexSpace(parthenon::IndexDomain::entire, 0, pack.GetNBlocks(),
@@ -55,7 +55,7 @@ void SaveMaterialTemperatures(std::shared_ptr<parthenon::MeshData<Real>> md) {
         const int nmat = pack.GetSize(b, ccmat::rho());
         RiotLoop::inner(idx_range, [&](const int k, const int j, const int i) {
           for (int m = 0; m < nmat; ++m) {
-            pack(b, cm::rad_temperature(m), k, j, i) =
+            pack(b, MultiGroupVars::material_temperature(m), k, j, i) =
                 pack(b, cm::temperature(m), k, j, i);
           }
         });
@@ -73,8 +73,9 @@ void UpdateMaterialTemperatures(std::shared_ptr<parthenon::MeshData<Real>> md_u,
   static const auto desc_u = parthenon::MakePackDescriptor<Egroup>(md_u.get());
   auto pack_u = desc_u.GetPack(md_u.get());
   static const auto desc_base =
-      parthenon::MakePackDescriptor<ccmat::rho, cm::temperature, cm::rad_temperature,
-                                    ccmat::rad_sigma, cm::rad_dT, dTc>(md_base.get());
+      parthenon::MakePackDescriptor<ccmat::rho, cm::temperature,
+                                    MultiGroupVars::material_temperature, ccmat::rad_sigma,
+                                    MultiGroupVars::rad_dT, dTc>(md_base.get());
   auto pack_base = desc_base.GetPack(md_base.get());
 
   auto pkg = md_u->GetMeshPointer()->packages.Get("multigroup_diffusion_package");
@@ -90,11 +91,11 @@ void UpdateMaterialTemperatures(std::shared_ptr<parthenon::MeshData<Real>> md_u,
           Real dtc = 0.0;
           for (int m = 0; m < nmat; ++m) {
             if (pack_base(b, ccmat::rho(m), k, j, i) <= 0.0) continue;
-            Real &T = pack_base(b, cm::rad_temperature(m), k, j, i);
+            Real &T = pack_base(b, MultiGroupVars::material_temperature(m), k, j, i);
             const Real Told = T;
             const Real T0 = pack_base(b, cm::temperature(m), k, j, i);
 
-            Real fac = pack_base(b, cm::rad_dT(m), k, j, i);
+            Real fac = pack_base(b, MultiGroupVars::rad_dT(m), k, j, i);
             for (int g = 0; g < ngroup; ++g) {
               fac += pack_u(b, Egroup(g), k, j, i) *
                      pack_base(b, ccmat::rad_sigma(ngroup * m + g), k, j, i);
@@ -123,12 +124,10 @@ void UpdateMaterialTemperatures(std::shared_ptr<parthenon::MeshData<Real>> md_u,
 void CorrectMaterialEnergies(std::shared_ptr<parthenon::MeshData<Real>> md_base) {
   namespace ccbulk = cell_variables::cell_averaged::bulk;
   using TE = parthenon::TopologicalElement;
-  static const auto desc_base =
-      parthenon::MakePackDescriptor<ccbulk::internal_energy,
-                                    ccbulk::total_material_energy, ccmat::rho, cm::rho,
-                                    ccmat::volume_fraction, cm::rad_temperature,
-                                    cm::ionization_zbar, cm::lr_cache, cm::lT_cache>(
-          md_base.get());
+  static const auto desc_base = parthenon::MakePackDescriptor<
+      ccbulk::internal_energy, ccbulk::total_material_energy, ccmat::rho, cm::rho,
+      ccmat::volume_fraction, MultiGroupVars::material_temperature, cm::ionization_zbar,
+      cm::lr_cache, cm::lT_cache>(md_base.get());
   auto pack_base = desc_base.GetPack(md_base.get());
 
   MaterialHelpers mat_helpers(md_base->GetMeshPointer(), "multigroup_diffusion_package",
@@ -146,9 +145,9 @@ void CorrectMaterialEnergies(std::shared_ptr<parthenon::MeshData<Real>> md_base)
           for (int m = 0; m < nmat; ++m) {
             if (pack_base(b, ccmat::rho(m), k, j, i) <= 0.0) continue;
             Real ee, cc;
-            mat_helpers.MaterialEnergy(pack_base, b, m, k, j, i,
-                                       pack_base(b, cm::rad_temperature(m), k, j, i), ee,
-                                       cc);
+            mat_helpers.MaterialEnergy(
+                pack_base, b, m, k, j, i,
+                pack_base(b, MultiGroupVars::material_temperature(m), k, j, i), ee, cc);
             eint_new += ee;
           }
           Real &eint = pack_base(b, ccbulk::internal_energy(), k, j, i);
@@ -159,7 +158,8 @@ void CorrectMaterialEnergies(std::shared_ptr<parthenon::MeshData<Real>> md_base)
 
   // The derived fill of relaxation mode does not pass through Closure::Apply.  The E_m of
   // the ghost layer above are left to the next exchange.
-  Closure::Apply(md_base.get(), parthenon::IndexDomain::interior);
+  Closure::Apply<MultiGroupVars::material_temperature>(md_base.get(),
+                                                  parthenon::IndexDomain::interior);
 }
 } // namespace
 

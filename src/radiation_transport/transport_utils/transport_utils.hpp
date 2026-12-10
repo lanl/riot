@@ -841,7 +841,7 @@ AdvancedTemperature(Real &temp, const Real &tbase, const bool &verbose, const Re
 //----------------------------------------------------------------------------------------
 //! \fn  Real MaterialEmissivity
 //! \brief relaxation mode: the emission of a cell whose materials emit at their own
-//! temperatures T_m (cm::rad_temperature), eps*_g = sum_m sigma_a,m,g eps_g(T_m) /
+//! temperatures T_m (ccrad::material_temperature), eps*_g = sum_m sigma_a,m,g eps_g(T_m) /
 //! sigma_a,g with sigma_a,m,g the parts of the cell opacity (ccmat::rad_absorption).  A
 //! pure cell emits eps_g(T_m).
 template <typename V1, typename V2>
@@ -850,7 +850,6 @@ MaterialEmissivity(const int gg, const parthenon::ParArray1D<Real> fbnd,
                    const int ngroups, const UnitUtils uu, const V1 vr, const int nm1,
                    const V2 vu, const int b, const int k, const int j, const int i) {
   namespace ccmat = cell_variables::cell_averaged::mat;
-  namespace cm = cell_variables::material_averaged;
   namespace ccrad = cell_variables::cell_averaged::rad;
 
   int n = 0, pure = 0;
@@ -861,7 +860,8 @@ MaterialEmissivity(const int gg, const parthenon::ParArray1D<Real> fbnd,
     }
   }
   if (n == 1) {
-    return Emissivity(gg, vu(b, cm::rad_temperature(pure), k, j, i), fbnd, ngroups, uu);
+    return Emissivity(gg, vu(b, ccrad::material_temperature(pure), k, j, i), fbnd, ngroups,
+                      uu);
   }
 
   const Real siga = vr(b, ccrad::aa(gg), k, j, i);
@@ -870,8 +870,8 @@ MaterialEmissivity(const int gg, const parthenon::ParArray1D<Real> fbnd,
   for (int m = 0; m <= nm1; ++m) {
     if (!(vu(b, ccmat::rho(m), k, j, i) > 0.0)) continue;
     const Real sigam = vu(b, ccmat::rad_absorption(ngroups * m + gg), k, j, i);
-    esum +=
-        sigam * Emissivity(gg, vu(b, cm::rad_temperature(m), k, j, i), fbnd, ngroups, uu);
+    esum += sigam *
+            Emissivity(gg, vu(b, ccrad::material_temperature(m), k, j, i), fbnd, ngroups, uu);
   }
   return esum / siga;
 }
@@ -885,7 +885,7 @@ MaterialEmissivity(const int gg, const parthenon::ParArray1D<Real> fbnd,
 //!   r_m = cdt sum_g sigma_a,m,g (J_g - eps_g(T_m)) + U_m - rhobar_m e_m(rho_m, T_m) = 0,
 //! with U_m its energy at the start (Jacobi: ccmat::internal_energy; explicit: at its
 //! current temperature).  The materials are coupled only through J_g.  The guess, and on
-//! success the result, is cm::rad_temperature.  A pure cell takes the single root of
+//! success the result, is ccrad::material_temperature.  A pure cell takes the single root of
 //! AdvancedTemperature.  Otherwise the system is solved by Newton's method, halving any
 //! step that would take a temperature to or below tflr.  As for the single root, whose
 //! test is its Newton step r / (dr/dT), it has converged once the Newton step of the
@@ -923,7 +923,7 @@ AdvancedMaterialTemperatures(const bool &verbose, const Real &tflr,
 
   // A pure cell: the single temperature root
   if (n == 1) {
-    Real &tm = vu(b, cm::rad_temperature(mat[0]), k, j, i);
+    Real &tm = vu(b, ccrad::material_temperature(mat[0]), k, j, i);
     Real troot = tm;
     const bool success =
         AdvancedTemperature<jacobi>(troot, tm, verbose, tflr, ru, uu, cdt, ngroups, fbnd,
@@ -938,7 +938,7 @@ AdvancedMaterialTemperatures(const bool &verbose, const Real &tflr,
     const int m = mat[s];
     rho[s] = vu(b, cm::rho(m), k, j, i);
     rhob[s] = vu(b, ccmat::rho(m), k, j, i);
-    temp[s] = vu(b, cm::rad_temperature(m), k, j, i);
+    temp[s] = vu(b, ccrad::material_temperature(m), k, j, i);
     if constexpr (jacobi) {
       ubase[s] = vu(b, ccmat::internal_energy(m), k, j, i);
     } else {
@@ -957,7 +957,7 @@ AdvancedMaterialTemperatures(const bool &verbose, const Real &tflr,
   };
   auto accept = [&]() -> bool {
     for (int s = 0; s < n; ++s) {
-      vu(b, cm::rad_temperature(mat[s]), k, j, i) = temp[s];
+      vu(b, ccrad::material_temperature(mat[s]), k, j, i) = temp[s];
     }
     return true;
   };

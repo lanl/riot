@@ -599,7 +599,8 @@ TaskCollection JacobiCommit(Mesh *pmesh, const Real dt) {
       auto pte = tl.AddTask(
           feedback,
           [](MeshData<Real> *md) {
-            Closure::Apply(md, IndexDomain::interior);
+            Closure::Apply<cell_variables::cell_averaged::rad::material_temperature>(
+                md, IndexDomain::interior);
             return TaskStatus::complete;
           },
           ubase.get());
@@ -918,13 +919,13 @@ TaskStatus SetOpacities(MeshData<Real> *rbase, MeshData<Real> *ubase) {
   namespace ccbulk = cell_variables::cell_averaged::bulk;
   namespace ccmat = cell_variables::cell_averaged::mat;
   namespace cm = cell_variables::material_averaged;
-  namespace ccr = cell_variables::cell_averaged::rad;
+  namespace ccrad = cell_variables::cell_averaged::rad;
   static auto desc_u =
       MakePackDescriptor<cm::rho, ccmat::rho, ccmat::volume_fraction, ccbulk::temperature,
-                         cm::temperature, ccmat::rad_absorption, cm::rad_temperature>(
+                         cm::temperature, ccmat::rad_absorption, ccrad::material_temperature>(
           resolved_pkgs.get());
   static auto desc_r =
-      MakePackDescriptor<ccr::aa, ccr::ss, ccr::temperature>(resolved_pkgs.get());
+      MakePackDescriptor<ccrad::aa, ccrad::ss, ccrad::temperature>(resolved_pkgs.get());
   auto vu = desc_u.GetPack(ubase);
   auto vr = desc_r.GetPack(rbase);
 
@@ -938,18 +939,19 @@ TaskStatus SetOpacities(MeshData<Real> *rbase, MeshData<Real> *ubase) {
     RiotFlatLoop::four_d(
         "Coupling", idx_space,
         KOKKOS_LAMBDA(const int &b, const int &k, const int &j, const int &i) {
-          vr(b, ccr::temperature(), k, j, i) = vu(b, ccbulk::temperature(), k, j, i);
+          vr(b, ccrad::temperature(), k, j, i) = vu(b, ccbulk::temperature(), k, j, i);
           if (relaxation) {
             for (int m = 0; m < vu.GetSize(b, cm::rho()); ++m) {
-              vu(b, cm::rad_temperature(m), k, j, i) = vu(b, cm::temperature(m), k, j, i);
+              vu(b, ccrad::material_temperature(m), k, j, i) =
+                  vu(b, cm::temperature(m), k, j, i);
             }
           }
           if (!(fixed_pgen_opac)) {
             const Real temp = std::clamp(vu(b, ccbulk::temperature(), k, j, i),
                                          opac_temp_min, opac_temp_max);
             for (int gg = 0; gg < ngroups; ++gg) {
-              Real &aa = vr(b, ccr::aa(gg), k, j, i) = 0.0;
-              Real &ss = vr(b, ccr::ss(gg), k, j, i) = 0.0;
+              Real &aa = vr(b, ccrad::aa(gg), k, j, i) = 0.0;
+              Real &ss = vr(b, ccrad::ss(gg), k, j, i) = 0.0;
               for (int m = 0; m < vu.GetSize(b, cm::rho()); ++m) {
                 const Real &rhom = vu(b, cm::rho(m), k, j, i);
                 const Real &rhobarm = vu(b, ccmat::rho(m), k, j, i);
@@ -1185,7 +1187,8 @@ TaskStatus ApplyRHS(MeshData<Real> *rbase, MeshData<Real> *rout, MeshData<Real> 
   static auto desc_u =
       MakePackDescriptor<ccmat::rho, cm::rho, ccbulk::temperature,
                          ccbulk::internal_energy, ccmat::internal_energy, cm::temperature,
-                         ccmat::rad_absorption, cm::rad_temperature>(resolved_pkgs.get());
+                         ccmat::rad_absorption, ccrad::material_temperature>(
+          resolved_pkgs.get());
   static auto desc_o = MakePackDescriptor<ccrad::intensity>(resolved_pkgs.get());
   static auto desc_s = MakePackDescriptor<ccrad::source>(resolved_pkgs.get());
   auto vb = desc_b.GetPack(rbase);
@@ -1254,7 +1257,8 @@ TaskStatus ApplyRHS(MeshData<Real> *rbase, MeshData<Real> *rout, MeshData<Real> 
                                    verbose, tflr, root_utils, unit_utils, cdt, ngroups,
                                    fbnd, vb, nmat1, eos, eos_map, vu, b, k, j, i);
           for (int m = 0; m <= nmat1 && !success; ++m) {
-            vu(b, cm::rad_temperature(m), k, j, i) = vu(b, cm::temperature(m), k, j, i);
+            vu(b, ccrad::material_temperature(m), k, j, i) =
+                vu(b, cm::temperature(m), k, j, i);
           }
         } else {
           success =

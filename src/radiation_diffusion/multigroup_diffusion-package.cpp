@@ -444,7 +444,7 @@ MultiGroup<temperature>::Initialize(ParameterInput *pin, StateDescriptor *materi
 
   // relaxation mode (see Closure::RelaxationMode): every material absorbs and emits at
   // its own temperature.  Per material: the temperature of the Newton iteration,
-  // cm::rad_temperature, and the parts of its linearized update
+  // MultiGroupVars::material_temperature, and the parts of its linearized update
   // dT_m = rad_dT_m + sum_g rad_sigma_mg dE_g.  With ionization the radiation couples to
   // the one electron temperature of the cell, so the solve is that of pte, and
   // CorrectTotalEnergy shares the change of u_e among the E_m (split_electrons).
@@ -456,7 +456,6 @@ MultiGroup<temperature>::Initialize(ParameterInput *pin, StateDescriptor *materi
   pkg->AddParam<>("split_electrons", Closure::RelaxationMode(pin) && electrons);
   if (material_temperatures) {
     namespace ccmat = cell_variables::cell_averaged::mat;
-    namespace cm = cell_variables::material_averaged;
     using parthenon::SparsePool;
     PARTHENON_REQUIRE_THROWS(local_nriter == 0, "diffusion: local_nriter > 0 is not "
                                                 "supported in relaxation mode");
@@ -466,15 +465,16 @@ MultiGroup<temperature>::Initialize(ParameterInput *pin, StateDescriptor *materi
     auto rad_sigma = SparsePool::Make<ccmat::rad_sigma>(m, ccmat::rho::name());
     m = Metadata({Metadata::Cell, Metadata::Derived, Metadata::OneCopy, Metadata::Sparse,
                   OperatorSplit});
-    auto rad_temperature = SparsePool::Make<cm::rad_temperature>(m, ccmat::rho::name());
-    auto rad_dT = SparsePool::Make<cm::rad_dT>(m, ccmat::rho::name());
+    auto material_temperature =
+        SparsePool::Make<MultiGroupVars::material_temperature>(m, ccmat::rho::name());
+    auto rad_dT = SparsePool::Make<MultiGroupVars::rad_dT>(m, ccmat::rho::name());
     for (const int matid : materials->Param<std::vector<int>>("matids")) {
       rad_sigma.Add(matid, sol_shape);
-      rad_temperature.Add(matid);
+      material_temperature.Add(matid);
       rad_dT.Add(matid);
     }
     pkg->AddSparsePool(rad_sigma);
-    pkg->AddSparsePool(rad_temperature);
+    pkg->AddSparsePool(material_temperature);
     pkg->AddSparsePool(rad_dT);
   }
 

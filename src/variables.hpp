@@ -192,6 +192,7 @@ VARIABLE_VECTOR(c.c.rad, s2, false, 1);        // ngroups
 VARIABLE_VECTOR(c.c.rad, s3, false, 1);        // ngroups
 VARIABLE_VECTOR(c.c.rad, divfa, false, 1);     // ngroups
 VARIABLE_SCALAR(c.c.rad, temperature, false);
+VARIABLE_SCALAR(c.c.rad, material_temperature, true);
 } // namespace rad
 
 } // namespace cell_averaged
@@ -205,12 +206,7 @@ VARIABLE_SCALAR(c.m, specific_heat, true); // TODO(JMM): Electrons?
 VARIABLE_SCALAR(c.m, electron_sie, true);
 VARIABLE_SCALAR(c.m, electron_internal_energy, true);
 VARIABLE_SCALAR(c.m, temperature, true);
-// relaxation mode: the material temperatures of the radiation local solve
-VARIABLE_SCALAR(c.m, rad_temperature, true);
-// relaxation mode, velocity not in equilibrium: the material velocities v_m
 VARIABLE_VECTOR(c.m, velocity, true, 3);
-// relaxation mode, P1: the change of T_m at fixed radiation energy
-VARIABLE_SCALAR(c.m, rad_dT, true);
 VARIABLE_SCALAR(c.m, pressure, true);
 VARIABLE_SCALAR(c.m, bulk_modulus, true);
 VARIABLE_SCALAR(c.m, iso, true);
@@ -321,6 +317,8 @@ VARIABLE_VECTOR(rmg, sigma, false, 1);      // ngroups
 VARIABLE_VECTOR(rmg, dSdT, false, 1);       // ngroups
 VARIABLE_SCALAR(rmg, dTc, false);
 VARIABLE_SCALAR(rmg, temperature0, false);
+VARIABLE_SCALAR(rmg, material_temperature, true);
+VARIABLE_SCALAR(rmg, rad_dT, true);
 VARIABLE_FACE(rmg, face_area, false);
 VARIABLE_SCALAR(rmg, volume, false);
 VARIABLE_FACE(rmg, DeltaX, false);

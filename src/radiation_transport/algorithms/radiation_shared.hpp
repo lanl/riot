@@ -319,11 +319,11 @@ inline SharedParams AddSharedParams(ParameterInput *pin, StateDescriptor *materi
 //! \brief relaxation mode (see Closure::RelaxationMode): every material absorbs and emits
 //! at its own temperature.  Registers the part of the cell absorption opacity from each
 //! material, ccmat::rad_absorption, and the material temperatures of the local solve,
-//! cm::rad_temperature.
+//! ccrad::material_temperature.
 inline void AddMaterialFields(ParameterInput *pin, StateDescriptor *materials,
                               StateDescriptor *pkg, const int ngroups) {
   namespace ccmat = cell_variables::cell_averaged::mat;
-  namespace cm = cell_variables::material_averaged;
+  namespace ccrad = cell_variables::cell_averaged::rad;
   using parthenon::SparsePool;
   Params &params = pkg->AllParams();
   if (!Closure::RelaxationMode(pin)) return;
@@ -336,13 +336,13 @@ inline void AddMaterialFields(ParameterInput *pin, StateDescriptor *materials,
              std::vector<int>({ngroups}));
   auto rad_absorption = SparsePool::Make<ccmat::rad_absorption>(m, ccmat::rho::name());
   m = Metadata({Metadata::Cell, Metadata::Derived, Metadata::OneCopy, Metadata::Sparse});
-  auto rad_temperature = SparsePool::Make<cm::rad_temperature>(m, ccmat::rho::name());
+  auto material_temperature = SparsePool::Make<ccrad::material_temperature>(m, ccmat::rho::name());
   for (const int matid : materials->Param<std::vector<int>>("matids")) {
     rad_absorption.Add(matid, std::vector<int>{ngroups});
-    rad_temperature.Add(matid);
+    material_temperature.Add(matid);
   }
   pkg->AddSparsePool(rad_absorption);
-  pkg->AddSparsePool(rad_temperature);
+  pkg->AddSparsePool(material_temperature);
 }
 
 } // namespace RadiationShared

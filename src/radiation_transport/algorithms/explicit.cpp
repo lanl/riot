@@ -348,7 +348,8 @@ TaskCollection ExplicitTransport(Mesh *pmesh, const int nsteps, const Real time,
       auto pte = tl.AddTask(
           cycler_id,
           [](MeshData<Real> *md) {
-            Closure::Apply(md, IndexDomain::interior);
+            Closure::Apply<cell_variables::cell_averaged::rad::material_temperature>(
+                md, IndexDomain::interior);
             return TaskStatus::complete;
           },
           a0.get());
@@ -439,7 +440,7 @@ TaskStatus UpdateOpacities(MeshData<Real> *md) {
   static auto desc =
       MakePackDescriptor<cm::rho, ccmat::rho, ccmat::volume_fraction, ccbulk::temperature,
                          ccrad::aa, ccrad::ss, cm::temperature, ccmat::rad_absorption,
-                         cm::rad_temperature>(resolved_pkgs.get());
+                         ccrad::material_temperature>(resolved_pkgs.get());
   auto pack = desc.GetPack(md);
 
   // relaxation mode: each material's opacity is evaluated at its own temperature T_m and
@@ -459,7 +460,7 @@ TaskStatus UpdateOpacities(MeshData<Real> *md) {
                                      opac_temp_min, opac_temp_max);
         for (int m = 0; m < pack.GetSize(b, cm::rho()); ++m) {
           if (relaxation && gg == 0) {
-            pack(b, cm::rad_temperature(m), k, j, i) =
+            pack(b, ccrad::material_temperature(m), k, j, i) =
                 pack(b, cm::temperature(m), k, j, i);
           }
           const Real &rhom = pack(b, cm::rho(m), k, j, i);
@@ -516,7 +517,7 @@ TaskStatus SetSource(MeshData<Real> *md) {
   static auto desc =
       MakePackDescriptor<ccbulk::temperature, ccrad::aa, ccrad::ss, ccrad::intensity,
                          ccrad::source, ccmat::rho, ccmat::rad_absorption,
-                         cm::rad_temperature>(resolved_pkgs.get());
+                         ccrad::material_temperature>(resolved_pkgs.get());
   auto pack = desc.GetPack(md);
 
   // relaxation mode: the materials emit at their own temperatures
@@ -795,7 +796,8 @@ TaskStatus ApplyRHS(MeshData<Real> *md, const Real dt) {
       MakePackDescriptor<ccmat::rho, cm::rho, ccbulk::temperature,
                          ccbulk::internal_energy, ccrad::aa, ccrad::ss, ccrad::s1,
                          ccrad::s2, ccrad::s3, ccrad::intensity, ccrad::source,
-                         ccmat::rad_absorption, cm::rad_temperature>(resolved_pkgs.get());
+                         ccmat::rad_absorption, ccrad::material_temperature>(
+          resolved_pkgs.get());
   auto pack = desc.GetPack(md);
 
   // relaxation mode: each material absorbs and emits at its own temperature
@@ -837,7 +839,7 @@ TaskStatus ApplyRHS(MeshData<Real> *md, const Real dt) {
         // (kept unless the solve succeeds and the fluid is affected)
         std::array<Real, RiotLimits::MAX_MATERIALS> tmat;
         for (int m = 0; m <= nmat1 && relaxation; ++m) {
-          tmat[m] = pack(b, cm::rad_temperature(m), k, j, i);
+          tmat[m] = pack(b, ccrad::material_temperature(m), k, j, i);
         }
         bool success = fixed_temp_rhs;
         if (relaxation) {
@@ -897,7 +899,7 @@ TaskStatus ApplyRHS(MeshData<Real> *md, const Real dt) {
             pack(b, ccbulk::internal_energy(), k, j, i) += delta_er;
           } else {
             for (int m = 0; m <= nmat1 && relaxation; ++m) {
-              pack(b, cm::rad_temperature(m), k, j, i) = tmat[m];
+              pack(b, ccrad::material_temperature(m), k, j, i) = tmat[m];
             }
           }
         } else {

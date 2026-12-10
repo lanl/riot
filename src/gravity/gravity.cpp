@@ -33,6 +33,7 @@ namespace Gravity {
 //! \brief Initializes the constant-acceleration gravity package
 std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
   namespace ccbulk = cell_variables::cell_averaged::bulk;
+  namespace ccmat = cell_variables::cell_averaged::mat;
   auto gravity = std::make_shared<StateDescriptor>("gravity");
   Params &params = gravity->AllParams();
 
@@ -46,9 +47,7 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
                         "Gravitational constant g, only relevant if gravity is enabled");
   params.Add("gravity_g", gravity_g);
 
-  // Source term dU/dt variables.  In relaxation mode the work of gravity on each material
-  // also goes in its ccmat::total_material_energy.
-  namespace ccmat = cell_variables::cell_averaged::mat;
+  // Source term dU/dt variables
   gravity->RegisterMeshDataSubset(
       "dudt", RiotUtils::MakePackageDudtRequirements(
                   {ccbulk::momentum::name(), ccbulk::total_material_energy::name(),
@@ -62,6 +61,7 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
 //! \brief Calculates source terms associated with uniform gravitational acceleration
 TaskStatus CalculateGravitySource(MeshData<Real> *state, MeshData<Real> *src) {
   namespace ccbulk = cell_variables::cell_averaged::bulk;
+  namespace ccmat = cell_variables::cell_averaged::mat;
 
   if (state->NumBlocks() == 0) return TaskStatus::complete;
   auto pm = state->GetParentPointer();
@@ -95,8 +95,7 @@ TaskStatus CalculateGravitySource(MeshData<Real> *state, MeshData<Real> *src) {
 
   // relaxation mode: the work rhobar_m v.g on each material (doc sec. eq-carried), which
   // Closure::AddMaterialEnergySources adds to E_m.  It sums to the bulk rho v.g above.
-  if (Closure::RelaxationMode(state->GetParentPointer())) {
-    namespace ccmat = cell_variables::cell_averaged::mat;
+  if (Closure::RelaxationMode(pm)) {
     auto vm = riot::MakePack<ccmat::rho, ccbulk::velocity>(state);
     auto vmsrc = riot::MakePack<ccmat::total_material_energy>(src);
     using ltm = RiotUtils::LoopType<LoopConstraint::NoGhost>;

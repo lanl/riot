@@ -91,7 +91,8 @@ inline bool MaterialVelocities(Mesh *pm) {
          Relaxation::equilibrium;
 }
 
-// The single entry point for the mixed-cell closure.
+// Apply the mixed-cell closure after a radiation solve.
+template <typename MaterialTemperature>
 void Apply(MeshData<Real> *md, IndexDomain domain);
 
 // The PTE closure, which Apply calls in pte mode.  In relaxation mode it is used only at
@@ -152,10 +153,6 @@ TaskStatus AddMaterialEnergySources(MeshData<Real> *umd, MeshData<Real> *src,
 // relaxation mode with MHD: the work of the Lorentz force, shared by mass, after
 // UpdateToNextStage and the constrained-transport update
 TaskStatus AddMagneticWork(MeshData<Real> *umd);
-
-// relaxation mode: deposits into the material state the energy each material received
-// from the radiation, from the material temperatures of its local solve
-void DepositEnergy(MeshData<Real> *md, IndexDomain domain);
 
 // relaxation mode: seeds E_m of a block from the problem generator's material
 // fields, after the PTE closure unless <regions>/apply_closure = false
