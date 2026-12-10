@@ -41,6 +41,7 @@
 #include <utils/error_checking.hpp>
 
 // Riot includes
+#include "microphysics/eos_riot.hpp"
 #include "microphysics/opacity_models.hpp"
 #include "radiation_transport/angular_grids/angular_grid_utils.hpp"
 #include "riot_limits.hpp"
@@ -121,6 +122,27 @@ struct UnitUtils {
   Real planck = 0.0;    // planck's constant
   Real boltzmann = 0.0; // boltzmann's constant
   Real arad = 0.0;      // radiation constant
+};
+
+//----------------------------------------------------------------------------------------
+//! \struct CoupledFields
+//! \brief Fluid fields the radiation exchanges energy with, selected by the temperature
+//! type: the bulk temperature, internal energy and EOS without ionization, and the
+//! electron temperature, electron internal energy and electron EOS with ionization (the
+//! ions then only see the radiation through electron-ion coupling)
+template <class temperature>
+struct CoupledFields {
+  using bulk_temperature = cell_variables::cell_averaged::bulk::temperature;
+  using electron_temperature = cell_variables::cell_averaged::bulk::electron_temperature;
+  static_assert(std::is_same_v<temperature, bulk_temperature> ||
+                    std::is_same_v<temperature, electron_temperature>,
+                "Radiation couples to the bulk or the electron temperature");
+  static constexpr bool electrons = std::is_same_v<temperature, electron_temperature>;
+  using internal_energy =
+      std::conditional_t<electrons,
+                         cell_variables::cell_averaged::bulk::electron_internal_energy,
+                         cell_variables::cell_averaged::bulk::internal_energy>;
+  static constexpr const char *eos_name = electrons ? "d.d.electron_EOS" : "d.d.EOS";
 };
 
 //----------------------------------------------------------------------------------------
@@ -653,7 +675,10 @@ EmissivityDT(const int gg, const Real temp, const parthenon::ParArray1D<Real> fb
 
 //----------------------------------------------------------------------------------------
 //! \fn  Real InternalEnergy
-//! \brief Computes bulk material energy from material densities and material sies
+//! \brief Computes bulk material energy from material densities and material sies.  This
+//! is the same sum the stored bulk (electron) energy is set from (and the electron
+//! temperature is inverted from), so the lambda carries the material's ionization state
+//! and masked materials are skipped.
 template <typename EOS, typename EOSMAP, typename V1>
 KOKKOS_FORCEINLINE_FUNCTION static Real
 InternalEnergy(const Real temp, const int nm1, const EOS eos, const EOSMAP map,
@@ -665,8 +690,13 @@ InternalEnergy(const Real temp, const int nm1, const EOS eos, const EOSMAP map,
   for (int m = 0; m <= nm1; ++m) {
     const Real &rhom = vu(b, cm::rho(m), k, j, i);
     const Real &rhob = vu(b, ccmat::rho(m), k, j, i);
-    auto &eosm = eos(map(vu(b, ccmat::rho(m)).sparse_id));
-    ubulk += rhob * eosm.InternalEnergyFromDensityTemperature(rhom, temp);
+    if (rhob > 0.0) {
+      RiotEOS::LambdaIndexerSingleCoord lambda(vu, b, m, k, j, i);
+      const int mat_id = vu(b, ccmat::rho(m)).sparse_id;
+      const int phase_id = vu(b, ccmat::rho(m)).v;
+      auto &eosm = eos(map(mat_id) + phase_id);
+      ubulk += rhob * eosm.InternalEnergyFromDensityTemperature(rhom, temp, lambda);
+    }
   }
   return ubulk;
 }
@@ -722,10 +752,11 @@ PolyRoot(const Real tp1, const Real ubulk, const UnitUtils uu, const Real cdt,
 
 //----------------------------------------------------------------------------------------
 //! \fn  Real AdvancedTemperature
-//! \brief Computes advanced temperature for radiation source term
-template <bool jacobi = true, typename V1, typename EOS, typename EOSMAP, typename V2>
+//! \brief Computes advanced temperature for radiation source term, the root of the
+//! energy exchange with the stored internal energy field (see CoupledFields)
+template <typename V1, typename EOS, typename EOSMAP, typename V2>
 KOKKOS_FORCEINLINE_FUNCTION static bool
-AdvancedTemperature(Real &temp, const Real &tbase, const bool &verbose, const Real &tflr,
+AdvancedTemperature(Real &temp, const Real ubase, const bool &verbose, const Real &tflr,
                     // Utils and timestep
                     const RootUtils ru, const UnitUtils uu, const Real cdt,
                     // Radiation
@@ -735,17 +766,6 @@ AdvancedTemperature(Real &temp, const Real &tbase, const bool &verbose, const Re
                     const int nm1, const EOS eos, const EOSMAP map, const V2 vu,
                     // Indexing
                     const int b, const int k, const int j, const int i) {
-  namespace ccbulk = cell_variables::cell_averaged::bulk;
-
-  // Internal energy at T^m
-  Real ubase = Null<Real>();
-  [[maybe_unused]] auto &vu_ = vu;
-  if constexpr (jacobi) {
-    ubase = vu_(b, ccbulk::internal_energy(), k, j, i);
-  } else {
-    ubase = InternalEnergy(tbase, nm1, eos, map, vu, b, k, j, i);
-  }
-
   // Residual at temperature tt
   auto residual = [&](const Real tt) -> RootResidual {
     return PolyRoot(tt, ubase, uu, cdt, ngroups, fbnd, vr, nm1, eos, map, vu, b, k, j, i);
@@ -925,9 +945,15 @@ AdvancedMaterialTemperatures(const bool &verbose, const Real &tflr,
   if (n == 1) {
     Real &tm = vu(b, ccrad::material_temperature(mat[0]), k, j, i);
     Real troot = tm;
+    Real ubase;
+    if constexpr (jacobi) {
+      ubase = vu(b, ccmat::internal_energy(mat[0]), k, j, i);
+    } else {
+      ubase = InternalEnergy(tm, nm1, eos, map, vu, b, k, j, i);
+    }
     const bool success =
-        AdvancedTemperature<jacobi>(troot, tm, verbose, tflr, ru, uu, cdt, ngroups, fbnd,
-                                    vr, nm1, eos, map, vu, b, k, j, i);
+        AdvancedTemperature(troot, ubase, verbose, tflr, ru, uu, cdt, ngroups, fbnd, vr,
+                            nm1, eos, map, vu, b, k, j, i);
     if (success) tm = troot;
     return success;
   }

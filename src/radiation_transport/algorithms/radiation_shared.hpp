@@ -23,6 +23,7 @@
 
 // Parthenon headers
 #include "closure/closure.hpp"
+#include "ionization/ionization.hpp"
 #include "radiation_transport/angular_grids/geodesic_grid.hpp"
 #include "radiation_transport/angular_grids/latlon_grid.hpp"
 #include "radiation_transport/transport_utils/transport_utils.hpp"
@@ -37,6 +38,22 @@ using namespace parthenon::package::prelude;
 // params and fields.
 //----------------------------------------------------------------------------------------
 namespace RadiationShared {
+
+template <class Pack>
+KOKKOS_INLINE_FUNCTION void
+ShareElectronFeedback(const RiotEOS::EOS_Array_t &eos,
+                      const parthenon::ParArray1D<int> &eos_from_matid, Real delta,
+                      const Pack &v, int b, int k, int j, int i) {
+  if (delta == 0.0) return;
+  namespace ccmat = cell_variables::cell_averaged::mat;
+  std::array<int, RiotLimits::MAX_MATERIALS> map;
+  for (int m = 0; m < v.GetSize(b, ccmat::rho()); ++m) {
+    const auto &field = v(b, ccmat::rho(m));
+    map[m] = eos_from_matid(field.sparse_id) + field.v;
+  }
+  RiotEOS::LambdaIndexerMulti<Pack> lambda(v, b, k, j, i);
+  Ionization::SplitEnergyToMaterials(eos, map, lambda, delta, 0.0, v, b, k, j, i);
+}
 
 //----------------------------------------------------------------------------------------
 //! \struct SharedParams

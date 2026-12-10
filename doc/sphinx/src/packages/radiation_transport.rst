@@ -120,6 +120,8 @@ When coupling is enabled (``coupling``), energy exchanged with the radiation fie
 
 The exchange is treated implicitly: an advanced material temperature :math:`T^{n+1}` is found by a non-linear root solve (relative temperature tolerance ``troot_tol``, iteration cap ``troot_max_iter``) balancing the emission, absorption, and the change in material energy over the step. This keeps the strong emission/absorption coupling stable at large optical depth. The feedback onto the fluid energy can be suppressed independently with ``affect_fluid`` (e.g. to advance the radiation field against a fixed matter state), and the advanced-temperature solve itself can be bypassed with ``fixed_temp_rhs``.
 
+The temperature the radiation couples to depends on the physics configuration. Without ionization, transport uses the bulk material temperature :math:`T` in PTE mode and the individual material temperatures in relaxation mode. When the ionization package (Chapter :ref:`chap:ionization`) is active it is the *electron* temperature :math:`T_e`, and the exchange updates the electron internal energy through the electron equation of state, so radiation exchanges energy with the electrons and the ions are reached only through electron–ion coupling. The total material energy receives the same change. In relaxation mode with ionization, this electron energy change is shared among the conserved material energies by electron heat capacity.
+
 Solvers
 -------
 
@@ -141,7 +143,7 @@ Two integrators advance the transport equation. Radiation transport is enabled b
 Input Parameters
 ----------------
 
-Radiation transport requires hydrodynamics and is incompatible with the ionization package, with sparse physics (Chapter :ref:`chap:sparse-physics`), and with the P1 radiation diffusion package (Chapter :ref:`chap:raddiffusion`), which provides an alternative radiation model — at most one of the two may be enabled. Because ``sparse_physics`` defaults to ``true``, a radiation run must set it ``false`` explicitly in the ``<physics>`` block.
+Radiation transport requires hydrodynamics and is incompatible with sparse physics (Chapter :ref:`chap:sparse-physics`), and with the P1 radiation diffusion package (Chapter :ref:`chap:raddiffusion`), which provides an alternative radiation model — at most one of the two may be enabled. Because ``sparse_physics`` defaults to ``true``, a radiation run must set it ``false`` explicitly in the ``<physics>`` block.
 
 Parameters are organized into a shared ``<radiation_transport>`` block and several nested blocks. The shared block holds everything common to both solvers (CFL, coupling, angular grid, unit overrides); the chosen solver’s algorithm-specific parameters live in ``<radiation_transport/explicit>`` or ``<radiation_transport/jacobi>``; the radiation initial state is set in ``<radiation_transport/init>``; the per-face boundary conditions are selected in ``<radiation_transport/bc>``; and the drive boundary condition is configured in ``<radiation_transport/drive>``.
 

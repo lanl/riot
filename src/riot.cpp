@@ -127,8 +127,6 @@ Packages_t RiotDriver::ProcessPackages(std::unique_ptr<ParameterInput> &pin) {
   PARTHENON_REQUIRE(
       !(do_multigroup_diffusion && do_radiation_transport),
       "Multigroup diffusion and radiation transport cannot both be enabled.")
-  PARTHENON_REQUIRE(!(do_ionization && do_radiation_transport),
-                    "Radiation transport with ionization is not yet supported.")
   if (do_levelsets) PARTHENON_REQUIRE(do_hydro, "Levelsets config. requires hydro.")
   if (do_gravity) PARTHENON_REQUIRE(do_hydro, "Gravity config. requires hydro.")
   if (do_ionization) PARTHENON_REQUIRE(do_hydro, "Ionization requires hydro.");
@@ -241,11 +239,24 @@ Packages_t RiotDriver::ProcessPackages(std::unique_ptr<ParameterInput> &pin) {
     riot->AddParam("do_explicit", do_explicit);
     riot->AddParam("do_jacobi", do_jacobi);
     if (do_explicit) {
-      packages.Add(Explicit::Initialize(pin.get(), materials));
-      OperatorSplitTasks.push_back(&Explicit::ExplicitTasks);
+      if (do_ionization) {
+        packages.Add(
+            Explicit::Initialize<ccbulk::electron_temperature>(pin.get(), materials));
+        OperatorSplitTasks.push_back(
+            &Explicit::ExplicitTasks<ccbulk::electron_temperature>);
+      } else {
+        packages.Add(Explicit::Initialize<ccbulk::temperature>(pin.get(), materials));
+        OperatorSplitTasks.push_back(&Explicit::ExplicitTasks<ccbulk::temperature>);
+      }
     } else if (do_jacobi) {
-      packages.Add(Jacobi::Initialize(pin.get(), materials));
-      OperatorSplitTasks.push_back(&Jacobi::JacobiTasks);
+      if (do_ionization) {
+        packages.Add(
+            Jacobi::Initialize<ccbulk::electron_temperature>(pin.get(), materials));
+        OperatorSplitTasks.push_back(&Jacobi::JacobiTasks<ccbulk::electron_temperature>);
+      } else {
+        packages.Add(Jacobi::Initialize<ccbulk::temperature>(pin.get(), materials));
+        OperatorSplitTasks.push_back(&Jacobi::JacobiTasks<ccbulk::temperature>);
+      }
     }
   }
   if (do_levelsets) {

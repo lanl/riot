@@ -40,11 +40,11 @@ constexpr char init_block[] = "radiation_transport/init";
 
 //----------------------------------------------------------------------------------------
 //! \fn void RadiationPostInitialization
-//! \brief
-inline void RadiationPostInitialization(Mesh *pm, ParameterInput *pin,
-                                        MeshData<Real> *md) {
+//! \brief Initial opacities and specific intensity, at the temperature the radiation
+//! couples to (see CoupledFields)
+template <class temperature>
+void RadiationPostInitialization(Mesh *pm, ParameterInput *pin, MeshData<Real> *md) {
   using parthenon::MakePackDescriptor;
-  namespace ccbulk = cell_variables::cell_averaged::bulk;
   namespace ccmat = cell_variables::cell_averaged::mat;
   namespace cm = cell_variables::material_averaged;
   namespace ccrad = cell_variables::cell_averaged::rad;
@@ -65,7 +65,7 @@ inline void RadiationPostInitialization(Mesh *pm, ParameterInput *pin,
   // NOTE(@pdmullen): We are not required to set opacities in the initialization,
   // however, this makes them visible in the initial condition which is useful for viz
   static auto desc =
-      MakePackDescriptor<cm::rho, ccmat::rho, ccmat::volume_fraction, ccbulk::temperature,
+      MakePackDescriptor<cm::rho, ccmat::rho, ccmat::volume_fraction, temperature,
                          ccrad::aa, ccrad::ss>((pm->resolved_packages).get());
   auto v = desc.GetPack(md);
 
@@ -81,8 +81,8 @@ inline void RadiationPostInitialization(Mesh *pm, ParameterInput *pin,
     RiotLoop::outer(
         idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
           RiotLoop::inner(idx_range, [&](const int k, const int j, const int i) {
-            const Real temp = std::clamp(v(b, ccbulk::temperature(), k, j, i),
-                                         opac_temp_min, opac_temp_max);
+            const Real temp =
+                std::clamp(v(b, temperature(), k, j, i), opac_temp_min, opac_temp_max);
             for (int gg = 0; gg < ngroups; ++gg) {
               // Set opacities
               Real &aa = v(b, ccrad::aa(gg), k, j, i) = 0.0;
@@ -127,7 +127,7 @@ inline void RadiationPostInitialization(Mesh *pm, ParameterInput *pin,
   RiotLoop::outer(
       idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
         RiotLoop::inner(idx_range, [&](const int k, const int j, const int i) {
-          const Real &temp = v(b, ccbulk::temperature(), k, j, i);
+          const Real &temp = v(b, temperature(), k, j, i);
           for (int gg = 0; gg < ngroups; ++gg) {
             // Initialize specific intensity to thermal (or zero if not thermal)
             const Real ee = (thermal && v(b, ccrad::aa(gg), k, j, i) > 0.0)
@@ -158,10 +158,10 @@ inline void AddInitType(ParameterInput *pin, Params &params) {
 
 //----------------------------------------------------------------------------------------
 //! \fn EnrollRadiationInit
-inline void EnrollRadiationInit(StateDescriptor *rad_pkg, ParameterInput *pin,
-                                Params &params) {
+template <class temperature>
+void EnrollRadiationInit(StateDescriptor *rad_pkg, ParameterInput *pin, Params &params) {
   InitOption::AddInitType(pin, params);
-  rad_pkg->PostInitializationMesh = RadiationPostInitialization;
+  rad_pkg->PostInitializationMesh = RadiationPostInitialization<temperature>;
 }
 
 } // namespace RadiationInit
