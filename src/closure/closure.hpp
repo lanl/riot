@@ -15,9 +15,12 @@
 // This file was made in part with generative AI.
 
 #include <memory>
+#include <string>
+#include <vector>
 
 #include <Kokkos_Core.hpp>
 #include <parthenon/package.hpp>
+#include <time_integration/staged_integrator.hpp>
 
 namespace Closure {
 using namespace parthenon::package::prelude;
@@ -45,13 +48,31 @@ enum : int { alpha, rhobar, energy, size };
 std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin,
                                             StateDescriptor *mat_pkg);
 
+// Read the configured relaxation for velocity, pressure, or temperature.
+inline Relaxation GetRelaxation(ParameterInput *pin, const std::string &name) {
+  const std::vector<std::string> relaxation_names = {"equilibrium", "rate", "frozen"};
+  const std::string choice =
+      pin->GetOrAddString("closure", name, "equilibrium", relaxation_names,
+                          "Relaxation of " + name + " between materials");
+  if (choice == "rate") return Relaxation::rate;
+  if (choice == "frozen") return Relaxation::frozen;
+  return Relaxation::equilibrium;
+}
+
 // The closure is chosen by <closure>/velocity, pressure and thermal, each equilibrium
 // (the default), rate (with closure/tau_v, tau_p or tau_T) or frozen.  All three at
 // equilibrium is pte mode, the path of main; anything else is relaxation mode.  These
 // are the only queries of the mode: the ParameterInput forms for package setup (before
 // the closure package exists), the Mesh forms at run time.
-bool RelaxationMode(ParameterInput *pin);
-bool RelaxationMode(Mesh *pm);
+inline bool RelaxationMode(ParameterInput *pin) {
+  return !(GetRelaxation(pin, "velocity") == Relaxation::equilibrium &&
+           GetRelaxation(pin, "pressure") == Relaxation::equilibrium &&
+           GetRelaxation(pin, "thermal") == Relaxation::equilibrium);
+}
+
+inline bool RelaxationMode(Mesh *pm) {
+  return pm->packages.Get("closure")->Param<Mode>("mode") == Mode::relaxation;
+}
 
 // True when each material has its own velocity (closure/velocity is not equilibrium),
 // with the material momenta in ccmat::momentum.  The material velocities are not yet
@@ -61,8 +82,14 @@ bool RelaxationMode(Mesh *pm);
 // UpdateMaterialState with the pressure force of each material, (3) E_m fluxes and work
 // with v_m in place of the bulk velocity, and (4) the driver tasks of the full step for
 // them; Relax, SeedState and PostCommsFillDerivedMaterial already handle v_m.
-bool MaterialVelocities(ParameterInput *pin);
-bool MaterialVelocities(Mesh *pm);
+inline bool MaterialVelocities(ParameterInput *pin) {
+  return GetRelaxation(pin, "velocity") != Relaxation::equilibrium;
+}
+
+inline bool MaterialVelocities(Mesh *pm) {
+  return pm->packages.Get("closure")->Param<Relaxation>("velocity") !=
+         Relaxation::equilibrium;
+}
 
 // The single entry point for the mixed-cell closure.
 void Apply(MeshData<Real> *md, IndexDomain domain);
@@ -78,6 +105,9 @@ struct Stage {
   Real dt, gam0, gam1, c_start, c_end;
 };
 
+// Build the relaxation stage from the driver's one-based stage number.
+Stage MakeStage(const parthenon::LowStorageIntegrator &integrator, int stage);
+
 // The weight w of a relaxation with time tau over a stage.  The deviation from the
 // target after the stage is (1 - w) times its value in the stage's register mix
 // gam0 u0 + gam1 u1, where u1 holds the start of the step.  w = 1 - r_end / (gam0 r_start
@@ -85,6 +115,11 @@ struct Stage {
 // dt/tau), the exact rate, after every stage.
 KOKKOS_INLINE_FUNCTION Real StageWeight(const Real tau, const Stage &stage) {
   const Real lambda = stage.dt / tau;
+  // RK34 carries the preceding register directly on its forward half steps.
+  // Cancel the common exponential before it can underflow in both factors.
+  if (stage.gam0 == 1.0 && stage.gam1 == 0.0 && stage.c_start > 0.0) {
+    return -Kokkos::expm1(-(stage.c_end - stage.c_start) * lambda);
+  }
   const Real r_start = Kokkos::exp(-stage.c_start * lambda);
   const Real r_end = Kokkos::exp(-stage.c_end * lambda);
   const Real w = 1.0 - r_end / (stage.gam0 * r_start + stage.gam1);

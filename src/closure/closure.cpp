@@ -29,35 +29,6 @@ using namespace parthenon::package::prelude;
 namespace Closure {
 
 //----------------------------------------------------------------------------------------
-//! \fn  Relaxation GetRelaxation
-//! \brief Reads the choice closure/name (velocity, pressure or thermal)
-static Relaxation GetRelaxation(ParameterInput *pin, const std::string &name) {
-  const std::vector<std::string> relaxation_names = {"equilibrium", "rate", "frozen"};
-  const std::string choice =
-      pin->GetOrAddString("closure", name, "equilibrium", relaxation_names,
-                          "Relaxation of " + name + " between materials");
-  if (choice == "rate") return Relaxation::rate;
-  if (choice == "frozen") return Relaxation::frozen;
-  return Relaxation::equilibrium;
-}
-
-//----------------------------------------------------------------------------------------
-//! \fn  bool Closure::RelaxationMode
-//! \brief True when the input selects relaxation mode
-bool RelaxationMode(ParameterInput *pin) {
-  return !(GetRelaxation(pin, "velocity") == Relaxation::equilibrium &&
-           GetRelaxation(pin, "pressure") == Relaxation::equilibrium &&
-           GetRelaxation(pin, "thermal") == Relaxation::equilibrium);
-}
-
-//----------------------------------------------------------------------------------------
-//! \fn  bool Closure::MaterialVelocities
-//! \brief True when the input gives each material its own velocity
-bool MaterialVelocities(ParameterInput *pin) {
-  return GetRelaxation(pin, "velocity") != Relaxation::equilibrium;
-}
-
-//----------------------------------------------------------------------------------------
 //! \fn  void Closure::Initialize
 //! \brief Initializes the closure package, which decides how the materials in a cell
 //! relate to one another
@@ -187,19 +158,16 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin,
   return closure;
 }
 
-//----------------------------------------------------------------------------------------
-//! \fn  bool Closure::RelaxationMode
-//! \brief True in relaxation mode, at run time
-bool RelaxationMode(Mesh *pm) {
-  return pm->packages.Get("closure")->Param<Mode>("mode") == Mode::relaxation;
-}
-
-//----------------------------------------------------------------------------------------
-//! \fn  bool Closure::MaterialVelocities
-//! \brief True when each material has its own velocity, at run time
-bool MaterialVelocities(Mesh *pm) {
-  return pm->packages.Get("closure")->Param<Relaxation>("velocity") !=
-         Relaxation::equilibrium;
+Stage MakeStage(const parthenon::LowStorageIntegrator &integrator, int stage) {
+  // Apply the register update to time itself: the saved register is at t = 0
+  // in units of dt, and each derivative evaluation advances time by beta.
+  Real start = 0.0;
+  const int s = stage - 1;
+  for (int i = 0; i < s; ++i) {
+    start = integrator.gam0[i] * start + integrator.beta[i];
+  }
+  const Real end = integrator.gam0[s] * start + integrator.beta[s];
+  return {integrator.dt, integrator.gam0[s], integrator.gam1[s], start, end};
 }
 
 //----------------------------------------------------------------------------------------

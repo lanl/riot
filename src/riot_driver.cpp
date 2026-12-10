@@ -239,7 +239,6 @@ TaskCollection RiotDriver::RiotStepTasks() {
     const Real gam0 = integrator->gam0[stage - 1];
     const Real gam1 = integrator->gam1[stage - 1];
     const Real dt = integrator->dt;
-    const Real stage_time = tm.time + integrator->c[stage - 1] * dt;
 
     TaskRegion &tr = tc.AddRegion(num_partitions);
     for (int i = 0; i < num_partitions; i++) {
@@ -454,9 +453,7 @@ TaskCollection RiotDriver::RiotStepTasks() {
         relax =
             tl.AddTask(update | update_mat | radial_return | electron_entropy_to_energy,
                        Closure::RelaxationTask, mu0.get(), beta * dt,
-                       Closure::Stage{dt, gam0, gam1, integrator->c[stage - 1],
-                                      stage < integrator->nstages ? integrator->c[stage]
-                                                                  : Real(1.0)});
+                       Closure::MakeStage(*integrator, stage));
       }
 
       // set initial guesses for volume fractions for general PTE.  In relaxation mode
