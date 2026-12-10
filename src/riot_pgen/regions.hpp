@@ -593,7 +593,7 @@ struct TreeCell {
       Real r1sq = xhi[0] * xhi[0];
       Real r1cb = xhi[0] * r1sq;
       moments[0] = 4.0 / 3.0 * M_PI * (r1cb - r0cb);
-      moments[1] = 3.0 * M_PI * (xhi[0] + r0cb / (r0sq + xlo[0] * xhi[0] + r1sq));
+      moments[1] = M_PI * (xhi[0] - xlo[0]) * (xhi[0] + xlo[0]) * (r1sq + r0sq);
       moments[2] = 0.0;
       moments[3] = 0.0;
       return moments;
@@ -624,8 +624,22 @@ struct TreeCell {
   void set_bounds(F &id_to_xyz, std::array<Real, 3> &xlo, std::array<Real, 3> &xhi) {
     for (int d = 0; d < 3; d++) {
       xlo[d] = 1.e300;
-      xhi[d] = -1e300;
+      xhi[d] = -1.e300;
     }
+
+    if (corner.empty()) {
+      for (auto &c : child) {
+        std::array<Real, 3> child_lo, child_hi;
+        c.set_bounds(id_to_xyz, child_lo, child_hi);
+
+        for (int d = 0; d < 3; d++) {
+          xlo[d] = std::min(xlo[d], child_lo[d]);
+          xhi[d] = std::max(xhi[d], child_hi[d]);
+        }
+      }
+      return;
+    }
+
     for (auto &id : corner) {
       auto [x1, x2, x3] = id_to_xyz(id);
       xlo[0] = std::min(xlo[0], x1);
@@ -1137,9 +1151,15 @@ class BlockInitData {
       for (int r = 0; r < regions.size(); r++) {
         if (vol_moments[r][0] == 0.0) continue; // region does not overlap cell
         dirty_map[std::make_tuple(k, j, i)][r] = vol_moments[r][0];
-        xs(0, 0) = vol_moments[r][1];
-        xs(0, 1) = vol_moments[r][2];
-        xs(0, 2) = vol_moments[r][3];
+        const Real region_frac = vol_moments[r][0];
+
+        auto [xx, yy, zz] =
+            to_cartesian(vol_moments[r][1] / region_frac, vol_moments[r][2] / region_frac,
+                         vol_moments[r][3] / region_frac);
+
+        xs(0, 0) = xx;
+        xs(0, 1) = yy;
+        xs(0, 2) = zz;
 
         // set bulk tied scalars
         for (auto &scalar : regions[r].bulk_tied_scalars) {
