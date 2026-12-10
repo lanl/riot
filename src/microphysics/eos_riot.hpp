@@ -82,14 +82,8 @@ class LambdaIndexerSimple {
  public:
   static constexpr bool is_type_indexable = true;
   LambdaIndexerSimple() = delete;
-  // Ionization-only callers: composition (Abar/Z) is unset.
   KOKKOS_INLINE_FUNCTION
-  explicit LambdaIndexerSimple(Real zbar)
-      : zbar_(zbar), abar_(0.0), znuc_(0.0), has_az_(false) {}
-  // Callers that know the composition (e.g., pgen with Helmholtz).
-  KOKKOS_INLINE_FUNCTION
-  LambdaIndexerSimple(Real zbar, Real abar, Real znuc)
-      : zbar_(zbar), abar_(abar), znuc_(znuc), has_az_(true) {}
+  LambdaIndexerSimple(Real zbar = 0.0) : zbar_(zbar) {}
 
   KOKKOS_FORCEINLINE_FUNCTION const Real &
   operator[](const singularity::IndexableTypes::MeanIonizationState &t) const {
@@ -99,22 +93,38 @@ class LambdaIndexerSimple {
   operator[](const singularity::IndexableTypes::MeanIonizationState &t) {
     return zbar_;
   }
-  // NOTE(AH): Read-only, see LambdaIndexerSingle. Fails loudly if the composition was
-  // not provided, instead of silently passing a default to the EOS.
+
+ private:
+  Real zbar_;
+};
+
+// Composition-only lambda indexer, e.g. for the pgen with cell-dependent isotopes.
+// Provides mean atomic mass/number to EOSs that read them from the lambda (Helmholtz);
+// all other EOSs ignore it.
+class LambdaIndexerAZ {
+ public:
+  static constexpr bool is_type_indexable = true;
+  KOKKOS_INLINE_FUNCTION
+  LambdaIndexerAZ(const Real abar, const Real znuc) : abar_(abar), znuc_(znuc) {}
+
   KOKKOS_FORCEINLINE_FUNCTION Real
   operator[](const singularity::IndexableTypes::MeanAtomicMass &) const {
-    PARTHENON_REQUIRE(has_az_, "LambdaIndexerSimple: mean atomic mass not set");
     return abar_;
   }
   KOKKOS_FORCEINLINE_FUNCTION Real
   operator[](const singularity::IndexableTypes::MeanAtomicNumber &) const {
-    PARTHENON_REQUIRE(has_az_, "LambdaIndexerSimple: mean atomic number not set");
+    return znuc_;
+  }
+  // Needed to compile with EOSs that require the ionization state (IdealElectrons,
+  // ZSplit). Those are rejected without ionization (materials check_lambdas), so this
+  // is never used at runtime; full ionization is the consistent value.
+  KOKKOS_FORCEINLINE_FUNCTION Real
+  operator[](const singularity::IndexableTypes::MeanIonizationState &) const {
     return znuc_;
   }
 
  private:
-  Real zbar_, abar_, znuc_;
-  bool has_az_;
+  Real abar_, znuc_;
 };
 
 // (sparse pack view, kji)-driven lambda indexer for the loop abstraction. operator[]

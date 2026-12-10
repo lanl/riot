@@ -60,7 +60,7 @@ struct IsoPropsParams {
   bool active = false;
   RiotEOS::EOS_Array_t eos;
   parthenon::ParArray1D<int> eos_from_matid, num_iso_per_mat, iso_offset;
-  parthenon::ParArray1D<Real> iso_A, iso_Z, abar_const, znuc_const;
+  parthenon::ParArray1D<Real> iso_A, iso_Z;
 };
 
 IsoPropsParams GetIsoPropsParams(Mesh *pm);

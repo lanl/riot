@@ -185,7 +185,8 @@ EOS InitializeEOS(ParameterInput *pin, const std::string &block_name, bool is_el
                              "If true, contributions from electrons are enabled");
     PARTHENON_REQUIRE_THROWS(zsplit == ZSplitting::None,
                              "Z split not supported for Helmholtz");
-    RETURN(load, Shift(Helmholtz(filename, radiation, gas, coulomb, ionized, degenerate),
+    RETURN(load, Shift(Helmholtz(filename, radiation, gas, coulomb, ionized, degenerate,
+                                 AZbar),
                        shift, reference_sie));
 #endif
 #endif

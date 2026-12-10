@@ -60,7 +60,9 @@ KOKKOS_INLINE_FUNCTION void FillAZCacheBlock(const IdxRange_t &idx_range, const 
 
     if (needs) {
       auto pv_n = RiotLoop::make_sparse_pack_view(idx_range, v, n);
-      const int eos_id = p.eos_from_matid(mat_id) + phase_id;
+      // Default composition stored in the EOS (input deck mean_atomic_mass/number)
+      const Real abar0 = eosm.MeanAtomicMass();
+      const Real znuc0 = eosm.MeanAtomicNumber();
 
       if (niso == 0) {
         // Fixed composition case
@@ -69,8 +71,8 @@ KOKKOS_INLINE_FUNCTION void FillAZCacheBlock(const IdxRange_t &idx_range, const 
         // for expensive production runs, this is keept here to avoid cluttering
         // the code with a separate function for this case
         RiotLoop::inner(idx_range, [&](const auto kji) {
-          pv_n(cm::abar_cache(), kji) = p.abar_const(eos_id);
-          pv_n(cm::znuc_cache(), kji) = p.znuc_const(eos_id);
+          pv_n(cm::abar_cache(), kji) = abar0;
+          pv_n(cm::znuc_cache(), kji) = znuc0;
         });
       } else {
         // Variable composition
@@ -100,8 +102,8 @@ KOKKOS_INLINE_FUNCTION void FillAZCacheBlock(const IdxRange_t &idx_range, const 
           // is tracked. Future setups might carry a separate electron fraction variable
           // and Z is set by Z = A * Y_e. This needs to be implemented
           // separately when the need arises.
-          pv_n(cm::abar_cache(), kji) = ok ? rho / s1 : p.abar_const(eos_id);
-          pv_n(cm::znuc_cache(), kji) = ok ? s2 / s1 : p.znuc_const(eos_id);
+          pv_n(cm::abar_cache(), kji) = ok ? rho / s1 : abar0;
+          pv_n(cm::znuc_cache(), kji) = ok ? s2 / s1 : znuc0;
         });
       }
       idx_range.TeamBarrier();

@@ -265,6 +265,9 @@ void BlockInitData::InitBlock(MeshBlock *pmb, ParameterInput *pin) {
   const int nummat_max = pmb->packages.Get("materials")->Param<int>("nummat");
   auto eos_host = mats->Param<std::vector<RiotEOS::EOS>>("h.h.EOS");
   auto eos_from_matid = mats->Param<std::vector<int>>("h.EOS_from_matid");
+  iso_A = mats->Param<std::vector<Real>>("h.Isotope A");
+  iso_Z = mats->Param<std::vector<Real>>("h.Isotope Z");
+  iso_offset = mats->Param<std::vector<int>>("h.Isotope offset");
   std::vector<RiotEOS::EOS> electron_eos_host;
   if (do_3t)
     electron_eos_host = mats->Param<std::vector<RiotEOS::EOS>>("h.h.electron_EOS");

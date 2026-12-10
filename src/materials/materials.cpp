@@ -121,10 +121,6 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
   // Phases
   std::vector<int> nphase;
 
-  // EOS settings, flags
-  std::vector<Real> eos_abar_const;
-  std::vector<Real> eos_znuc_const;
-
   // -------------------------------------------------------------------------------------
   // Initialize materials vector
   std::string base_name("material");
@@ -503,13 +499,6 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
       // is safe to do.
       const bool actually_load = (global_rank0) || !use_mpi_shared_memory;
       eos_host.push_back(RiotEOS::InitializeEOS(pin, eos_block, false, actually_load));
-
-      // TODO(AH): Move the default values to a global constant, to ensure that the same
-      // values are added here as in eos_riot.cpp
-      const Real Abar = pin->GetOrAddReal(eos_block, "mean_atomic_mass", 2.0);
-      const Real Znuc = pin->GetOrAddReal(eos_block, "mean_atomic_number", 1.0);
-      eos_abar_const.push_back(Abar);
-      eos_znuc_const.push_back(Znuc);
     };
 
     // For adding electron EOS...
@@ -852,8 +841,6 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
   auto max_lev_mat_d = RiotUtils::VectorToDevice(max_lev_mat_v, "max_lev_mat");
   auto max_lev_bnd_d = RiotUtils::VectorToDevice(max_lev_bnd_v, "max_lev_bnd");
   auto eos_from_matid_d = RiotUtils::VectorToDevice(eos_from_matid, "eos starting index");
-  auto eos_abar_const_d = RiotUtils::VectorToDevice(eos_abar_const, "eos_abar_const");
-  auto eos_znuc_const_d = RiotUtils::VectorToDevice(eos_znuc_const, "eos_znuc_const");
   auto opac_from_matid_d =
       RiotUtils::VectorToDevice(opac_from_matid, "opac starting index");
   auto strength_map_d =
@@ -883,10 +870,6 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
   params.Add("d.EOS_from_matid", eos_from_matid_d);
   params.Add("h.EOS_from_matid", eos_from_matid);
   params.Add("EOS_needs_az_cache", add_abar || add_znuc);
-  params.Add("d.EOS_abar_const", eos_abar_const_d);
-  params.Add("h.EOS_abar_const", eos_abar_const);
-  params.Add("d.EOS_znuc_const", eos_znuc_const_d);
-  params.Add("h.EOS_znuc_const", eos_znuc_const);
   // Electron EOS
   if (do_ionization) {
     params.Add("d.d.electron_EOS", electron_eos_device);
@@ -998,6 +981,9 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
   params.Add("d.Isotope A", RiotUtils::VectorToDevice(iso_A_flat, "isotope A"));
   params.Add("d.Isotope Z", RiotUtils::VectorToDevice(iso_Z_flat, "isotope Z"));
   params.Add("d.Isotope offset", RiotUtils::VectorToDevice(iso_offset, "isotope offset"));
+  params.Add("h.Isotope A", iso_A_flat);
+  params.Add("h.Isotope Z", iso_Z_flat);
+  params.Add("h.Isotope offset", iso_offset);
   if (read_isotope_data) {
     params.Add("Isotope Masses", iso_masses_per_mat);
     params.Add("Isotope Charges", iso_charges_per_mat);
@@ -1184,8 +1170,6 @@ IsoPropsParams GetIsoPropsParams(Mesh *pm) {
   p.iso_offset = materials->Param<parthenon::ParArray1D<int>>("d.Isotope offset");
   p.iso_A = materials->Param<parthenon::ParArray1D<Real>>("d.Isotope A");
   p.iso_Z = materials->Param<parthenon::ParArray1D<Real>>("d.Isotope Z");
-  p.abar_const = materials->Param<parthenon::ParArray1D<Real>>("d.EOS_abar_const");
-  p.znuc_const = materials->Param<parthenon::ParArray1D<Real>>("d.EOS_znuc_const");
   return p;
 }
 } // namespace Materials
