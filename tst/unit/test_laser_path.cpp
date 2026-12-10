@@ -118,6 +118,46 @@ TEST_CASE("Radial intersections pass through the cylindrical axis", "[ray][geome
   CHECK(misses_inner_face == std::numeric_limits<Real>::max());
 }
 
+TEST_CASE("Snell interface update preserves the tangential wave vector",
+          "[laser][snell]") {
+  const Real old_index = 1.0;
+  const Real new_index = 0.8;
+  const Real sin_incident = 0.4;
+  const Real cos_incident = std::sqrt(1.0 - sin_incident * sin_incident);
+  std::array<Real, 3> velocity{pc::c * cos_incident, pc::c * sin_incident, 0.0};
+  const std::array<Real, 3> normal{1.0, 0.0, 0.0};
+
+  REQUIRE(Laser::ApplySnellsLaw(velocity, normal, old_index, new_index));
+  CHECK(velocity[1] / pc::c == Approx(old_index * sin_incident));
+  CHECK(std::sqrt(velocity[0] * velocity[0] + velocity[1] * velocity[1]) / pc::c ==
+        Approx(new_index));
+  CHECK(velocity[0] > 0.0);
+}
+
+TEST_CASE("Snell interface update is reversible", "[laser][snell]") {
+  const std::array<Real, 3> forward_normal{1.0, 0.0, 0.0};
+  const std::array<Real, 3> reverse_normal{-1.0, 0.0, 0.0};
+  std::array<Real, 3> velocity{pc::c * std::sqrt(0.75), 0.5 * pc::c, 0.0};
+  const auto initial = velocity;
+
+  REQUIRE(Laser::ApplySnellsLaw(velocity, forward_normal, 1.0, 0.8));
+  for (Real &component : velocity)
+    component = -component;
+  REQUIRE(Laser::ApplySnellsLaw(velocity, reverse_normal, 0.8, 1.0));
+  for (int d = 0; d < 3; ++d)
+    CHECK(velocity[d] == Approx(-initial[d]));
+}
+
+TEST_CASE("Snell interface update reflects above the critical angle", "[laser][snell]") {
+  const Real inverse_sqrt_two = 1.0 / std::sqrt(2.0);
+  std::array<Real, 3> velocity{pc::c * inverse_sqrt_two, pc::c * inverse_sqrt_two, 0.0};
+  const std::array<Real, 3> normal{1.0, 0.0, 0.0};
+
+  CHECK_FALSE(Laser::ApplySnellsLaw(velocity, normal, 1.0, 0.5));
+  CHECK(velocity[0] / pc::c == Approx(-inverse_sqrt_two));
+  CHECK(velocity[1] / pc::c == Approx(inverse_sqrt_two));
+}
+
 TEST_CASE("ParticlePusher crosses the cylindrical axis", "[laser][pusher][geometry]") {
   if (!parthenon::IsCoord<parthenon::UniformCylindrical>())
     SKIP("This test requires cylindrical coordinates");
