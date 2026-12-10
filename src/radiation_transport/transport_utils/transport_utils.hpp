@@ -880,8 +880,8 @@ MaterialEmissivity(const int gg, const parthenon::ParArray1D<Real> fbnd,
     }
   }
   if (n == 1) {
-    return Emissivity(gg, vu(b, ccrad::material_temperature(pure), k, j, i), fbnd, ngroups,
-                      uu);
+    return Emissivity(gg, vu(b, ccrad::material_temperature(pure), k, j, i), fbnd,
+                      ngroups, uu);
   }
 
   const Real siga = vr(b, ccrad::aa(gg), k, j, i);
@@ -890,8 +890,8 @@ MaterialEmissivity(const int gg, const parthenon::ParArray1D<Real> fbnd,
   for (int m = 0; m <= nm1; ++m) {
     if (!(vu(b, ccmat::rho(m), k, j, i) > 0.0)) continue;
     const Real sigam = vu(b, ccrad::rad_absorption(ngroups * m + gg), k, j, i);
-    esum += sigam *
-            Emissivity(gg, vu(b, ccrad::material_temperature(m), k, j, i), fbnd, ngroups, uu);
+    esum += sigam * Emissivity(gg, vu(b, ccrad::material_temperature(m), k, j, i), fbnd,
+                               ngroups, uu);
   }
   return esum / siga;
 }
@@ -905,16 +905,16 @@ MaterialEmissivity(const int gg, const parthenon::ParArray1D<Real> fbnd,
 //!   r_m = cdt sum_g sigma_a,m,g (J_g - eps_g(T_m)) + U_m - rhobar_m e_m(rho_m, T_m) = 0,
 //! with U_m its energy at the start (Jacobi: ccmat::internal_energy; explicit: at its
 //! current temperature).  The materials are coupled only through J_g.  The guess, and on
-//! success the result, is ccrad::material_temperature.  A pure cell takes the single root of
-//! AdvancedTemperature.  Otherwise the system is solved by Newton's method, halving any
-//! step that would take a temperature to or below tflr.  As for the single root, whose
-//! test is its Newton step r / (dr/dT), it has converged once the Newton step of the
-//! system moves no T_m by more than tol T_m (the step is then taken), or once every r_m
-//! is at round-off.  The diagonal estimate r_m / (dr_m/dT_m) is not a test: in an opaque
-//! cell the exchange between the materials through J_g is stiff, and a residual along
-//! the slow mode (equal temperatures) needs a step far larger than that estimate.  For
-//! c_v,m > 0 the Jacobian has positive off-diagonal entries and negative column sums (the
-//! field returns less than a material emits), so Gaussian elimination needs no
+//! success the result, is ccrad::material_temperature.  A pure cell takes the single root
+//! of AdvancedTemperature.  Otherwise the system is solved by Newton's method, halving
+//! any step that would take a temperature to or below tflr.  As for the single root,
+//! whose test is its Newton step r / (dr/dT), it has converged once the Newton step of
+//! the system moves no T_m by more than tol T_m (the step is then taken), or once every
+//! r_m is at round-off.  The diagonal estimate r_m / (dr_m/dT_m) is not a test: in an
+//! opaque cell the exchange between the materials through J_g is stiff, and a residual
+//! along the slow mode (equal temperatures) needs a step far larger than that estimate.
+//! For c_v,m > 0 the Jacobian has positive off-diagonal entries and negative column sums
+//! (the field returns less than a material emits), so Gaussian elimination needs no
 //! pivoting.
 template <bool jacobi = true, typename V1, typename EOS, typename EOSMAP, typename V2>
 KOKKOS_FORCEINLINE_FUNCTION static bool

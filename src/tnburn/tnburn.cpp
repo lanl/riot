@@ -480,8 +480,8 @@ TaskStatus CalculateTNBurnSource(MeshData<Real> *state, MeshData<Real> *src,
             // The reactant energy of material m, in relaxation mode
             auto dreact_eng =
                 relaxation_mode ? RiotLoop::make_var_view(idx_range, dv,
-                                                     ccmat::total_material_energy(m))
-                           : int_eng;
+                                                          ccmat::total_material_energy(m))
+                                : int_eng;
             auto dtnr = RiotLoop::make_var_view(
                 idx_range, dv,
                 ccmat::tn_reaction_density(offset_tnr +

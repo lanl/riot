@@ -101,7 +101,8 @@ void InitializeMaterialQuantities(std::shared_ptr<parthenon::MeshData<Real>> md_
           pack_base(b, dTc(), k, j, i) = 0.0;
           for (int m = 0; m < nmat; ++m) {
             if (pack_base(b, ccmat::rho(m), k, j, i) <= 0.0) continue;
-            const Real tm = pack_base(b, MultiGroupVars::material_temperature(m), k, j, i);
+            const Real tm =
+                pack_base(b, MultiGroupVars::material_temperature(m), k, j, i);
             const Real tm0 = pack_base(b, cm::temperature(m), k, j, i);
             Real ee, cc, ee0, cc0;
             mat_helpers.MaterialEnergy(pack_base, b, m, k, j, i, tm, ee, cc);

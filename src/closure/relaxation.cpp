@@ -78,9 +78,9 @@ KOKKOS_INLINE_FUNCTION bool MaterialAdmissible(const EOS_t &eos, Lambda_t &&lamb
 //! \brief Admissibility: every value finite, 0 < alpha <= 1, rho > 0, and every EOS
 //! evaluation finite.  A bulk modulus <= 0 is not rejected.
 template <typename EosIndexer_t, typename LambdaIndexer_t>
-KOKKOS_INLINE_FUNCTION bool
-Admissible(const int n, const EosIndexer_t &eos, const LambdaIndexer_t &lambda,
-           const Real *rhobar, const Real *alpha, const Real *sie) {
+KOKKOS_INLINE_FUNCTION bool Admissible(const int n, const EosIndexer_t &eos,
+                                       const LambdaIndexer_t &lambda, const Real *rhobar,
+                                       const Real *alpha, const Real *sie) {
   for (int m = 0; m < n; m++) {
     if (!MaterialAdmissible(eos[m], lambda[m], rhobar[m], alpha[m], sie[m])) return false;
   }
@@ -1060,10 +1060,12 @@ void Apply(MeshData<Real> *md, IndexDomain domain) {
       });
 }
 
-template void Apply<cell_variables::cell_averaged::rad::material_temperature>(MeshData<Real> *,
-                                                                         IndexDomain);
-template void Apply<RadiationDiffusion::MultiGroupVars::material_temperature>(MeshData<Real> *,
-                                                                         IndexDomain);
+template void
+Apply<cell_variables::cell_averaged::rad::material_temperature>(MeshData<Real> *,
+                                                                IndexDomain);
+template void
+Apply<RadiationDiffusion::MultiGroupVars::material_temperature>(MeshData<Real> *,
+                                                                IndexDomain);
 
 //----------------------------------------------------------------------------------------
 //! \fn  TaskStatus Closure::AddMaterialSources

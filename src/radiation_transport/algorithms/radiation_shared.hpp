@@ -353,7 +353,8 @@ inline void AddMaterialFields(ParameterInput *pin, StateDescriptor *materials,
              std::vector<int>({ngroups}));
   auto rad_absorption = SparsePool::Make<ccrad::rad_absorption>(m, ccmat::rho::name());
   m = Metadata({Metadata::Cell, Metadata::Derived, Metadata::OneCopy, Metadata::Sparse});
-  auto material_temperature = SparsePool::Make<ccrad::material_temperature>(m, ccmat::rho::name());
+  auto material_temperature =
+      SparsePool::Make<ccrad::material_temperature>(m, ccmat::rho::name());
   for (const int matid : materials->Param<std::vector<int>>("matids")) {
     rad_absorption.Add(matid, std::vector<int>{ngroups});
     material_temperature.Add(matid);

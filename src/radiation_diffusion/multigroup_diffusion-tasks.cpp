@@ -158,7 +158,7 @@ void CorrectMaterialEnergies(std::shared_ptr<parthenon::MeshData<Real>> md_base)
   // The derived fill of relaxation mode does not pass through Closure::Apply.  The E_m of
   // the ghost layer above are left to the next exchange.
   Closure::Apply<MultiGroupVars::material_temperature>(md_base.get(),
-                                                  parthenon::IndexDomain::interior);
+                                                       parthenon::IndexDomain::interior);
 }
 } // namespace
 
