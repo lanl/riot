@@ -312,17 +312,14 @@ parthenon::TaskCollection ElectronIonCouplingStep(Mesh *pm, parthenon::SimTime &
 }
 
 //----------------------------------------------------------------------------------------
-//! \fn  TaskStatus Ionization::ElectronIonEquilibration
-//! \brief
-TaskStatus ElectronIonEquilibration(MeshData<Real> *md, Real dt) {
-  using unit_system = parthenon::constants::PhysicalConstants<parthenon::constants::CGS>;
+template <typename Ions>
+static TaskStatus EquilibrateElectronIons(MeshData<Real> *md, Real dt) {
   namespace ccbulk = cell_variables::cell_averaged::bulk;
   namespace ccmat = cell_variables::cell_averaged::mat;
   namespace cm = cell_variables::material_averaged;
 
   auto pm = md->GetParentPointer();
   auto &options = pm->packages.Get("ionization");
-  const bool do_electron_ion_coupling = options->Param<bool>("electron_ion_coupling");
   const std::string electron_ion_coupling_model =
       options->Param<std::string>("electron_ion_coupling_model");
   const Real tau_ei_const = options->Param<Real>("tau_ei");
@@ -349,8 +346,6 @@ TaskStatus ElectronIonEquilibration(MeshData<Real> *md, Real dt) {
 
   CoulombLogarithmKind logKind = ParseCoulombLogarithmKind(coulomb_logarithm);
   bool is_constant = (electron_ion_coupling_model == "constant");
-  // relaxation mode: each material's ions couple to the electrons
-  const bool material_state = Closure::RelaxationMode(pm);
 
   using lt = RiotUtils::LoopType<>;
   auto idx_space = lt::GetIndexSpace(IndexDomain::interior, 0, nblocks, md,
@@ -363,21 +358,20 @@ TaskStatus ElectronIonEquilibration(MeshData<Real> *md, Real dt) {
 
         RiotLoop::inner(idx_range, [&](const int k, const int j, const int i) {
           RiotEOS::LambdaIndexerMulti<decltype(v)> lambda(v, b, k, j, i);
-          if (material_state) {
-            ElectronIonEquilibrationMaterials(ion_eos, electron_eos, eos_map, lambda, dt,
-                                              is_constant, tau_ei_const, logKind, v, b, k,
-                                              j, i);
-          } else {
-            ElectronIonEquilibrationOne(ion_eos, electron_eos, eos_map, lambda, dt,
-                                        is_constant, tau_ei_const, logKind, v, b, k, j,
-                                        i);
-          }
+          EquilibrateElectronIons(Ions{}, ion_eos, electron_eos, eos_map, lambda, dt,
+                                  is_constant, tau_ei_const, logKind, v, b, k, j, i);
         });
       });
 
   return TaskStatus::complete;
+}
 
-} // ElectronIonCouplingStep
+TaskStatus ElectronIonEquilibration(MeshData<Real> *md, Real dt) {
+  if (Closure::RelaxationMode(md->GetParentPointer())) {
+    return EquilibrateElectronIons<MaterialIons>(md, dt);
+  }
+  return EquilibrateElectronIons<BulkIons>(md, dt);
+}
 
 void FillDerivedIonization(MeshData<Real> *md) {
   auto pm = md->GetParentPointer();
@@ -1216,7 +1210,7 @@ TaskStatus UpdateStateFromConduction(MeshData<Real> *md_base, MeshData<Real> *md
                      Ionization::temp_tstep_criterion, ccmat::total_material_energy>(
           md_base);
   const int nblocks = v.GetNBlocks();
-  const bool material_state = Closure::RelaxationMode(pm);
+  const bool relaxation_mode = Closure::RelaxationMode(pm);
 
   using lt = RiotUtils::LoopType<>;
   auto idx_space = lt::GetIndexSpace(IndexDomain::entire, 0, nblocks, md_base, TE::CC);
@@ -1245,7 +1239,7 @@ TaskStatus UpdateStateFromConduction(MeshData<Real> *md_base, MeshData<Real> *md
 
               rhocve_sum += fvm * rhom * cvem;
               // relaxation mode: E_m changes by its share of the electron energy change
-              if (material_state) {
+              if (relaxation_mode) {
                 v_base(b, ccmat::total_material_energy(m), k, j, i) -=
                     fvm * rhom * cvem * delta;
               }
@@ -1289,7 +1283,7 @@ TaskStatus UpdateStateFromConduction(MeshData<Real> *md_base, MeshData<Real> *md
 
               rhocvi_sum += fvm * rhom * cvim;
               // relaxation mode: every material's ion temperature moves by delta
-              if (material_state) {
+              if (relaxation_mode) {
                 v_base(b, ccmat::total_material_energy(m), k, j, i) -=
                     fvm * rhom * cvim * delta;
               }

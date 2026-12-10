@@ -188,7 +188,7 @@ TaskStatus EnergySources(MeshData<Real> *md, parthenon::SimTime &tm, const Real 
   if (v.GetNBlocks() == 0) return TaskStatus::complete;
   // In relaxation mode the source of each material also goes to its E_m, since the bulk
   // total energy is the sum of E_m there
-  const bool material_state = Closure::RelaxationMode(pm);
+  const bool relaxation_mode = Closure::RelaxationMode(pm);
   auto vE = riot::MakePack<ccmat::total_material_energy>(md);
 
   using lt = RiotUtils::LoopType<>;
@@ -215,7 +215,7 @@ TaskStatus EnergySources(MeshData<Real> *md, parthenon::SimTime &tm, const Real 
           }
           RiotLoop::inner(idx_range, [&](const auto kji) {
             pv(ccbulk::total_material_energy(), kji) += pv_m(ccmat::rho(), kji) * dE;
-            if (material_state) {
+            if (relaxation_mode) {
               const auto [k, j, i] = idx_range.GetKJI(kji);
               vE(b, ccmat::total_material_energy(m), k, j, i) +=
                   pv_m(ccmat::rho(), kji) * dE;

@@ -445,7 +445,7 @@ TaskStatus UpdateOpacities(MeshData<Real> *md) {
 
   // relaxation mode: each material's opacity is evaluated at its own temperature T_m and
   // kept, and T_m starts the local solves of the subcycles
-  const bool relaxation = Closure::RelaxationMode(pm);
+  const bool relaxation_mode = Closure::RelaxationMode(pm);
 
   // Set bulk opacities
   auto idx_space =
@@ -459,7 +459,7 @@ TaskStatus UpdateOpacities(MeshData<Real> *md) {
         const Real temp = std::clamp(pack(b, ccbulk::temperature(), k, j, i),
                                      opac_temp_min, opac_temp_max);
         for (int m = 0; m < pack.GetSize(b, cm::rho()); ++m) {
-          if (relaxation && gg == 0) {
+          if (relaxation_mode && gg == 0) {
             pack(b, ccrad::material_temperature(m), k, j, i) =
                 pack(b, cm::temperature(m), k, j, i);
           }
@@ -473,13 +473,13 @@ TaskStatus UpdateOpacities(MeshData<Real> *md) {
           const auto &osm = opac_s(opac_id);
           const Real rm = std::clamp(rhom, opac_rho_min, opac_rho_max);
           const Real rbarm = std::clamp(rhobarm, opac_rho_min, opac_rho_max);
-          const Real tm = (relaxation) ? std::clamp(pack(b, cm::temperature(m), k, j, i),
+          const Real tm = (relaxation_mode) ? std::clamp(pack(b, cm::temperature(m), k, j, i),
                                                     opac_temp_min, opac_temp_max)
                                        : temp;
           const Real sigam =
               (rhobarm > 0.0) ? MMOpacity(oam, rm, rbarm, vfracm, tm, gg, mix_frac) : 0.0;
           aa += sigam;
-          if (relaxation)
+          if (relaxation_mode)
             pack(b, ccmat::rad_absorption(ngroups * m + gg), k, j, i) = sigam;
           ss +=
               (rhobarm > 0.0) ? MMOpacity(osm, rm, rbarm, vfracm, tm, gg, mix_frac) : 0.0;
@@ -521,7 +521,7 @@ TaskStatus SetSource(MeshData<Real> *md) {
   auto pack = desc.GetPack(md);
 
   // relaxation mode: the materials emit at their own temperatures
-  const bool relaxation = Closure::RelaxationMode(pm);
+  const bool relaxation_mode = Closure::RelaxationMode(pm);
 
   auto idx_space =
       RiotFlatLoop::GetIndexSpace(IndexDomain::interior, pack.GetNBlocks(), md);
@@ -532,7 +532,7 @@ TaskStatus SetSource(MeshData<Real> *md) {
                                    unit_utils);
         const int nmat1 = pack.GetSize(b, ccmat::rho()) - 1;
         for (int gg = 0; gg < ngroups; ++gg) {
-          const Real ee = (relaxation) ? MaterialEmissivity(gg, fbnd, ngroups, unit_utils,
+          const Real ee = (relaxation_mode) ? MaterialEmissivity(gg, fbnd, ngroups, unit_utils,
                                                             pack, nmat1, pack, b, k, j, i)
                                        : emissivity.Next();
           Real jj = 0.0;
@@ -801,7 +801,7 @@ TaskStatus ApplyRHS(MeshData<Real> *md, const Real dt) {
   auto pack = desc.GetPack(md);
 
   // relaxation mode: each material absorbs and emits at its own temperature
-  const bool relaxation = Closure::RelaxationMode(pm);
+  const bool relaxation_mode = Closure::RelaxationMode(pm);
 
   // Apply explicit source term
   auto idx_space =
@@ -838,11 +838,11 @@ TaskStatus ApplyRHS(MeshData<Real> *md, const Real dt) {
         // Compute new gas temperature, or in relaxation mode the material temperatures
         // (kept unless the solve succeeds and the fluid is affected)
         std::array<Real, RiotLimits::MAX_MATERIALS> tmat;
-        for (int m = 0; m <= nmat1 && relaxation; ++m) {
+        for (int m = 0; m <= nmat1 && relaxation_mode; ++m) {
           tmat[m] = pack(b, ccrad::material_temperature(m), k, j, i);
         }
         bool success = fixed_temp_rhs;
-        if (relaxation) {
+        if (relaxation_mode) {
           success = success || AdvancedMaterialTemperatures<false>(
                                    verbose, tflr, root_utils, unit_utils, cdt, ngroups,
                                    fbnd, pack, nmat1, eos, eos_map, pack, b, k, j, i);
@@ -872,7 +872,7 @@ TaskStatus ApplyRHS(MeshData<Real> *md, const Real dt) {
             // Set advanced stage specific intensity
             Real er_old = 0.0;
             Real er_new = 0.0;
-            const Real ee = (relaxation)
+            const Real ee = (relaxation_mode)
                                 ? MaterialEmissivity(gg, fbnd, ngroups, unit_utils, pack,
                                                      nmat1, pack, b, k, j, i)
                                 : emissivity.Next();
@@ -898,7 +898,7 @@ TaskStatus ApplyRHS(MeshData<Real> *md, const Real dt) {
             tbase = tadv; // overwritten upon PTE
             pack(b, ccbulk::internal_energy(), k, j, i) += delta_er;
           } else {
-            for (int m = 0; m <= nmat1 && relaxation; ++m) {
+            for (int m = 0; m <= nmat1 && relaxation_mode; ++m) {
               pack(b, ccrad::material_temperature(m), k, j, i) = tmat[m];
             }
           }

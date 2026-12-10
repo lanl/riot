@@ -145,16 +145,21 @@ void ComputeElectronIonCouplingTimescale(const EOS &eos_i, const EOS &eos_e,
 
 } // ComputeElectronIonCouplingTimescale
 
+struct BulkIons {};
+struct MaterialIons {};
+
 // for a single state (zero d), evolve the electron and ion internal energies
 // according to some electron-ion coupling coefficient/time scale.
 // there are multiple approximations to this coupling coefficient including
 // just using a constant, so we should support all these
 template <typename Lambda_t, class pack_t, typename EosMap_t>
-KOKKOS_FORCEINLINE_FUNCTION void ElectronIonEquilibrationOne(
-    const RiotEOS::EOS_Array_t &ion_eos, const RiotEOS::EOS_Array_t &electron_eos,
-    const EosMap_t &eos_map, Lambda_t &lambda, const Real &dt, const bool constant_tau_ei,
-    const Real tau_ei_const, CoulombLogarithmKind logKind, const pack_t &v, const int b,
-    const int k, const int j, const int i) {
+KOKKOS_FORCEINLINE_FUNCTION void
+EquilibrateElectronIons(BulkIons, const RiotEOS::EOS_Array_t &ion_eos,
+                        const RiotEOS::EOS_Array_t &electron_eos, const EosMap_t &eos_map,
+                        Lambda_t &lambda, const Real &dt, const bool constant_tau_ei,
+                        const Real tau_ei_const, CoulombLogarithmKind logKind,
+                        const pack_t &v, const int b, const int k, const int j,
+                        const int i) {
 
   namespace ccbulk = cell_variables::cell_averaged::bulk;
   namespace ccmat = cell_variables::cell_averaged::mat;
@@ -226,8 +231,7 @@ KOKKOS_FORCEINLINE_FUNCTION void ElectronIonEquilibrationOne(
   v(b, ccbulk::temperature(), k, j, i) = tion1;
   v(b, ccbulk::electron_temperature(), k, j, i) = tele1;
   v(b, ccbulk::electron_internal_energy(), k, j, i) += rhocve_sum * (tele1 - tele0);
-
-} // ElectronIonEquilibrationOne
+}
 
 // relaxation mode (Closure::RelaxationMode): the ions of each material exchange with the
 // common electrons at their own rate, q_m = k_m (T_i,m - T_e) with k_m = rhobar_m c_v,e,m
@@ -237,11 +241,13 @@ KOKKOS_FORCEINLINE_FUNCTION void ElectronIonEquilibrationOne(
 // give Q_m = a_m (T_i,m - T_e') to u_e, and E_m changes by -Q_m + (rhobar_m c_v,e,m /
 // C_e) sum Q_n, the electron share of the gain, so that sum E_m is unchanged.
 template <typename Lambda_t, class pack_t, typename EosMap_t>
-KOKKOS_FORCEINLINE_FUNCTION void ElectronIonEquilibrationMaterials(
-    const RiotEOS::EOS_Array_t &ion_eos, const RiotEOS::EOS_Array_t &electron_eos,
-    const EosMap_t &eos_map, Lambda_t &lambda, const Real &dt, const bool constant_tau_ei,
-    const Real tau_ei_const, CoulombLogarithmKind logKind, const pack_t &v, const int b,
-    const int k, const int j, const int i) {
+KOKKOS_FORCEINLINE_FUNCTION void
+EquilibrateElectronIons(MaterialIons, const RiotEOS::EOS_Array_t &ion_eos,
+                        const RiotEOS::EOS_Array_t &electron_eos, const EosMap_t &eos_map,
+                        Lambda_t &lambda, const Real &dt, const bool constant_tau_ei,
+                        const Real tau_ei_const, CoulombLogarithmKind logKind,
+                        const pack_t &v, const int b, const int k, const int j,
+                        const int i) {
 
   namespace ccbulk = cell_variables::cell_averaged::bulk;
   namespace ccmat = cell_variables::cell_averaged::mat;
@@ -287,8 +293,7 @@ KOKKOS_FORCEINLINE_FUNCTION void ElectronIonEquilibrationMaterials(
   }
   v(b, ccbulk::electron_temperature(), k, j, i) = tele1;
   v(b, ccbulk::electron_internal_energy(), k, j, i) += q_sum;
-
-} // ElectronIonEquilibrationMaterials
+}
 
 // Relaxation mode: shares the energy de_e given to the electrons of a cell and de_i given
 // to its ions among the E_m.  The electrons share by rhobar_m c_v,e,m(rho_m, T_e) and the

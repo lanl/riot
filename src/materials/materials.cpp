@@ -175,7 +175,7 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
 
   // Material Density
   // TODO(JCD): how should these thresholds really be set?
-  const bool relaxation = Closure::RelaxationMode(pin);
+  const bool relaxation_mode = Closure::RelaxationMode(pin);
   Metadata m = Metadata({Metadata::Cell, Metadata::Independent, Metadata::Intensive,
                          Metadata::Conserved, Metadata::Sparse, Metadata::FillGhost,
                          Metadata::WithFluxes, MetadataKinematicAdvected});
@@ -185,7 +185,7 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
 
   // Material Volume Fraction: derived from the PTE closure in pte mode, and alpha_m of
   // the evolved material state in relaxation mode
-  if (relaxation) {
+  if (relaxation_mode) {
     m = Metadata({Metadata::Cell, Metadata::Independent, Metadata::Intensive,
                   Metadata::Conserved, Metadata::Sparse, Metadata::FillGhost,
                   Metadata::WithFluxes, Metadata::Restart,

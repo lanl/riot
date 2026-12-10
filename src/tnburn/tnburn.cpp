@@ -392,7 +392,7 @@ TaskStatus CalculateTNBurnSource(MeshData<Real> *state, MeshData<Real> *src,
   // In relaxation mode a material burns at its own temperature, and the energy of its
   // reactants is taken from it (ccmat::total_material_energy, see
   // Closure::AddMaterialSources)
-  const bool relaxation = Closure::RelaxationMode(pm);
+  const bool relaxation_mode = Closure::RelaxationMode(pm);
   // All variables in this package's source subset (zeroed before accumulating)
   static auto desc_src_all = riot::MakePackDescriptor(
       std::vector<parthenon::MetadataFlag>{Metadata::Independent}, src);
@@ -449,7 +449,7 @@ TaskStatus CalculateTNBurnSource(MeshData<Real> *state, MeshData<Real> *src,
             // An absent material does not burn (the rate below is zero); its log T is
             // that of the cell only to keep it finite
             RiotLoop::inner(idx_range, [&](const auto kji) {
-              const bool own = relaxation && vfrac(kji) > vol_frac_thresh;
+              const bool own = relaxation_mode && vfrac(kji) > vol_frac_thresh;
               logt(kji) = std::log(own ? temp_m(kji) : temp(kji));
             });
             idx_range.TeamBarrier();
@@ -479,7 +479,7 @@ TaskStatus CalculateTNBurnSource(MeshData<Real> *state, MeshData<Real> *src,
             auto drho = RiotLoop::make_var_view(idx_range, dv, ccmat::rho(m));
             // The reactant energy of material m, in relaxation mode
             auto dreact_eng =
-                relaxation ? RiotLoop::make_var_view(idx_range, dv,
+                relaxation_mode ? RiotLoop::make_var_view(idx_range, dv,
                                                      ccmat::total_material_energy(m))
                            : int_eng;
             auto dtnr = RiotLoop::make_var_view(
@@ -493,7 +493,7 @@ TaskStatus CalculateTNBurnSource(MeshData<Real> *state, MeshData<Real> *src,
             // Source terms related to reactants
             // There is an interpolation here, which perhaps could be split out
             RiotLoop::inner(idx_range, [&](const auto kji) {
-              if (relaxation) {
+              if (relaxation_mode) {
                 const Real react_eng = rate(kji) * rd.InputEnergy.interpToReal(logt(kji));
                 int_eng(kji) -= react_eng;
                 dreact_eng(kji) -= react_eng;

@@ -931,7 +931,7 @@ TaskStatus SetOpacities(MeshData<Real> *rbase, MeshData<Real> *ubase) {
 
   // relaxation mode: each material's opacity is evaluated at its own temperature T_m and
   // kept, and T_m is the guess of the local solve
-  const bool relaxation = Closure::RelaxationMode(pm);
+  const bool relaxation_mode = Closure::RelaxationMode(pm);
 
   if (coupling) {
     auto idx_space =
@@ -940,7 +940,7 @@ TaskStatus SetOpacities(MeshData<Real> *rbase, MeshData<Real> *ubase) {
         "Coupling", idx_space,
         KOKKOS_LAMBDA(const int &b, const int &k, const int &j, const int &i) {
           vr(b, ccrad::temperature(), k, j, i) = vu(b, ccbulk::temperature(), k, j, i);
-          if (relaxation) {
+          if (relaxation_mode) {
             for (int m = 0; m < vu.GetSize(b, cm::rho()); ++m) {
               vu(b, ccrad::material_temperature(m), k, j, i) =
                   vu(b, cm::temperature(m), k, j, i);
@@ -963,7 +963,7 @@ TaskStatus SetOpacities(MeshData<Real> *rbase, MeshData<Real> *ubase) {
                 const auto &osm = opac_s(opac_id);
                 const Real rm = std::clamp(rhom, opac_rho_min, opac_rho_max);
                 const Real rbarm = std::clamp(rhobarm, opac_rho_min, opac_rho_max);
-                const Real tm = (relaxation)
+                const Real tm = (relaxation_mode)
                                     ? std::clamp(vu(b, cm::temperature(m), k, j, i),
                                                  opac_temp_min, opac_temp_max)
                                     : temp;
@@ -971,7 +971,7 @@ TaskStatus SetOpacities(MeshData<Real> *rbase, MeshData<Real> *ubase) {
                     (rhobarm > 0.0) ? MMOpacity(oam, rm, rbarm, vfracm, tm, gg, mix_frac)
                                     : 0.0;
                 aa += sigam;
-                if (relaxation)
+                if (relaxation_mode)
                   vu(b, ccmat::rad_absorption(ngroups * m + gg), k, j, i) = sigam;
                 ss += (rhobarm > 0.0)
                           ? MMOpacity(osm, rm, rbarm, vfracm, tm, gg, mix_frac)
@@ -1200,7 +1200,7 @@ TaskStatus ApplyRHS(MeshData<Real> *rbase, MeshData<Real> *rout, MeshData<Real> 
   const auto NDIR = AngularFluxDirs();
 
   // relaxation mode: each material absorbs and emits at its own temperature
-  const bool relaxation = Closure::RelaxationMode(pm);
+  const bool relaxation_mode = Closure::RelaxationMode(pm);
 
   // Apply Jacobi source term
   auto idx_space =
@@ -1252,7 +1252,7 @@ TaskStatus ApplyRHS(MeshData<Real> *rbase, MeshData<Real> *rout, MeshData<Real> 
         // Compute new gas temperature (short-circuiting on fixed_temp_rhs), or in
         // relaxation mode the material temperatures (reset to the start on failure)
         bool success = fixed_temp_rhs;
-        if (relaxation) {
+        if (relaxation_mode) {
           success = success || AdvancedMaterialTemperatures(
                                    verbose, tflr, root_utils, unit_utils, cdt, ngroups,
                                    fbnd, vb, nmat1, eos, eos_map, vu, b, k, j, i);
@@ -1283,7 +1283,7 @@ TaskStatus ApplyRHS(MeshData<Real> *rbase, MeshData<Real> *rout, MeshData<Real> 
             const Real &aa3 = vb(b, ccrad::s3(gg), k, j, i);
 
             // Set advanced stage specific intensity
-            const Real ee = (relaxation)
+            const Real ee = (relaxation_mode)
                                 ? MaterialEmissivity(gg, fbnd, ngroups, unit_utils, vb,
                                                      nmat1, vu, b, k, j, i)
                                 : emissivity.Next();
