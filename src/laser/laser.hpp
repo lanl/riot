@@ -35,6 +35,51 @@ Real ne_crit(const Real lambda) {
   return M_PI * pc::me * pc::c * pc::c / (lambda * lambda * pc::qe * pc::qe);
 }
 
+// Refract a ray across a planar interface. The normal points from the old medium into
+// the new one. The velocity magnitude is c times the optical index. On total internal
+// reflection the velocity is reflected in the old medium and false is returned.
+KOKKOS_INLINE_FUNCTION
+bool ApplySnellsLaw(std::array<Real, 3> &velocity, const std::array<Real, 3> &normal,
+                    const Real old_index, const Real new_index) {
+  Real speed2 = 0.0;
+  Real normal_velocity = 0.0;
+  for (int d = 0; d < 3; ++d) {
+    speed2 += velocity[d] * velocity[d];
+    normal_velocity += velocity[d] * normal[d];
+  }
+  if (!(speed2 > 0.0) || !(old_index >= 0.0) || !(new_index >= 0.0)) return false;
+
+  const Real inverse_speed = 1.0 / std::sqrt(speed2);
+  normal_velocity *= inverse_speed;
+  std::array<Real, 3> tangential;
+  Real transmitted_tangential2 = 0.0;
+  for (int d = 0; d < 3; ++d) {
+    tangential[d] =
+        old_index * (velocity[d] * inverse_speed - normal_velocity * normal[d]);
+    transmitted_tangential2 += tangential[d] * tangential[d];
+  }
+
+  const Real transmitted_normal2 = new_index * new_index - transmitted_tangential2;
+  // A ray at the critical angle does not enter the new cell. Treat a roundoff-sized
+  // transmitted normal component as reflection as well; otherwise a nearly tangential
+  // ray can take an unbounded number of cell-face nudges along the interface.
+  const Real grazing_tolerance =
+      1.e-12 * std::max(old_index * old_index, new_index * new_index);
+  if (transmitted_normal2 <= grazing_tolerance) {
+    for (int d = 0; d < 3; ++d) {
+      const Real direction =
+          velocity[d] * inverse_speed - 2.0 * normal_velocity * normal[d];
+      velocity[d] = pc::c * old_index * direction;
+    }
+    return false;
+  }
+
+  const Real transmitted_normal = std::sqrt(transmitted_normal2);
+  for (int d = 0; d < 3; ++d)
+    velocity[d] = pc::c * (tangential[d] + transmitted_normal * normal[d]);
+  return true;
+}
+
 KOKKOS_INLINE_FUNCTION
 Real ImplicitAbsorbedEnergy(const Real incident_energy, const Real tau0,
                             const Real electron_temperature,
@@ -267,6 +312,18 @@ class ParticlePusher {
 
   KOKKOS_INLINE_FUNCTION
   std::pair<Real, Real> step_to_boundary(const Real tstop) {
+    if (!enable_refraction) {
+      const Real speed = lp.vmag();
+      const Real h = std::min(get_rk1_h(lp), tstop - lp.t);
+      PARTHENON_REQUIRE(
+          std::isfinite(h) && h >= 0.0,
+          "Ballistic laser particle produced an invalid face-crossing time.");
+      lp.t += h;
+      for (int d = 0; d < 3; ++d)
+        lp.x[d] += h * lp.v[d];
+      return {h * speed, speed};
+    }
+
     // use velocity verlet to integrate the particle to the next boundary
     Real dtmax = tstop - lp.t;
     // get initial accleration and velocity magnitude
@@ -597,7 +654,10 @@ TaskStatus SetElectronsImpl(MeshData<Real> *md) {
   int dj = pm->ndim > 1 ? 1 : 0;
   int dk = pm->ndim > 2 ? 1 : 0;
 
-  using lt = RiotUtils::LoopType<>;
+  // The source and destination have different memory layouts: cell-centered arrays
+  // have one fewer element in each active direction than node-centered arrays. Use
+  // logical-coordinate indexing so each view applies its own topology and strides.
+  using lt = RiotUtils::LoopType<LoopConstraint::DifferentMemSpaces>;
   auto idx_space =
       lt::GetIndexSpace(IndexDomain::interior, 0, v.GetNBlocks(), md, TE::NN);
   RiotLoop::outer(
@@ -605,8 +665,8 @@ TaskStatus SetElectronsImpl(MeshData<Real> *md) {
         const auto dkl = dk;
         const auto djl = dj;
 
-        auto nodal_ne = RiotLoop::make_var_view(idx_range, v, node_ne_t());
-        auto cell_ne = RiotLoop::make_var_view(idx_range, v, ne_t());
+        auto nodal_ne = RiotLoop::make_var_view(idx_range, v, TE::NN, node_ne_t());
+        auto cell_ne = RiotLoop::make_var_view(idx_range, v, TE::CC, ne_t());
         RiotLoop::inner(idx_range, [&](const int k, const int j, const int i) {
           if constexpr (order == 2) {
             nodal_ne(k, j, i) = cell_to_node_2ndorder(cell_ne, k, j, i, dkl, djl);
@@ -627,7 +687,6 @@ TaskStatus InitializeLaserSweep(MeshData<Real> *md, MeshData<Real> *md_dudt,
 TaskStatus Update(MeshData<Real> *md, MeshData<Real> *md_dudt, const Real t0,
                   const Real dt); //, AllReduce<int> &num_active);
 TaskStatus SetElectrons(MeshData<Real> *md);
-TaskStatus ReconcileElectronDensityAtCoarseFineInterfaces(MeshData<Real> *md);
 TaskStatus SetElectronHeatCapacity(MeshData<Real> *md);
 TaskStatus UpdateMatEnergy(MeshData<Real> *md, const Real dt);
 bool CheckDt(Mesh *pm, Real *dt);

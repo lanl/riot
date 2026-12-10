@@ -248,6 +248,7 @@ PARTICLE_VARIABLE(Real, p.l, t);
 PARTICLE_VARIABLE(Real, p.l, energy);
 PARTICLE_VARIABLE(Real, p.l, wavelength);
 PARTICLE_VARIABLE(Real, p.l, deposit_next_cell);
+PARTICLE_VARIABLE(Real, p.l, refraction_enabled);
 } // namespace laser
 
 namespace ray_tracer {
