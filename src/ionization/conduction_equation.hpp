@@ -155,6 +155,98 @@ FluxMultiplyMatrix(std::shared_ptr<parthenon::MeshData<Real>> &md_in,
 //----------------------------------------------------------------------------------------
 //! \fn  parthenon::TaskID AddFluxContribution
 //! \brief
+KOKKOS_FORCEINLINE_FUNCTION
+Real CellCenterCoordinate(const parthenon::Coordinates_t &coords, const int dir,
+                          const int k, const int j, const int i) {
+  if (dir == X1DIR) return coords.template Xc<X1DIR>(k, j, i);
+  if (dir == X2DIR) return coords.template Xc<X2DIR>(k, j, i);
+  return coords.template Xc<X3DIR>(k, j, i);
+}
+
+KOKKOS_FORCEINLINE_FUNCTION
+Real RefinementBoundaryFluxScale(const parthenon::Coordinates_t &coords, const int dir,
+                                 const int k, const int j, const int i,
+                                 const bool coarse_on_low_side) {
+  const int ioff = dir == X1DIR;
+  const int joff = dir == X2DIR;
+  const int koff = dir == X3DIR;
+  const int fine_offset = coarse_on_low_side ? 0 : -1;
+  const int coarse_offset_1 = coarse_on_low_side ? -1 : 0;
+  const int coarse_offset_2 = coarse_on_low_side ? -2 : 1;
+
+  const int fine_k = k + fine_offset * koff;
+  const int fine_j = j + fine_offset * joff;
+  const int fine_i = i + fine_offset * ioff;
+  const int coarse_k_1 = k + coarse_offset_1 * koff;
+  const int coarse_j_1 = j + coarse_offset_1 * joff;
+  const int coarse_i_1 = i + coarse_offset_1 * ioff;
+  const int coarse_k_2 = k + coarse_offset_2 * koff;
+  const int coarse_j_2 = j + coarse_offset_2 * joff;
+  const int coarse_i_2 = i + coarse_offset_2 * ioff;
+
+  const Real fine_center = CellCenterCoordinate(coords, dir, fine_k, fine_j, fine_i);
+  const Real center_1 =
+      CellCenterCoordinate(coords, dir, coarse_k_1, coarse_j_1, coarse_i_1);
+  const Real center_2 =
+      CellCenterCoordinate(coords, dir, coarse_k_2, coarse_j_2, coarse_i_2);
+  const Real volume_1 = coords.CellVolume(coarse_k_1, coarse_j_1, coarse_i_1);
+  const Real volume_2 = coords.CellVolume(coarse_k_2, coarse_j_2, coarse_i_2);
+  const Real coarse_center =
+      (volume_1 * center_1 + volume_2 * center_2) / (volume_1 + volume_2);
+  const Real center_distance = std::abs(fine_center - coarse_center);
+  return coords.Dxc(dir, k, j, i) / center_distance;
+}
+
+template <class var_t>
+inline parthenon::TaskStatus
+CorrectRefinementBoundaryFluxes(std::shared_ptr<parthenon::MeshData<Real>> &md) {
+  using namespace parthenon;
+  const int ndim = md->GetMeshPointer()->ndim;
+  const IndexRange ib = md->GetBoundsI(IndexDomain::interior);
+  const IndexRange jb = md->GetBoundsJ(IndexDomain::interior);
+  const IndexRange kb = md->GetBoundsK(IndexDomain::interior);
+
+  static const auto desc = MakePackDescriptor<var_t>(md.get(), {}, {PDOpt::WithFluxes});
+  auto pack = desc.GetPack(md.get());
+  if (pack.GetNBlocks() == 0) return TaskStatus::complete;
+
+  const Indexer3D idxers[6]{
+      Indexer3D(kb, jb, {ib.s, ib.s}), Indexer3D(kb, jb, {ib.e + 1, ib.e + 1}),
+      Indexer3D(kb, {jb.s, jb.s}, ib), Indexer3D(kb, {jb.e + 1, jb.e + 1}, ib),
+      Indexer3D({kb.s, kb.s}, jb, ib), Indexer3D({kb.e + 1, kb.e + 1}, jb, ib)};
+  constexpr int x1off[6]{-1, 1, 0, 0, 0, 0};
+  constexpr int x2off[6]{0, 0, -1, 1, 0, 0};
+  constexpr int x3off[6]{0, 0, 0, 0, -1, 1};
+  constexpr int dirs[6]{X1DIR, X1DIR, X2DIR, X2DIR, X3DIR, X3DIR};
+
+  par_for_outer(
+      DEFAULT_OUTER_LOOP_PATTERN, "CorrectConductionRefinementBoundaryFluxes",
+      DevExecSpace(), 0, 1, 0, pack.GetNBlocks() - 1,
+      KOKKOS_LAMBDA(team_mbr_t member, const int b) {
+        const auto &coords = pack.GetCoordinates(b);
+        const int level = pack.GetLevel(b, 0, 0, 0);
+        for (int face = 0; face < ndim * 2; ++face) {
+          if (pack.GetLevel(b, x3off[face], x2off[face], x1off[face]) == level - 1) {
+            const auto &idxer = idxers[face];
+            const int dir = dirs[face];
+            par_for_inner(DEFAULT_INNER_LOOP_PATTERN, member, 0, idxer.size() - 1,
+                          [&](const int idx) {
+                            const auto [k, j, i] = idxer(idx);
+                            // Piecewise-constant prolongation places the coarse cell
+                            // value in the fine ghost cell. Rescale the flux from the
+                            // fine-grid ghost spacing to the actual distance between the
+                            // fine cell center and the volume centroid of the coarse
+                            // cell.
+                            pack.flux(b, dir, var_t(), k, j, i) *=
+                                RefinementBoundaryFluxScale(coords, dir, k, j, i,
+                                                            face % 2 == 0);
+                          });
+          }
+        }
+      });
+  return TaskStatus::complete;
+}
+
 template <class var_t>
 inline parthenon::TaskID
 AddFluxContribution(parthenon::TaskList &tl, parthenon::TaskID depends_on,
@@ -165,7 +257,7 @@ AddFluxContribution(parthenon::TaskList &tl, parthenon::TaskID depends_on,
     auto start_flxcor =
         tl.AddTask(flux_res, parthenon::StartReceiveFluxCorrections, md_in);
     auto send_flxcor = tl.AddTask(flux_res, parthenon::LoadAndSendFluxCorrections, md_in);
-    auto recv_flxcor = tl.AddTask(send_flxcor, parthenon::ReceiveFluxCorrections, md_in);
+    auto recv_flxcor = tl.AddTask(start_flxcor, parthenon::ReceiveFluxCorrections, md_in);
     flux_res = tl.AddTask(recv_flxcor, parthenon::SetFluxCorrections, md_in);
   }
   return tl.AddTask(flux_res, FluxMultiplyMatrix<var_t>, md_in, md_out);
@@ -185,6 +277,7 @@ class LinearizedDiffusionEquation {
     auto diag = tl.AddTask(depends_on, CalculateLocalLinear<var_t, diag_loc>, md_mat,
                            md_in, md_out);
     auto flux = tl.AddTask(depends_on, CalculateFluxes<var_t, D>, md_mat, md_in);
+    flux = tl.AddTask(flux, CorrectRefinementBoundaryFluxes<var_t>, md_in);
     return AddFluxContribution<var_t>(tl, diag | flux, md_in, md_out);
   }
 

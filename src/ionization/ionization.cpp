@@ -680,8 +680,8 @@ parthenon::TaskCollection ConductionStep(Mesh *pmesh, parthenon::SimTime &tm,
     using temperature =
         std::conditional_t<Species == TransportSpecies::Electron,
                            ccbulk::electron_temperature, ccbulk::temperature>;
-    auto &md_temperature = pmesh->mesh_data.AddShallow(
-        "conduction_temperature", md_base, {temperature::name()});
+    auto &md_temperature = pmesh->mesh_data.AddShallow("conduction_temperature", md_base,
+                                                       {temperature::name()});
 
     // Build the solver base container from base on the multigrid partitions too
     for (int level = pmesh->GetGMGMinLevel(); level <= pmesh->GetGMGMaxLevel(); ++level) {
@@ -716,9 +716,11 @@ parthenon::TaskCollection ConductionStep(Mesh *pmesh, parthenon::SimTime &tm,
                      CalculateRHSFluxes<ccbulk::temperature, D, delta>, md, md_rhs);
     }
 
+    auto correct_rhs_flux =
+        tl.AddTask(calc_flux, CorrectRefinementBoundaryFluxes<delta>, md_rhs);
     auto zero_rhs = tl.AddTask(
-        calc_flux, parthenon::solvers::utils::SetToZero<parthenon::TypeList<delta>>,
-        md_rhs);
+        correct_rhs_flux,
+        parthenon::solvers::utils::SetToZero<parthenon::TypeList<delta>>, md_rhs);
     auto flx_res = AddFluxContribution<delta>(tl, zero_rhs, md, md_rhs);
 
     // Solve the matrix equation for \delta T = T^{n} - T^{n+1}
@@ -729,23 +731,23 @@ parthenon::TaskCollection ConductionStep(Mesh *pmesh, parthenon::SimTime &tm,
     // conductive energy flux. Updating energy from its corrected divergence makes the
     // finite-volume energy update conservative independently of the linear solver
     // tolerance.
-    auto update_temperature =
-        tl.AddTask(solve, UpdateTemperatureFromConduction<Species>, md_base.get(),
-                   md_u.get(), dt);
+    auto update_temperature = tl.AddTask(solve, UpdateTemperatureFromConduction<Species>,
+                                         md_base.get(), md_u.get(), dt);
     auto exchange_temperature =
         parthenon::AddBoundaryExchangeTasks<parthenon::BoundaryType::any>(
             update_temperature, tl, md_temperature, pmesh->multilevel);
-    auto calculate_energy_flux =
-        tl.AddTask(exchange_temperature,
-                   CalculateRHSFluxes<temperature, D, delta>, md, md_rhs);
+    auto calculate_energy_flux = tl.AddTask(
+        exchange_temperature, CalculateRHSFluxes<temperature, D, delta>, md, md_rhs);
+    auto correct_energy_flux =
+        tl.AddTask(calculate_energy_flux, CorrectRefinementBoundaryFluxes<delta>, md_rhs);
     auto zero_flux_divergence = tl.AddTask(
-        calculate_energy_flux,
+        correct_energy_flux,
         parthenon::solvers::utils::SetToZero<parthenon::TypeList<delta>>, md_rhs);
     auto calculate_flux_divergence =
         AddFluxContribution<delta>(tl, zero_flux_divergence, md, md_rhs);
-    auto update = tl.AddTask(calculate_flux_divergence,
-                             UpdateEnergyFromConductionFlux<Species>, md_base.get(),
-                             md_rhs.get());
+    auto update =
+        tl.AddTask(calculate_flux_divergence, UpdateEnergyFromConductionFlux<Species>,
+                   md_base.get(), md_rhs.get());
 
     auto int_derived = tl.AddTask(
         update, parthenon::Update::PreCommFillDerived<MeshData<Real>>, md_base.get());
@@ -1119,8 +1121,8 @@ TaskStatus InitializeConductionQuantities(MeshData<Real> *md_base, MeshData<Real
 //! \fn  TaskStatus Ionization::UpdateTemperatureFromConduction
 //! \brief Apply the temperature correction returned by the linear solve.
 template <TransportSpecies Species>
-TaskStatus UpdateTemperatureFromConduction(MeshData<Real> *md_base,
-                                           MeshData<Real> *md_u, const Real dt) {
+TaskStatus UpdateTemperatureFromConduction(MeshData<Real> *md_base, MeshData<Real> *md_u,
+                                           const Real dt) {
   using TE = parthenon::TopologicalElement;
   namespace ccbulk = cell_variables::cell_averaged::bulk;
 
@@ -1132,9 +1134,10 @@ TaskStatus UpdateTemperatureFromConduction(MeshData<Real> *md_base,
   const auto fractional_change_scale = options->Param<Real>("fractional_change_scale");
 
   auto v = riot::MakePack<Ionization::delta>(md_u);
-  auto v_base = riot::MakePack<ccbulk::electron_temperature, ccbulk::temperature,
-                               Ionization::temperature_old,
-                               Ionization::temp_tstep_criterion>(md_base);
+  auto v_base =
+      riot::MakePack<ccbulk::electron_temperature, ccbulk::temperature,
+                     Ionization::temperature_old, Ionization::temp_tstep_criterion>(
+          md_base);
   const int nblocks = v.GetNBlocks();
 
   using lt = RiotUtils::LoopType<>;
@@ -1190,17 +1193,16 @@ TaskStatus UpdateEnergyFromConductionFlux(MeshData<Real> *md_base,
   namespace ccbulk = cell_variables::cell_averaged::bulk;
 
   auto flux_divergence = riot::MakePack<Ionization::delta>(md_flux_divergence);
-  auto state = riot::MakePack<ccbulk::total_material_energy,
-                              ccbulk::electron_internal_energy>(md_base);
+  auto state =
+      riot::MakePack<ccbulk::total_material_energy, ccbulk::electron_internal_energy>(
+          md_base);
   using lt = RiotUtils::LoopType<>;
-  auto idx_space = lt::GetIndexSpace(IndexDomain::interior, 0,
-                                     flux_divergence.GetNBlocks(),
-                                     md_flux_divergence, TE::CC);
+  auto idx_space = lt::GetIndexSpace(
+      IndexDomain::interior, 0, flux_divergence.GetNBlocks(), md_flux_divergence, TE::CC);
   RiotLoop::outer(
       idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
         RiotLoop::inner(idx_range, [&](const int k, const int j, const int i) {
-          const Real dE =
-              -flux_divergence(b, Ionization::delta(), k, j, i);
+          const Real dE = -flux_divergence(b, Ionization::delta(), k, j, i);
           if constexpr (Species == TransportSpecies::Electron) {
             state(b, ccbulk::electron_internal_energy(), k, j, i) += dE;
           }
@@ -1212,8 +1214,9 @@ TaskStatus UpdateEnergyFromConductionFlux(MeshData<Real> *md_base,
 
 template TaskStatus UpdateEnergyFromConductionFlux<TransportSpecies::Electron>(
     MeshData<Real> *md_base, MeshData<Real> *md_flux_divergence);
-template TaskStatus UpdateEnergyFromConductionFlux<TransportSpecies::Ion>(
-    MeshData<Real> *md_base, MeshData<Real> *md_flux_divergence);
+template TaskStatus
+UpdateEnergyFromConductionFlux<TransportSpecies::Ion>(MeshData<Real> *md_base,
+                                                      MeshData<Real> *md_flux_divergence);
 
 // Plasma viscosity calculation
 // See Arnault (2013), High Energy Density Physics

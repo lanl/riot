@@ -168,7 +168,7 @@ void UserWorkAfterLoop(Mesh *pmesh, ParameterInput *pin, parthenon::SimTime &tm)
   namespace ccmat = cell_variables::cell_averaged::mat;
   namespace cm = cell_variables::material_averaged;
 
-  const int nvars = 5;
+  const int nvars = 6;
   auto &md = pmesh->mesh_data.Get();
   // static auto desc = riot::MakePackDescriptor<cm::lT_cache, cm::lr_cache,
   // ccbulk::electron_temperature,
@@ -232,7 +232,7 @@ void UserWorkAfterLoop(Mesh *pmesh, ParameterInput *pin, parthenon::SimTime &tm)
         const Real dx = coords.Dxf<parthenon::X1DIR>(i);
         const Real dy = coords.Dxf<parthenon::X2DIR>(j);
         const Real dz = coords.Dxf<parthenon::X3DIR>(k);
-        const Real vol = dx * dy * dz;
+        const Real vol = coords.CellVolume(k, j, i);
 
         const int eos_id = eos_from_matid(mat_id);
         auto &eose = electron_eos(eos_id);
@@ -270,6 +270,7 @@ void UserWorkAfterLoop(Mesh *pmesh, ParameterInput *pin, parthenon::SimTime &tm)
         rsum.my_array[2] += vol * electron_energy_initial;
         rsum.my_array[3] += vol * v(b, ccbulk::total_material_energy(), k, j, i);
         rsum.my_array[4] += vol * (electron_energy_initial + ion_energy_initial);
+        rsum.my_array[5] += vol;
       },
       RiotUtils::GlobalSum<Real, Kokkos::HostSpace, nvars>(l1_err));
   Kokkos::fence();
@@ -279,9 +280,7 @@ void UserWorkAfterLoop(Mesh *pmesh, ParameterInput *pin, parthenon::SimTime &tm)
                 MPI_COMM_WORLD);
 #endif // MPI_PARALLEL
 
-  // normalize errors by number of cells
-  Real vol = dx1_mesh * dx2_mesh * dx3_mesh;
-  l1_err.my_array[0] = l1_err.my_array[0] / vol;
+  l1_err.my_array[0] /= l1_err.my_array[5];
 
   const Real final_err = l1_err.my_array[0];
   const Real electron_energy_err =
