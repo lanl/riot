@@ -76,11 +76,12 @@ void Closure::ApplyMixedCellClosure(MeshData<Real> *md, IndexDomain domain) {
   // Packing and Indexing
   auto v =
       riot::MakePack<ccmat::rho, ccmat::volume_fraction, cm::ionization_zbar,
-                     cm::temperature, cm::lr_cache, cm::lT_cache, ccbulk::rho,
-                     ccbulk::pressure, ccbulk::temperature, ccbulk::internal_energy,
-                     ccbulk::total_material_energy, diag::pte_niter, diag::pte_nfails,
-                     diag::pte_nbackups, diag::pte_ncalls, diag::pte_avg_niter,
-                     diag::pte_avg_nbackups, diag::pte_fail_fraction>(md, matlist);
+                     cm::temperature, cm::lr_cache, cm::lT_cache, cm::abar_cache,
+                     cm::znuc_cache, ccbulk::rho, ccbulk::pressure, ccbulk::temperature,
+                     ccbulk::internal_energy, ccbulk::total_material_energy,
+                     diag::pte_niter, diag::pte_nfails, diag::pte_nbackups,
+                     diag::pte_ncalls, diag::pte_avg_niter, diag::pte_avg_nbackups,
+                     diag::pte_fail_fraction>(md, matlist);
   const int nblocks = v.GetNBlocks();
   if (nblocks == 0) return;
 

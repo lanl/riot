@@ -336,7 +336,8 @@ TaskStatus ElectronIonEquilibration(MeshData<Real> *md, Real dt) {
   const auto &nphase = materials->Param<parthenon::ParArray1D<int>>("d.nphase");
 
   // pack up vars we need
-  auto v = riot::MakePack<cm::rho, cm::lr_cache, cm::lT_cache, ccmat::rho, ccbulk::rho,
+  auto v = riot::MakePack<cm::rho, cm::lr_cache, cm::lT_cache, cm::abar_cache,
+                          cm::znuc_cache, ccmat::rho, ccbulk::rho,
                           ccbulk::electron_temperature, ccbulk::temperature,
                           ccbulk::electron_number_density, cm::ionization_zbar,
                           ccbulk::electron_internal_energy, ccmat::internal_energy,
@@ -775,10 +776,11 @@ TaskStatus CalculateElectronThermalDiffusionCoefficient(MeshData<Real> *md,
       materials->Param<parthenon::ParArray1D<int>>("d.EOS_from_matid");
   const auto &nphase = materials->Param<parthenon::ParArray1D<int>>("d.nphase");
 
-  auto v = riot::MakePack<cm::lT_cache, cm::lr_cache, cm::rho, ccmat::rho, ccbulk::rho,
-                          ccbulk::electron_temperature, ccbulk::temperature,
-                          cm::ionization_zbar, ccmat::volume_fraction,
-                          ccbulk::electron_number_density, Ionization::Dcell>(md);
+  auto v =
+      riot::MakePack<cm::lT_cache, cm::lr_cache, cm::abar_cache, cm::znuc_cache, cm::rho,
+                     ccmat::rho, ccbulk::rho, ccbulk::electron_temperature,
+                     ccbulk::temperature, cm::ionization_zbar, ccmat::volume_fraction,
+                     ccbulk::electron_number_density, Ionization::Dcell>(md);
   auto v_out = riot::MakePack<Ionization::D>(md_out);
   const int nblocks = v.GetNBlocks();
   const int ndim = pm->ndim;
@@ -910,10 +912,11 @@ TaskStatus CalculateIonThermalDiffusionCoefficient(MeshData<Real> *md,
       materials->Param<parthenon::ParArray1D<int>>("d.EOS_from_matid");
   const auto &nphase = materials->Param<parthenon::ParArray1D<int>>("d.nphase");
 
-  auto v = riot::MakePack<cm::lT_cache, cm::lr_cache, cm::rho, ccmat::rho, ccbulk::rho,
-                          ccbulk::electron_temperature, ccbulk::temperature,
-                          cm::ionization_zbar, ccmat::volume_fraction,
-                          ccbulk::electron_number_density, Ionization::Dcell>(md);
+  auto v =
+      riot::MakePack<cm::lT_cache, cm::lr_cache, cm::abar_cache, cm::znuc_cache, cm::rho,
+                     ccmat::rho, ccbulk::rho, ccbulk::electron_temperature,
+                     ccbulk::temperature, cm::ionization_zbar, ccmat::volume_fraction,
+                     ccbulk::electron_number_density, Ionization::Dcell>(md);
   auto v_out = riot::MakePack<Ionization::D>(md_out);
   const int nblocks = v.GetNBlocks();
   const int ndim = pm->ndim;
@@ -1001,10 +1004,10 @@ TaskStatus SetLocal(MeshData<Real> *md, MeshData<Real> *md_out) {
       materials->Param<parthenon::ParArray1D<int>>("d.EOS_from_matid");
   const auto &nphase = materials->Param<parthenon::ParArray1D<int>>("d.nphase");
 
-  auto v = riot::MakePack<cm::lT_cache, cm::lr_cache, cm::rho, ccmat::rho, ccbulk::rho,
-                          ccbulk::electron_temperature, ccbulk::temperature,
-                          cm::ionization_zbar, ccmat::volume_fraction,
-                          Ionization::temperature_old>(md);
+  auto v = riot::MakePack<cm::lT_cache, cm::lr_cache, cm::abar_cache, cm::znuc_cache,
+                          cm::rho, ccmat::rho, ccbulk::rho, ccbulk::electron_temperature,
+                          ccbulk::temperature, cm::ionization_zbar,
+                          ccmat::volume_fraction, Ionization::temperature_old>(md);
   auto v_out = riot::MakePack<Ionization::diag_loc>(md_out);
   const int nblocks = v.GetNBlocks();
 
@@ -1119,9 +1122,9 @@ TaskStatus UpdateStateFromConduction(MeshData<Real> *md_base, MeshData<Real> *md
 
   auto v = riot::MakePack<Ionization::delta>(md_u);
   auto v_base =
-      riot::MakePack<cm::lT_cache, cm::lr_cache, cm::rho, ccmat::rho, ccbulk::rho,
-                     ccbulk::electron_temperature, ccbulk::temperature,
-                     cm::ionization_zbar, ccmat::volume_fraction,
+      riot::MakePack<cm::lT_cache, cm::lr_cache, cm::abar_cache, cm::znuc_cache, cm::rho,
+                     ccmat::rho, ccbulk::rho, ccbulk::electron_temperature,
+                     ccbulk::temperature, cm::ionization_zbar, ccmat::volume_fraction,
                      ccbulk::total_material_energy, ccbulk::electron_internal_energy,
                      Ionization::delta, Ionization::temperature_old,
                      Ionization::temp_tstep_criterion>(md_base);
