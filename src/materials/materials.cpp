@@ -183,8 +183,7 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
   m.SetSparseThresholds(1.e-30, 1.e-32, 0.0);
   auto ccmat_rho = SparsePool::Make<ccmat::rho>(m, control_field);
 
-  // Material Volume Fraction: derived from the PTE closure in pte mode, and alpha_m of
-  // the evolved material state in relaxation mode
+  // Material Volume Fraction
   if (relaxation_mode) {
     m = Metadata({Metadata::Cell, Metadata::Independent, Metadata::Intensive,
                   Metadata::Conserved, Metadata::Sparse, Metadata::FillGhost,

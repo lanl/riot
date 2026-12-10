@@ -185,8 +185,7 @@ void ApplyPTE(MeshData<Real> *md, IndexDomain domain) {
 
 //----------------------------------------------------------------------------------------
 //! \fn  TaskStatus Closure::RelaxationTask
-//! \brief Relaxes the material state toward p* and T*.  In pte mode there is nothing
-//! to relax.
+//! \brief Relaxes the material state toward p* and T*.
 TaskStatus RelaxationTask(MeshData<Real> *md, const Real dt, const Stage stage) {
   if (!RelaxationMode(md->GetParentPointer())) return TaskStatus::complete;
   return Relax(md, dt, stage);

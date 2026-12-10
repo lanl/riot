@@ -365,8 +365,7 @@ TaskCollection RiotDriver::RiotStepTasks() {
                               mu1.get(), gam0, gam1, beta * dt);
       }
 
-      // the material state of relaxation mode, which UpdateToNextStage skips, from the
-      // stage state (so before UpdateToNextStage)
+      // Use the stage densities before UpdateToNextStage advances them.
       auto update_mat = none;
       if (relaxation_closure) {
         update_mat = tl.AddTask(update_deps, Closure::UpdateMaterialState, mu0.get(),
@@ -447,7 +446,6 @@ TaskCollection RiotDriver::RiotStepTasks() {
                        mu0.get(), IndexDomain::interior);
       }
 
-      // relax the material state toward p* and T* (nothing to do in pte mode)
       auto relax = none;
       if (relaxation_closure) {
         relax =
@@ -456,8 +454,7 @@ TaskCollection RiotDriver::RiotStepTasks() {
                        Closure::MakeStage(*integrator, stage));
       }
 
-      // set initial guesses for volume fractions for general PTE.  In relaxation mode
-      // the volume fractions are evolved.
+      // set initial guesses for volume fractions for general PTE
       auto set_vfrac = none;
       if (use_general_pte && !relaxation_closure) {
         // need to get an initial guess for volume fractions

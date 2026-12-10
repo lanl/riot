@@ -366,8 +366,7 @@ void PostCommsFillDerivedBulk(MeshData<Real> *md) {
 
 //----------------------------------------------------------------------------------------
 //! \fn  void Multiphysics::FillInteriorBlockDerived
-//! \brief Fill derived fields from the bulk state on one block, for problem
-//! generation
+//! \brief
 void FillInteriorBlockDerived(std::shared_ptr<MeshBlockData<Real>> pmbd,
                               const bool apply_closure) {
   parthenon::BlockList_t block_list{pmbd->GetBlockSharedPointer()};

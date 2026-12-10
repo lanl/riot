@@ -282,7 +282,6 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin,
                 MetadataOperatorSplit});
   jacobi_pkg->AddField<ccrad::temperature>(m);
 
-  // relaxation mode: material opacities and temperatures of the local solve
   RadiationShared::AddMaterialFields(pin, materials, jacobi_pkg.get(), ngroups);
 
   // Jacobi Timestep
@@ -929,8 +928,6 @@ TaskStatus SetOpacities(MeshData<Real> *rbase, MeshData<Real> *ubase) {
   auto vu = desc_u.GetPack(ubase);
   auto vr = desc_r.GetPack(rbase);
 
-  // relaxation mode: each material's opacity is evaluated at its own temperature T_m and
-  // kept, and T_m is the guess of the local solve
   const bool relaxation_mode = Closure::RelaxationMode(pm);
 
   if (coupling) {
@@ -1199,7 +1196,6 @@ TaskStatus ApplyRHS(MeshData<Real> *rbase, MeshData<Real> *rout, MeshData<Real> 
   // Angular flux indexing
   const auto NDIR = AngularFluxDirs();
 
-  // relaxation mode: each material absorbs and emits at its own temperature
   const bool relaxation_mode = Closure::RelaxationMode(pm);
 
   // Apply Jacobi source term
@@ -1249,8 +1245,7 @@ TaskStatus ApplyRHS(MeshData<Real> *rbase, MeshData<Real> *rout, MeshData<Real> 
           aa1 *= cdtsiga;
         }
 
-        // Compute new gas temperature (short-circuiting on fixed_temp_rhs), or in
-        // relaxation mode the material temperatures (reset to the start on failure)
+        // Compute new gas temperature (short-circuiting on fixed_temp_rhs)
         bool success = fixed_temp_rhs;
         if (relaxation_mode) {
           success = success || AdvancedMaterialTemperatures(

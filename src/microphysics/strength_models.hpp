@@ -29,9 +29,7 @@ enum class stress_model { epp, invalid };
 
 //----------------------------------------------------------------------------------------
 //! \fn  void Strength::radial_return
-//! \brief Scale the deviatoric stress back onto the yield surface at fixed energy: the
-//!        plastic work is already in the internal energy through the stress work of the
-//!        energy flux (Wilkins 1963; Maire et al. 2013).
+//! \brief
 template <typename T, class... Args>
 KOKKOS_INLINE_FUNCTION void radial_return(Real &sxx, Real &sxy, Real &sxz, Real &syy,
                                           Real &syz, Real &eps, T &model, Real &j2,

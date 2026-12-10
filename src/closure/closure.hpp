@@ -29,7 +29,7 @@ using namespace parthenon::package::prelude;
 // rate, or frozen (tau = infinity).
 enum class Relaxation { equilibrium, rate, frozen };
 
-// pte: pressure-temperature equilibrium, one total energy per cell (the path of main).
+// pte: pressure-temperature equilibrium, one total energy per cell.
 // relaxation: any other choice, with the material equations (alpha_m, rhobar_m, E_m)
 // evolved and relaxed toward p* and T*.
 enum class Mode { pte, relaxation };
@@ -59,11 +59,6 @@ inline Relaxation GetRelaxation(ParameterInput *pin, const std::string &name) {
   return Relaxation::equilibrium;
 }
 
-// The closure is chosen by <closure>/velocity, pressure and thermal, each equilibrium
-// (the default), rate (with closure/tau_v, tau_p or tau_T) or frozen.  All three at
-// equilibrium is pte mode, the path of main; anything else is relaxation mode.  These
-// are the only queries of the mode: the ParameterInput forms for package setup (before
-// the closure package exists), the Mesh forms at run time.
 inline bool RelaxationMode(ParameterInput *pin) {
   return !(GetRelaxation(pin, "velocity") == Relaxation::equilibrium &&
            GetRelaxation(pin, "pressure") == Relaxation::equilibrium &&
@@ -74,14 +69,7 @@ inline bool RelaxationMode(Mesh *pm) {
   return pm->packages.Get("closure")->Param<Mode>("mode") == Mode::relaxation;
 }
 
-// True when each material has its own velocity (closure/velocity is not equilibrium),
-// with the material momenta in ccmat::momentum.  The material velocities are not yet
-// transported: Initialize requires physics/fixed_fluid, and only the drag of Relax acts
-// on them.  To transport them, the hooks are (1) material momentum fluxes in
-// calculate_fluxes, beside the alpha_m and E_m fluxes, (2) their stage update in
-// UpdateMaterialState with the pressure force of each material, (3) E_m fluxes and work
-// with v_m in place of the bulk velocity, and (4) the driver tasks of the full step for
-// them; Relax, SeedState and PostCommsFillDerivedMaterial already handle v_m.
+// Separate material velocities currently require fixed_fluid.
 inline bool MaterialVelocities(ParameterInput *pin) {
   return GetRelaxation(pin, "velocity") != Relaxation::equilibrium;
 }
@@ -95,8 +83,6 @@ inline bool MaterialVelocities(Mesh *pm) {
 template <typename MaterialTemperature>
 void Apply(MeshData<Real> *md, IndexDomain domain);
 
-// The PTE closure, which Apply calls in pte mode.  In relaxation mode it is used only at
-// problem generation.
 void ApplyPTE(MeshData<Real> *md, IndexDomain domain);
 
 // The low-storage Runge-Kutta stage seen by the exchange: the step dt, the register
@@ -127,25 +113,23 @@ KOKKOS_INLINE_FUNCTION Real StageWeight(const Real tau, const Stage &stage) {
   return Kokkos::fmin(Kokkos::fmax(w, Real(0.0)), Real(1.0));
 }
 
-// The relaxation of the material state toward p* and T* over a stage of length dt.  In
-// pte mode there is nothing to relax.
 TaskStatus RelaxationTask(MeshData<Real> *md, const Real dt, const Stage stage);
 
-// relaxation mode: the stage update of alpha_m and E_m, the advection part of the
+// The stage update of alpha_m and E_m, the advection part of the
 // material equations, in the low-storage form of sparse_update::UpdateToNextStage; runs
 // before it, which updates rhobar_m
 TaskStatus UpdateMaterialState(MeshData<Real> *umd, MeshData<Real> *u0md, const Real gam0,
                                const Real gam1, const Real beta_dt);
 
-// relaxation mode: adds the stage change of alpha_m and E_m to ccbulk::cell_delta
+// Adds the stage change of alpha_m and E_m to ccbulk::cell_delta
 TaskStatus AccumulateCellDelta(MeshData<Real> *umd, MeshData<Real> *u0md);
 
-// relaxation mode: adds the material energy sources of a package's dudt (the TN burn) to
+// Adds the material energy sources of a package's dudt (the TN burn) to
 // E_m, after UpdateToNextStage, which has added its mass sources to rhobar_m
 TaskStatus AddMaterialSources(MeshData<Real> *umd, MeshData<Real> *src,
                               const Real beta_dt);
 
-// relaxation mode: adds a package's dudt ccmat::total_material_energy (the work of
+// Adds a package's dudt ccmat::total_material_energy (the work of
 // gravity or strength) to E_m, after UpdateToNextStage
 TaskStatus AddMaterialEnergySources(MeshData<Real> *umd, MeshData<Real> *src,
                                     const Real beta_dt);
@@ -154,11 +138,11 @@ TaskStatus AddMaterialEnergySources(MeshData<Real> *umd, MeshData<Real> *src,
 // UpdateToNextStage and the constrained-transport update
 TaskStatus AddMagneticWork(MeshData<Real> *umd);
 
-// relaxation mode: seeds E_m of a block from the problem generator's material
+// Seeds E_m of a block from the problem generator's material
 // fields, after the PTE closure unless <regions>/apply_closure = false
 void SeedState(MeshBlock *pmb, ParameterInput *pin);
 
-// relaxation mode: derived fields from the material state, after communication
+// Derived fields from the material state, after communication
 void PostCommsFillDerivedMaterial(MeshData<Real> *md);
 
 } // namespace Closure

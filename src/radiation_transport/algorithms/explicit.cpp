@@ -134,7 +134,6 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin,
   explicit_pkg->AddField<ccrad::s2>(m);
   explicit_pkg->AddField<ccrad::s3>(m);
 
-  // relaxation mode: material opacities and temperatures of the local solve
   RadiationShared::AddMaterialFields(pin, materials, explicit_pkg.get(), ngroups);
 
   // Explicit Timestep
@@ -443,8 +442,6 @@ TaskStatus UpdateOpacities(MeshData<Real> *md) {
                          ccrad::material_temperature>(resolved_pkgs.get());
   auto pack = desc.GetPack(md);
 
-  // relaxation mode: each material's opacity is evaluated at its own temperature T_m and
-  // kept, and T_m starts the local solves of the subcycles
   const bool relaxation_mode = Closure::RelaxationMode(pm);
 
   // Set bulk opacities
@@ -520,7 +517,6 @@ TaskStatus SetSource(MeshData<Real> *md) {
                          ccrad::material_temperature>(resolved_pkgs.get());
   auto pack = desc.GetPack(md);
 
-  // relaxation mode: the materials emit at their own temperatures
   const bool relaxation_mode = Closure::RelaxationMode(pm);
 
   auto idx_space =
@@ -800,7 +796,6 @@ TaskStatus ApplyRHS(MeshData<Real> *md, const Real dt) {
           resolved_pkgs.get());
   auto pack = desc.GetPack(md);
 
-  // relaxation mode: each material absorbs and emits at its own temperature
   const bool relaxation_mode = Closure::RelaxationMode(pm);
 
   // Apply explicit source term
@@ -835,8 +830,7 @@ TaskStatus ApplyRHS(MeshData<Real> *md, const Real dt) {
           aa1 *= cdtsiga;
         }
 
-        // Compute new gas temperature, or in relaxation mode the material temperatures
-        // (kept unless the solve succeeds and the fluid is affected)
+        // Compute new gas temperature
         std::array<Real, RiotLimits::MAX_MATERIALS> tmat;
         for (int m = 0; m <= nmat1 && relaxation_mode; ++m) {
           tmat[m] = pack(b, ccrad::material_temperature(m), k, j, i);

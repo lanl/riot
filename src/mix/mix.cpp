@@ -164,8 +164,7 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
     nummat++;
   }
   mix->AddSparsePool(diffusive_flux);
-  // Source term dU/dt variables: all independent, non-operator-split fields, less the
-  // material state of relaxation mode, which the mix sources do not touch
+  // Source term dU/dt variables
   using FC_t = Metadata::FlagCollection;
   auto op_split = Metadata::GetOrAddFlag(riot::metadata::OperatorSplit);
   auto closure_update = Metadata::GetOrAddFlag(riot::metadata::ClosureUpdate);
@@ -626,8 +625,6 @@ TaskStatus ComputeViscousFluxes(MeshData<Real> *md) {
   // ComputeAnonFluxes consumes it. cm::pressure/cm::sie/cm::rho are the intrinsic
   // (per-material-volume) thermodynamic quantities; ccmat::rho is the partial
   // (per-cell-volume) conserved density used to form mass fractions.
-  // In relaxation mode the material volume and energy fluxes also take the diffusive
-  // terms; ccmat::total_material_energy is empty in pte mode
   auto v = riot::MakePack<
       ccbulk::rho, ccmat::rho, cm::rho, cm::pressure, cm::sie, ccbulk::reynolds_stress,
       ccbulk::bhr_ST, ccbulk::total_material_energy, fm::diffusive_fluxes,
