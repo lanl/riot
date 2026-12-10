@@ -31,6 +31,7 @@
 #include <singularity-eos/eos/eos.hpp>
 
 // Riot headers
+#include "closure/closure.hpp"
 #include "hydro/hydro.hpp"
 #include "microphysics/eos_riot.hpp"
 #include "microphysics/opacity_models.hpp"
@@ -280,6 +281,9 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin,
   m = Metadata({Metadata::Cell, Metadata::Derived, Metadata::OneCopy, MetadataJacobi,
                 MetadataOperatorSplit});
   jacobi_pkg->AddField<ccrad::temperature>(m);
+
+  // relaxation mode: material opacities and temperatures of the local solve
+  RadiationShared::AddMaterialFields(pin, materials, jacobi_pkg.get(), ngroups);
 
   // Jacobi Timestep
   jacobi_pkg->EstimateTimestepMesh = EstimateTimestepMesh;
@@ -595,14 +599,7 @@ TaskCollection JacobiCommit(Mesh *pmesh, const Real dt) {
       auto pte = tl.AddTask(
           feedback,
           [](MeshData<Real> *md) {
-            const bool use_general_pte = md->GetParentPointer()
-                                             ->packages.Get("materials")
-                                             ->Param<bool>("use_general_pte");
-            if (use_general_pte) {
-              Closure::ApplyMixedCellClosure(md, IndexDomain::interior);
-            } else {
-              Closure::ApplyIdealGasClosure(md, IndexDomain::interior);
-            }
+            Closure::Apply(md, IndexDomain::interior);
             return TaskStatus::complete;
           },
           ubase.get());
@@ -922,12 +919,18 @@ TaskStatus SetOpacities(MeshData<Real> *rbase, MeshData<Real> *ubase) {
   namespace ccmat = cell_variables::cell_averaged::mat;
   namespace cm = cell_variables::material_averaged;
   namespace ccr = cell_variables::cell_averaged::rad;
-  static auto desc_u = MakePackDescriptor<cm::rho, ccmat::rho, ccmat::volume_fraction,
-                                          ccbulk::temperature>(resolved_pkgs.get());
+  static auto desc_u =
+      MakePackDescriptor<cm::rho, ccmat::rho, ccmat::volume_fraction, ccbulk::temperature,
+                         cm::temperature, ccmat::rad_absorption, cm::rad_temperature>(
+          resolved_pkgs.get());
   static auto desc_r =
       MakePackDescriptor<ccr::aa, ccr::ss, ccr::temperature>(resolved_pkgs.get());
   auto vu = desc_u.GetPack(ubase);
   auto vr = desc_r.GetPack(rbase);
+
+  // relaxation mode: each material's opacity is evaluated at its own temperature T_m and
+  // kept, and T_m is the guess of the local solve
+  const bool relaxation = Closure::RelaxationMode(pm);
 
   if (coupling) {
     auto idx_space =
@@ -936,6 +939,11 @@ TaskStatus SetOpacities(MeshData<Real> *rbase, MeshData<Real> *ubase) {
         "Coupling", idx_space,
         KOKKOS_LAMBDA(const int &b, const int &k, const int &j, const int &i) {
           vr(b, ccr::temperature(), k, j, i) = vu(b, ccbulk::temperature(), k, j, i);
+          if (relaxation) {
+            for (int m = 0; m < vu.GetSize(b, cm::rho()); ++m) {
+              vu(b, cm::rad_temperature(m), k, j, i) = vu(b, cm::temperature(m), k, j, i);
+            }
+          }
           if (!(fixed_pgen_opac)) {
             const Real temp = std::clamp(vu(b, ccbulk::temperature(), k, j, i),
                                          opac_temp_min, opac_temp_max);
@@ -953,11 +961,18 @@ TaskStatus SetOpacities(MeshData<Real> *rbase, MeshData<Real> *ubase) {
                 const auto &osm = opac_s(opac_id);
                 const Real rm = std::clamp(rhom, opac_rho_min, opac_rho_max);
                 const Real rbarm = std::clamp(rhobarm, opac_rho_min, opac_rho_max);
-                aa += (rhobarm > 0.0)
-                          ? MMOpacity(oam, rm, rbarm, vfracm, temp, gg, mix_frac)
-                          : 0.0;
+                const Real tm = (relaxation)
+                                    ? std::clamp(vu(b, cm::temperature(m), k, j, i),
+                                                 opac_temp_min, opac_temp_max)
+                                    : temp;
+                const Real sigam =
+                    (rhobarm > 0.0) ? MMOpacity(oam, rm, rbarm, vfracm, tm, gg, mix_frac)
+                                    : 0.0;
+                aa += sigam;
+                if (relaxation)
+                  vu(b, ccmat::rad_absorption(ngroups * m + gg), k, j, i) = sigam;
                 ss += (rhobarm > 0.0)
-                          ? MMOpacity(osm, rm, rbarm, vfracm, temp, gg, mix_frac)
+                          ? MMOpacity(osm, rm, rbarm, vfracm, tm, gg, mix_frac)
                           : 0.0;
               }
             }
@@ -1167,8 +1182,10 @@ TaskStatus ApplyRHS(MeshData<Real> *rbase, MeshData<Real> *rout, MeshData<Real> 
   static auto desc_b =
       MakePackDescriptor<ccrad::aa, ccrad::ss, ccrad::s1, ccrad::s2, ccrad::s3,
                          ccrad::temperature>(resolved_pkgs.get());
-  static auto desc_u = MakePackDescriptor<ccmat::rho, cm::rho, ccbulk::temperature,
-                                          ccbulk::internal_energy>(resolved_pkgs.get());
+  static auto desc_u =
+      MakePackDescriptor<ccmat::rho, cm::rho, ccbulk::temperature,
+                         ccbulk::internal_energy, ccmat::internal_energy, cm::temperature,
+                         ccmat::rad_absorption, cm::rad_temperature>(resolved_pkgs.get());
   static auto desc_o = MakePackDescriptor<ccrad::intensity>(resolved_pkgs.get());
   static auto desc_s = MakePackDescriptor<ccrad::source>(resolved_pkgs.get());
   auto vb = desc_b.GetPack(rbase);
@@ -1178,6 +1195,9 @@ TaskStatus ApplyRHS(MeshData<Real> *rbase, MeshData<Real> *rout, MeshData<Real> 
 
   // Angular flux indexing
   const auto NDIR = AngularFluxDirs();
+
+  // relaxation mode: each material absorbs and emits at its own temperature
+  const bool relaxation = Closure::RelaxationMode(pm);
 
   // Apply Jacobi source term
   auto idx_space =
@@ -1226,11 +1246,22 @@ TaskStatus ApplyRHS(MeshData<Real> *rbase, MeshData<Real> *rout, MeshData<Real> 
           aa1 *= cdtsiga;
         }
 
-        // Compute new gas temperature (short-circuiting on fixed_temp_rhs)
-        const bool success =
-            (fixed_temp_rhs ||
-             AdvancedTemperature(troot, tbase, verbose, tflr, root_utils, unit_utils, cdt,
-                                 ngroups, fbnd, vb, nmat1, eos, eos_map, vu, b, k, j, i));
+        // Compute new gas temperature (short-circuiting on fixed_temp_rhs), or in
+        // relaxation mode the material temperatures (reset to the start on failure)
+        bool success = fixed_temp_rhs;
+        if (relaxation) {
+          success = success || AdvancedMaterialTemperatures(
+                                   verbose, tflr, root_utils, unit_utils, cdt, ngroups,
+                                   fbnd, vb, nmat1, eos, eos_map, vu, b, k, j, i);
+          for (int m = 0; m <= nmat1 && !success; ++m) {
+            vu(b, cm::rad_temperature(m), k, j, i) = vu(b, cm::temperature(m), k, j, i);
+          }
+        } else {
+          success =
+              success || AdvancedTemperature(troot, tbase, verbose, tflr, root_utils,
+                                             unit_utils, cdt, ngroups, fbnd, vb, nmat1,
+                                             eos, eos_map, vu, b, k, j, i);
+        }
         tadv = (success) ? troot : tbase;
 
         // Update the specific intensity
@@ -1248,7 +1279,10 @@ TaskStatus ApplyRHS(MeshData<Real> *rbase, MeshData<Real> *rout, MeshData<Real> 
             const Real &aa3 = vb(b, ccrad::s3(gg), k, j, i);
 
             // Set advanced stage specific intensity
-            const Real ee = emissivity.Next();
+            const Real ee = (relaxation)
+                                ? MaterialEmissivity(gg, fbnd, ngroups, unit_utils, vb,
+                                                     nmat1, vu, b, k, j, i)
+                                : emissivity.Next();
             const Real jj = (aa1 * ee + aa2) * aa3;
             const Real sf =
                 (cdtsigt > 0.0) ? (cdtsigs * jj + cdtsiga * ee) / cdtsigt : 0.0;

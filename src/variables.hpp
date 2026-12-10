@@ -158,9 +158,19 @@ VARIABLE_SCALAR(c.c.mat, rho_sh, true);
 VARIABLE_SCALAR(c.c.mat, tn_reaction_density, true);
 VARIABLE_VECTOR(c.c.mat, deviatoric_stress, true, 5);
 VARIABLE_VECTOR(c.c.mat, thinc_states, true, 6);
+// relaxation mode: the material total energy E_m = rhobar_m (e_m + |v_m|^2/2), with v_m
+// the bulk velocity unless velocity is out of equilibrium; with ionization e_m holds the
+// ions and the material's share of the electron energy
+VARIABLE_SCALAR(c.c.mat, total_material_energy, true);
+// relaxation mode, velocity not in equilibrium: the material momenta rhobar_m v_m
+VARIABLE_VECTOR(c.c.mat, momentum, true, 3);
 VARIABLE_SCALAR(c.c.mat, equivalent_plastic_strain, true);
 VARIABLE_SCALAR(c.c.mat, ionization_zbar, true);
 VARIABLE_SCALAR(c.c.mat, electron_internal_energy, true);
+// relaxation mode: the part of the cell absorption opacity from each material
+VARIABLE_VECTOR(c.c.mat, rad_absorption, true, 1); // ngroups
+// relaxation mode, P1: dT_m/dE_g of the linearized energy equation of each material
+VARIABLE_VECTOR(c.c.mat, rad_sigma, true, 1); // ngroups
 } // namespace mat
 
 namespace rad {
@@ -195,6 +205,12 @@ VARIABLE_SCALAR(c.m, specific_heat, true); // TODO(JMM): Electrons?
 VARIABLE_SCALAR(c.m, electron_sie, true);
 VARIABLE_SCALAR(c.m, electron_internal_energy, true);
 VARIABLE_SCALAR(c.m, temperature, true);
+// relaxation mode: the material temperatures of the radiation local solve
+VARIABLE_SCALAR(c.m, rad_temperature, true);
+// relaxation mode, velocity not in equilibrium: the material velocities v_m
+VARIABLE_VECTOR(c.m, velocity, true, 3);
+// relaxation mode, P1: the change of T_m at fixed radiation energy
+VARIABLE_SCALAR(c.m, rad_dT, true);
 VARIABLE_SCALAR(c.m, pressure, true);
 VARIABLE_SCALAR(c.m, bulk_modulus, true);
 VARIABLE_SCALAR(c.m, iso, true);
@@ -349,6 +365,8 @@ DNAME(u1);
 namespace metadata {
 constexpr char OperatorSplit[] = "OperatorSplit";
 constexpr char KinematicAdvected[] = "KinematicAdvected";
+// Fields updated by their own kernel rather than by UpdateToNextStage
+constexpr char ClosureUpdate[] = "ClosureUpdate";
 
 // Some variables need to be tagged with the package they are relevant
 // for for the purpose of anonymous advection.

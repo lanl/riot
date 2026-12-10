@@ -18,6 +18,7 @@
 
 #include <parthenon/package.hpp>
 
+#include "closure/closure.hpp"
 #include "gravity/gravity.hpp"
 #include "riot_utils/riot_loops.hpp"
 #include "riot_utils/riot_utils.hpp"
@@ -45,10 +46,15 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
                         "Gravitational constant g, only relevant if gravity is enabled");
   params.Add("gravity_g", gravity_g);
 
-  // Source term dU/dt variables
-  gravity->RegisterMeshDataSubset(
-      "dudt", RiotUtils::MakePackageDudtRequirements(
-                  {ccbulk::momentum::name(), ccbulk::total_material_energy::name()}));
+  // Source term dU/dt variables.  In relaxation mode the work of gravity on each material
+  // also goes in its ccmat::total_material_energy.
+  namespace ccmat = cell_variables::cell_averaged::mat;
+  std::vector<std::string> dudt_vars = {ccbulk::momentum::name(),
+                                        ccbulk::total_material_energy::name()};
+  if (Closure::RelaxationMode(pin))
+    dudt_vars.push_back(ccmat::total_material_energy::name());
+  gravity->RegisterMeshDataSubset("dudt",
+                                  RiotUtils::MakePackageDudtRequirements(dudt_vars));
 
   return gravity;
 }
@@ -88,6 +94,29 @@ TaskStatus CalculateGravitySource(MeshData<Real> *state, MeshData<Real> *src) {
               pv_state(ccbulk::rho(), kji) * pv_state(ccbulk::velocity(gdim), kji) * gacc;
         });
       });
+
+  // relaxation mode: the work rhobar_m v.g on each material (doc sec. eq-carried), which
+  // Closure::AddMaterialEnergySources adds to E_m.  It sums to the bulk rho v.g above.
+  if (Closure::RelaxationMode(state->GetParentPointer())) {
+    namespace ccmat = cell_variables::cell_averaged::mat;
+    auto vm = riot::MakePack<ccmat::rho, ccbulk::velocity>(state);
+    auto vmsrc = riot::MakePack<ccmat::total_material_energy>(src);
+    using ltm = RiotUtils::LoopType<LoopConstraint::NoGhost>;
+    auto idx_m = ltm::GetIndexSpace(IndexDomain::interior, 0, vm.GetNBlocks(), state,
+                                    parthenon::TopologicalElement::CC);
+    RiotLoop::outer(
+        idx_m, KOKKOS_LAMBDA(const ltm::idx_range_t &idx_range, const int b) {
+          const int nmat = vm.GetSize(b, ccmat::rho());
+          RiotLoop::inner(idx_range, [&](const auto kji) {
+            const auto [k, j, i] = idx_range.GetKJI(kji);
+            const Real vg = vm(b, ccbulk::velocity(gdim), k, j, i) * gacc;
+            for (int m = 0; m < nmat; m++) {
+              vmsrc(b, ccmat::total_material_energy(m), k, j, i) =
+                  vm(b, ccmat::rho(m), k, j, i) * vg;
+            }
+          });
+        });
+  }
 
   return TaskStatus::complete;
 

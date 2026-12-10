@@ -16,6 +16,11 @@
 set (SRC_LIST
   # alphabetical
 
+  closure/closure.cpp
+  closure/closure.hpp
+  closure/relaxation.cpp
+  closure/relaxation.hpp
+
   diagnostics/diagnostics.cpp
   diagnostics/diagnostics.hpp
   diagnostics/doubleshell.cpp

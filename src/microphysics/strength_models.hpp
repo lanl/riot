@@ -28,10 +28,12 @@ namespace Strength {
 enum class stress_model { epp, invalid };
 
 //----------------------------------------------------------------------------------------
-//! \fn  Real Strength::radial_return
-//! \brief
+//! \fn  void Strength::radial_return
+//! \brief Scale the deviatoric stress back onto the yield surface at fixed energy: the
+//!        plastic work is already in the internal energy through the stress work of the
+//!        energy flux (Wilkins 1963; Maire et al. 2013).
 template <typename T, class... Args>
-KOKKOS_INLINE_FUNCTION Real radial_return(Real &sxx, Real &sxy, Real &sxz, Real &syy,
+KOKKOS_INLINE_FUNCTION void radial_return(Real &sxx, Real &sxy, Real &sxz, Real &syy,
                                           Real &syz, Real &eps, T &model, Real &j2,
                                           Args &&...args) {
   const Real szz = -sxx - syy;
@@ -50,7 +52,7 @@ KOKKOS_INLINE_FUNCTION Real radial_return(Real &sxx, Real &sxy, Real &sxz, Real 
   // yield function
   Real yield_func = (2.0 / 3.0) * Y * Y / (sdots + 1.e-16);
   // return if the stress is inside the yield surface
-  if (yield_func >= 1) return 0.0;
+  if (yield_func >= 1) return;
 
   // correction factor
   Real f = yield_func;
@@ -72,10 +74,7 @@ KOKKOS_INLINE_FUNCTION Real radial_return(Real &sxx, Real &sxy, Real &sxz, Real 
   const Real delta_eps = eps_fact * (f / (G + 1.e-16)) * std::sqrt(sdots / 6.0);
   eps += delta_eps;
 
-  // plastic work source term
   eps *= eps_fact;
-  const Real deltaW = eps_fact * (f * sdots / (2.0 * G + 1.e-16));
-  return deltaW;
 }
 
 template <typename T>

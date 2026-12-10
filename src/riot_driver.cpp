@@ -29,6 +29,7 @@
 #include <solvers/solver_base.hpp>
 
 // Local Includes
+#include "closure/closure.hpp"
 #include "gravity/gravity.hpp"
 #include "hydro/hydro.hpp"
 #include "ionization/ionization.hpp"
@@ -112,6 +113,7 @@ RiotDriver::RiotDriver(ParameterInput *pin, ApplicationInput *app_in, Mesh *pm)
   sparse_dealloc = riot_pkg->Param<bool>("sparse_dealloc");
   use_general_pte = (do_hydro) ? mat_pkg->Param<bool>("use_general_pte") : false;
   do_mhd = (do_hydro) ? hydro_pkg->Param<bool>("do_mhd") : false;
+  relaxation_closure = do_hydro && Closure::RelaxationMode(pm);
 }
 
 //----------------------------------------------------------------------------------------
@@ -174,7 +176,9 @@ TaskCollection RiotDriver::RiotStepTasks() {
   // Return empty TaskCollection if hydro disabled
   if (!(do_hydro)) return tc;
 
-  if (fixed_fluid && do_lasers)
+  if (fixed_fluid && relaxation_closure)
+    return FixedFluidRelaxationTasks();
+  else if (fixed_fluid && do_lasers)
     return Laser::LaserDepositionTasks(pmesh, integrator->dt);
   else if (fixed_fluid)
     return tc;
@@ -327,17 +331,62 @@ TaskCollection RiotDriver::RiotStepTasks() {
         const auto &uids = pkg->GetAllMeshDataSubsets().at("dudt").GetUids();
         dudt_args.emplace_back(smd, uids);
       }
-      auto update = tl.AddTask(hydro_flx | mix_flx | set_flx | geom_source |
-                                   strength_source | gravity_source | plugin_sources |
-                                   mix_source | tn_shared_source | ionization_source,
-                               sparse_update::UpdateToNextStage, mu0.get(), mu1.get(),
-                               gam0, gam1, beta * dt, dudt_args);
-
+      const auto update_deps = hydro_flx | mix_flx | set_flx | geom_source |
+                               strength_source | gravity_source | plugin_sources |
+                               mix_source | tn_shared_source | ionization_source;
       // constrained-transport update of the face magnetic field
       auto update_b = none;
       if (do_mhd) {
         update_b = tl.AddTask(ct_emf | set_flx, Hydro::UpdateFaceFields, mu0.get(),
                               mu1.get(), gam0, gam1, beta * dt);
+      }
+
+      // the material state of relaxation mode, which UpdateToNextStage skips, from the
+      // stage state (so before UpdateToNextStage)
+      auto update_mat = none;
+      if (relaxation_closure) {
+        update_mat = tl.AddTask(update_deps, Closure::UpdateMaterialState, mu0.get(),
+                                mu1.get(), gam0, gam1, beta * dt);
+      }
+      auto update = tl.AddTask(update_deps | update_mat, sparse_update::UpdateToNextStage,
+                               mu0.get(), mu1.get(), gam0, gam1, beta * dt, dudt_args);
+      if (relaxation_closure) {
+        update_mat = update;
+        // the TN energy sources, which UpdateToNextStage gives only rhobar_m and the bulk
+        if (do_tn) {
+          update_mat = tl.AddTask(
+              update_mat, Closure::AddMaterialSources, mu0.get(),
+              RiotUtils::GetOrAddSubsetPartition(pmesh, tn_pkg, "dudt", i).get(),
+              beta * dt);
+        }
+        // the work of gravity on each material
+        if (do_gravity) {
+          update_mat = tl.AddTask(
+              update_mat, Closure::AddMaterialEnergySources, mu0.get(),
+              RiotUtils::GetOrAddSubsetPartition(pmesh, gravity_pkg, "dudt", i).get(),
+              beta * dt);
+        }
+        // the deviatoric work moved between the materials
+        if (do_strength) {
+          update_mat = tl.AddTask(
+              update_mat, Closure::AddMaterialEnergySources, mu0.get(),
+              RiotUtils::GetOrAddSubsetPartition(pmesh, strength_pkg, "dudt", i).get(),
+              beta * dt);
+        }
+        // the laser deposition, shared by the electrons and ions of the materials
+        if (do_lasers) {
+          update_mat = tl.AddTask(
+              update_mat, Ionization::AddSourcesToMaterials, mu0.get(),
+              RiotUtils::GetOrAddSubsetPartition(pmesh, laser_pkg, "dudt", i).get(),
+              beta * dt);
+        }
+        // the work of the Lorentz force, from the updated field
+        if (do_mhd) {
+          update_mat =
+              tl.AddTask(update_mat | update_b, Closure::AddMagneticWork, mu0.get());
+        }
+        update_mat =
+            tl.AddTask(update_mat, Closure::AccumulateCellDelta, mu0.get(), mu1.get());
       }
 
       // Set maximum signal speeds
@@ -373,9 +422,21 @@ TaskCollection RiotDriver::RiotStepTasks() {
                        mu0.get(), IndexDomain::interior);
       }
 
-      // set initial guesses for volume fractions for general PTE
+      // relax the material state toward p* and T* (nothing to do in pte mode)
+      auto relax = none;
+      if (relaxation_closure) {
+        relax =
+            tl.AddTask(update | update_mat | radial_return | electron_entropy_to_energy,
+                       Closure::RelaxationTask, mu0.get(), beta * dt,
+                       Closure::Stage{dt, gam0, gam1, integrator->c[stage - 1],
+                                      stage < integrator->nstages ? integrator->c[stage]
+                                                                  : Real(1.0)});
+      }
+
+      // set initial guesses for volume fractions for general PTE.  In relaxation mode
+      // the volume fractions are evolved.
       auto set_vfrac = none;
-      if (use_general_pte) {
+      if (use_general_pte && !relaxation_closure) {
         // need to get an initial guess for volume fractions
         set_vfrac = tl.AddTask(update | radial_return | electron_entropy_to_energy,
                                Hydro::GuessCellVolumeFractions, mu0.get());
@@ -383,7 +444,7 @@ TaskCollection RiotDriver::RiotStepTasks() {
 
       // set required fields before communication
       auto int_derived = tl.AddTask(update | update_b | radial_return |
-                                        electron_entropy_to_energy | set_vfrac,
+                                        electron_entropy_to_energy | set_vfrac | relax,
                                     PreCommFillDerived<MeshData<Real>>, mu0.get());
 
       // communicate boundaries
@@ -395,6 +456,38 @@ TaskCollection RiotDriver::RiotStepTasks() {
     } // npartitions
   } // nstages
 
+  return tc;
+}
+
+//----------------------------------------------------------------------------------------
+//! \fn  TaskCollection RiotDriver::FixedFluidRelaxationTasks
+//! \brief relaxation mode on a fixed fluid: the step is the relaxation of the material
+//! state alone (after the laser deposition), over one stage from the start of the step,
+//! at the exact rate
+TaskCollection RiotDriver::FixedFluidRelaxationTasks() {
+  using namespace ::parthenon::Update;
+  namespace mdname = container_names;
+  TaskCollection tc;
+  TaskID none(0);
+  const Real dt = integrator->dt;
+  const int num_partitions = pmesh->DefaultNumPartitions();
+  auto &tr = tc.AddRegion(num_partitions);
+  for (int i = 0; i < num_partitions; i++) {
+    auto &tl = tr[i];
+    auto &mu0 = RiotUtils::GetOrAddPartition(pmesh, mdname::u0, i);
+    // the laser deposition (Laser::LaserDepositionTasks), then its share in E_m
+    auto laser = none;
+    if (do_lasers) {
+      laser = tl.AddTask(none, Laser::UpdateMatEnergy, mu0.get(), dt);
+      laser = tl.AddTask(laser, Ionization::AddElectronEnergyToMaterials, mu0.get(), dt);
+    }
+    auto relax = tl.AddTask(laser, Closure::RelaxationTask, mu0.get(), dt,
+                            Closure::Stage{dt, 1.0, 0.0, 0.0, 1.0});
+    auto int_derived = tl.AddTask(relax, PreCommFillDerived<MeshData<Real>>, mu0.get());
+    auto set_bc =
+        parthenon::AddBoundaryExchangeTasks(int_derived, tl, mu0, pmesh->multilevel);
+    tl.AddTask(set_bc, FillDerived<MeshData<Real>>, mu0.get());
+  }
   return tc;
 }
 

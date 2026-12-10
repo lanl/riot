@@ -40,6 +40,7 @@
 #endif
 
 // other Riot includes
+#include "closure/closure.hpp"
 #include "microphysics/eos_riot.hpp"
 #include "microphysics/opacity_models.hpp"
 #include "microphysics/strength_models.hpp"
@@ -174,6 +175,7 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
 
   // Material Density
   // TODO(JCD): how should these thresholds really be set?
+  const bool relaxation = Closure::RelaxationMode(pin);
   Metadata m = Metadata({Metadata::Cell, Metadata::Independent, Metadata::Intensive,
                          Metadata::Conserved, Metadata::Sparse, Metadata::FillGhost,
                          Metadata::WithFluxes, MetadataKinematicAdvected});
@@ -181,10 +183,18 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
   m.SetSparseThresholds(1.e-30, 1.e-32, 0.0);
   auto ccmat_rho = SparsePool::Make<ccmat::rho>(m, control_field);
 
-  // Material Volume Fraction
-  m = Metadata({Metadata::Cell, Metadata::Intensive, Metadata::Sparse, Metadata::Derived,
-                Metadata::OneCopy, Metadata::FillGhost, Metadata::ForceRemeshComm,
-                Metadata::Restart});
+  // Material Volume Fraction: derived from the PTE closure in pte mode, and alpha_m of
+  // the evolved material state in relaxation mode
+  if (relaxation) {
+    m = Metadata({Metadata::Cell, Metadata::Independent, Metadata::Intensive,
+                  Metadata::Conserved, Metadata::Sparse, Metadata::FillGhost,
+                  Metadata::WithFluxes, Metadata::Restart,
+                  Metadata::GetOrAddFlag(riot::metadata::ClosureUpdate)});
+  } else {
+    m = Metadata({Metadata::Cell, Metadata::Intensive, Metadata::Sparse,
+                  Metadata::Derived, Metadata::OneCopy, Metadata::FillGhost,
+                  Metadata::ForceRemeshComm, Metadata::Restart});
+  }
   m.SetSparseThresholds(0.0, 0.0, 0.0);
   auto ccmat_volume_fraction = SparsePool::Make<ccmat::volume_fraction>(m, control_field);
 
@@ -405,6 +415,8 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
   bool use_general_pte = pin->GetOrAddBoolean(
       "materials", "use_general_pte", false,
       "Force the full PTE solver, even if an analytic (ideal gas) solver will do.");
+  // relaxation mode projects onto PTE with the full solver (Closure::Relax)
+  if (Closure::RelaxationMode(pin)) use_general_pte = true;
   const bool do_ionization = pin->GetBoolean("physics", "ionization");
   const bool do_tn = pin->GetOrAddBoolean("physics", "tn", false);
   const bool do_thinc = pin->GetBoolean("physics", "thinc");

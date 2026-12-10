@@ -15,6 +15,10 @@
 // This file was made in part with generative AI.
 
 #include <algorithm>
+#include <cctype>
+#include <set>
+#include <string>
+#include <vector>
 
 #include <kokkos_abstraction.hpp>
 #include <parthenon/package.hpp>
@@ -134,6 +138,22 @@ SumTermsHelper(const IndexRangeType &idx_range, const int b, const PackView_t up
     }
   }
 }
+
+//----------------------------------------------------------------------------------------
+//! \fn  std::string sparse_update::impl::ExcludeRegex
+//! \brief Regex matching every variable label except the internal fluxes and labels
+inline std::string ExcludeRegex(const std::vector<std::string> &labels) {
+  std::string alt;
+  for (const auto &label : labels) {
+    if (!alt.empty()) alt += "|";
+    for (const char ch : label) {
+      if (!std::isalnum(static_cast<unsigned char>(ch)) && ch != '_') alt += '\\';
+      alt += ch;
+    }
+  }
+  return "^(?!(" + parthenon::internal_fluxname + parthenon::internal_varname_seperator +
+         "|(" + alt + ")$)).+";
+}
 } // namespace impl
 
 //----------------------------------------------------------------------------------------
@@ -162,15 +182,43 @@ inline TaskStatus UpdateToNextStage(MeshData<Real> *umd, MeshData<Real> *u0md,
                  : Metadata::WithFluxes,
        Metadata::Cell});
 
-  // make packs for the full state vector
-  auto desc = parthenon::MakePackDescriptor<any>(umd, flags, {PDOpt::WithFluxes});
+  // make packs for the full state vector, less the ClosureUpdate fields, which have their
+  // own update
+  using desc_t = typename parthenon::SparsePack<any>::Descriptor;
+  std::vector<std::string> closure_fields;
+  if (Metadata::FlagNameExists(riot::metadata::ClosureUpdate)) {
+    closure_fields = pm->GetVariableNames(
+        Metadata::FlagCollection(Metadata::GetUserFlag(riot::metadata::ClosureUpdate)));
+  }
+  const desc_t desc =
+      closure_fields.empty()
+          ? parthenon::MakePackDescriptor<any>(umd, flags, {PDOpt::WithFluxes})
+          : desc_t(static_cast<parthenon::impl::PackDescriptor>(
+                parthenon::MakePackDescriptor(umd, {impl::ExcludeRegex(closure_fields)},
+                                              {true}, flags, {PDOpt::WithFluxes})));
   auto v = riot::GetPack(desc, umd);
   const auto v0 = riot::GetPack(desc, u0md);
   if (v.GetNBlocks() == 0) return TaskStatus::complete;
 
   auto delta = riot::MakePack<ccbulk::cell_delta>(umd);
 
-  auto pack_data = impl::MakeDudtPacks(umd, kinematic ? dudt_vec_t{} : dudt_array);
+  // and less the sources of the ClosureUpdate fields, which their own update applies
+  dudt_vec_t dudt_closure;
+  if (!closure_fields.empty() && !kinematic) {
+    std::set<Uid_t> skip;
+    for (const auto &label : closure_fields) {
+      skip.insert(parthenon::Variable<Real>::GetUniqueID(label));
+    }
+    dudt_closure = dudt_array;
+    for (auto &[smd, uids] : dudt_closure) {
+      uids.erase(std::remove_if(uids.begin(), uids.end(),
+                                [&](const Uid_t uid) { return skip.count(uid) > 0; }),
+                 uids.end());
+    }
+  }
+  auto pack_data = impl::MakeDudtPacks(
+      umd,
+      kinematic ? dudt_vec_t{} : (closure_fields.empty() ? dudt_array : dudt_closure));
   auto upacks = std::get<0>(pack_data);
   auto dudt_packs = std::get<1>(pack_data);
   const int num_dudt = std::get<2>(pack_data);

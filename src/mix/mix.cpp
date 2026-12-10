@@ -163,12 +163,14 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
     nummat++;
   }
   mix->AddSparsePool(diffusive_flux);
-  // Source term dU/dt variables: all independent, non-operator-split fields.
+  // Source term dU/dt variables: all independent, non-operator-split fields, less the
+  // material state of relaxation mode, which the mix sources do not touch
   using FC_t = Metadata::FlagCollection;
   auto op_split = Metadata::GetOrAddFlag(riot::metadata::OperatorSplit);
-  mix->RegisterMeshDataSubset("dudt",
-                              RiotUtils::MakePackageDudtRequirements(
-                                  {}, FC_t({Metadata::Independent}) - FC_t({op_split})));
+  auto closure_update = Metadata::GetOrAddFlag(riot::metadata::ClosureUpdate);
+  mix->RegisterMeshDataSubset(
+      "dudt", RiotUtils::MakePackageDudtRequirements(
+                  {}, FC_t({Metadata::Independent}) - FC_t({op_split, closure_update})));
   return mix;
 }
 
@@ -571,6 +573,33 @@ void ComputeViscousFluxesAlongDir(MeshData<Real> *md, const VPack &v,
             return fv(ccbulk::total_material_energy(), kji);
           });
           idx_range.TeamBarrier();
+
+          // Relaxation mode: material m drifts at J_m / rhobar_m, so it carries its
+          // volume J_m / rho_m (rho_m of the donor cell) and its energy, the enthalpy
+          // term above plus ke J_m.  The material energy fluxes then sum to the bulk
+          // one (sum_m J_m = 0), and the work flux of UpdateMaterialState omits them.
+          if (v.GetSize(b, ccmat::total_material_energy()) > 0) {
+            auto fvm = RiotLoop::make_sparse_flux_pack_view(idx_range, v, DIR, m);
+            const Real c = 1.0 / bhr.sigma_c();
+            RiotLoop::inner(idx_range, [&](const auto kji) {
+              const auto kL = kji - delta;
+              const Real J = pvm(face, fm::diffusive_fluxes(), kji);
+              const Real rho_up = (J >= 0.0) ? pvm(cm::rho(), kL) : pvm(cm::rho(), kji);
+              auto ke = [&](const auto idx) {
+                Real k2 = 0.0;
+                for (int d = 0; d < 3; d++) {
+                  k2 += pv(ccbulk::velocity(d), idx) * pv(ccbulk::velocity(d), idx);
+                }
+                return 0.5 * k2;
+              };
+              const Real enthalpy = (mass_fraction(kL) - mass_fraction(kji)) / dh * 0.5 *
+                                    (Q(kji) + Q(kL)) * c;
+              fvm(ccmat::total_material_energy(), kji) +=
+                  enthalpy + 0.5 * (ke(kL) + ke(kji)) * J;
+              fvm(ccmat::volume_fraction(), kji) += (rho_up > 0.0) ? J / rho_up : 0.0;
+            });
+            idx_range.TeamBarrier();
+          }
         }
       });
 }
@@ -596,10 +625,13 @@ TaskStatus ComputeViscousFluxes(MeshData<Real> *md) {
   // ComputeAnonFluxes consumes it. cm::pressure/cm::sie/cm::rho are the intrinsic
   // (per-material-volume) thermodynamic quantities; ccmat::rho is the partial
   // (per-cell-volume) conserved density used to form mass fractions.
-  auto v = riot::MakePack<ccbulk::rho, ccmat::rho, cm::rho, cm::pressure, cm::sie,
-                          ccbulk::reynolds_stress, ccbulk::bhr_ST,
-                          ccbulk::total_material_energy, fm::diffusive_fluxes>(md, matids,
-                                                                               opts);
+  // In relaxation mode the material volume and energy fluxes also take the diffusive
+  // terms; ccmat::total_material_energy is empty in pte mode
+  auto v = riot::MakePack<
+      ccbulk::rho, ccmat::rho, cm::rho, cm::pressure, cm::sie, ccbulk::reynolds_stress,
+      ccbulk::bhr_ST, ccbulk::total_material_energy, fm::diffusive_fluxes,
+      ccmat::volume_fraction, ccmat::total_material_energy, ccbulk::velocity>(md, matids,
+                                                                              opts);
 
   if (v.GetNBlocks() == 0) return TaskStatus::complete;
   const int ndim = pm->ndim;

@@ -13,6 +13,7 @@
 // This file was made in part with generative AI.
 
 // Local Includes
+#include "closure/closure.hpp"
 #include "diagnostics/diagnostics.hpp"
 #include "gravity/gravity.hpp"
 #include "hydro/hydro.hpp"
@@ -200,6 +201,7 @@ Packages_t RiotDriver::ProcessPackages(std::unique_ptr<ParameterInput> &pin) {
   if (do_hydro) {
     auto mat_pkg = Materials::Initialize(pin.get());
     packages.Add(mat_pkg);
+    packages.Add(Closure::Initialize(pin.get(), mat_pkg.get()));
     if (do_thinc) packages.Add(THINC::Initialize(pin.get()));
     packages.Add(Hydro::Initialize(pin.get(), mat_pkg.get()));
   }

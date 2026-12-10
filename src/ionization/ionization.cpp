@@ -23,6 +23,7 @@
 
 #include <singularity-eos/eos/eos.hpp>
 
+#include "closure/closure.hpp"
 #include "hydro/hydro.hpp"
 #include "ionization.hpp"
 #include "ionization_base.hpp"
@@ -340,13 +341,16 @@ TaskStatus ElectronIonEquilibration(MeshData<Real> *md, Real dt) {
                           ccbulk::electron_temperature, ccbulk::temperature,
                           ccbulk::electron_number_density, cm::ionization_zbar,
                           ccbulk::electron_internal_energy, ccmat::internal_energy,
-                          ccbulk::internal_energy, ccmat::volume_fraction>(md);
+                          ccbulk::internal_energy, ccmat::volume_fraction,
+                          ccmat::total_material_energy, cm::temperature>(md);
 
   const int nblocks = v.GetNBlocks();
   if (nblocks == 0) return TaskStatus::complete;
 
   CoulombLogarithmKind logKind = ParseCoulombLogarithmKind(coulomb_logarithm);
   bool is_constant = (electron_ion_coupling_model == "constant");
+  // relaxation mode: each material's ions couple to the electrons
+  const bool material_state = Closure::RelaxationMode(pm);
 
   using lt = RiotUtils::LoopType<>;
   auto idx_space = lt::GetIndexSpace(IndexDomain::interior, 0, nblocks, md,
@@ -359,8 +363,15 @@ TaskStatus ElectronIonEquilibration(MeshData<Real> *md, Real dt) {
 
         RiotLoop::inner(idx_range, [&](const int k, const int j, const int i) {
           RiotEOS::LambdaIndexerMulti<decltype(v)> lambda(v, b, k, j, i);
-          ElectronIonEquilibrationOne(ion_eos, electron_eos, eos_map, lambda, dt,
-                                      is_constant, tau_ei_const, logKind, v, b, k, j, i);
+          if (material_state) {
+            ElectronIonEquilibrationMaterials(ion_eos, electron_eos, eos_map, lambda, dt,
+                                              is_constant, tau_ei_const, logKind, v, b, k,
+                                              j, i);
+          } else {
+            ElectronIonEquilibrationOne(ion_eos, electron_eos, eos_map, lambda, dt,
+                                        is_constant, tau_ei_const, logKind, v, b, k, j,
+                                        i);
+          }
         });
       });
 
@@ -465,6 +476,84 @@ void ComputeFreeElectronNumberDensity(MeshData<Real> *md) {
       });
 
 } // ComputeFreeElectronNumberDensity
+
+namespace {
+// Relaxation mode: calls SplitEnergyToMaterials in every interior cell of md, with the
+// electron and ion energies get(b, k, j, i) returns
+template <typename Get_t>
+TaskStatus SplitToMaterials(MeshData<Real> *md, const Get_t &get) {
+  namespace ccbulk = cell_variables::cell_averaged::bulk;
+  namespace ccmat = cell_variables::cell_averaged::mat;
+  namespace cm = cell_variables::material_averaged;
+  auto pm = md->GetParentPointer();
+  auto &materials = pm->packages.Get("materials");
+  const auto &electron_eos = materials->Param<RiotEOS::EOS_Array_t>("d.d.electron_EOS");
+  const auto &eos_from_matid =
+      materials->Param<parthenon::ParArray1D<int>>("d.EOS_from_matid");
+  const auto &nphase = materials->Param<parthenon::ParArray1D<int>>("d.nphase");
+
+  auto v = riot::MakePack<cm::rho, cm::lr_cache, cm::lT_cache, cm::ionization_zbar,
+                          cm::specific_heat, ccmat::rho, ccmat::total_material_energy,
+                          ccbulk::electron_temperature>(md);
+  const int nblocks = v.GetNBlocks();
+  if (nblocks == 0) return TaskStatus::complete;
+
+  using lt = RiotUtils::LoopType<>;
+  auto idx_space = lt::GetIndexSpace(IndexDomain::interior, 0, nblocks, md,
+                                     parthenon::TopologicalElement::CC);
+  RiotLoop::outer(
+      idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
+        const int nmat = v.GetSize(b, ccmat::rho());
+        std::array<int, MAX_MATERIALS> eos_map;
+        RiotEOS::FillEosMap<ccmat::rho>(v, b, nmat, eos_from_matid, nphase, eos_map);
+        RiotLoop::inner(idx_range, [&](const int k, const int j, const int i) {
+          RiotEOS::LambdaIndexerMulti<decltype(v)> lambda(v, b, k, j, i);
+          const auto de = get(b, k, j, i);
+          SplitEnergyToMaterials(electron_eos, eos_map, lambda, de.first, de.second, v, b,
+                                 k, j, i);
+        });
+      });
+  return TaskStatus::complete;
+}
+} // namespace
+
+//----------------------------------------------------------------------------------------
+//! \fn  TaskStatus Ionization::AddSourcesToMaterials
+//! \brief Relaxation mode: adds beta dt times a package's dudt energy sources to E_m,
+//! after UpdateToNextStage.  The dudt ccbulk::electron_internal_energy goes to the
+//! electrons, and the rest of the dudt ccbulk::total_material_energy to the ions.
+TaskStatus AddSourcesToMaterials(MeshData<Real> *md, MeshData<Real> *src,
+                                 const Real beta_dt) {
+  namespace ccbulk = cell_variables::cell_averaged::bulk;
+  auto vs =
+      riot::MakePack<ccbulk::total_material_energy, ccbulk::electron_internal_energy>(
+          src);
+  if (md->NumBlocks() == 0) return TaskStatus::complete;
+  PARTHENON_REQUIRE(vs.GetNBlocks() == md->NumBlocks(),
+                    "AddSourcesToMaterials: source pack does not match the state");
+  return SplitToMaterials(
+      md, KOKKOS_LAMBDA(const int b, const int k, const int j, const int i) {
+        const Real de_e = beta_dt * vs(b, ccbulk::electron_internal_energy(), k, j, i);
+        const Real de = beta_dt * vs(b, ccbulk::total_material_energy(), k, j, i);
+        return Kokkos::pair<Real, Real>(de_e, de - de_e);
+      });
+}
+
+//----------------------------------------------------------------------------------------
+//! \fn  TaskStatus Ionization::AddElectronEnergyToMaterials
+//! \brief Relaxation mode on a fixed fluid: adds the laser deposition dt
+//! ccbulk::laser_deposition, which Laser::UpdateMatEnergy gives to u_e and the bulk
+//! energy, to E_m through the electrons
+TaskStatus AddElectronEnergyToMaterials(MeshData<Real> *md, const Real dt) {
+  namespace ccbulk = cell_variables::cell_averaged::bulk;
+  auto vs = riot::MakePack<ccbulk::laser_deposition>(md);
+  if (vs.GetNBlocks() == 0) return TaskStatus::complete;
+  return SplitToMaterials(
+      md, KOKKOS_LAMBDA(const int b, const int k, const int j, const int i) {
+        return Kokkos::pair<Real, Real>(dt * vs(b, ccbulk::laser_deposition(), k, j, i),
+                                        0.0);
+      });
+}
 
 //----------------------------------------------------------------------------------------
 //! \fn  TaskStatus Ionization::CalculateElectronPDVWork
@@ -1124,8 +1213,10 @@ TaskStatus UpdateStateFromConduction(MeshData<Real> *md_base, MeshData<Real> *md
                      cm::ionization_zbar, ccmat::volume_fraction,
                      ccbulk::total_material_energy, ccbulk::electron_internal_energy,
                      Ionization::delta, Ionization::temperature_old,
-                     Ionization::temp_tstep_criterion>(md_base);
+                     Ionization::temp_tstep_criterion, ccmat::total_material_energy>(
+          md_base);
   const int nblocks = v.GetNBlocks();
+  const bool material_state = Closure::RelaxationMode(pm);
 
   using lt = RiotUtils::LoopType<>;
   auto idx_space = lt::GetIndexSpace(IndexDomain::entire, 0, nblocks, md_base, TE::CC);
@@ -1153,6 +1244,11 @@ TaskStatus UpdateStateFromConduction(MeshData<Real> *md_base, MeshData<Real> *md
                   eose.SpecificHeatFromDensityTemperature(rhom, tele, lambda[m]);
 
               rhocve_sum += fvm * rhom * cvem;
+              // relaxation mode: E_m changes by its share of the electron energy change
+              if (material_state) {
+                v_base(b, ccmat::total_material_energy(m), k, j, i) -=
+                    fvm * rhom * cvem * delta;
+              }
             }
             tele -= delta;
             const Real dE = -rhocve_sum * delta;
@@ -1192,6 +1288,11 @@ TaskStatus UpdateStateFromConduction(MeshData<Real> *md_base, MeshData<Real> *md
                   eosi.SpecificHeatFromDensityTemperature(rhom, tion, lambda[m]);
 
               rhocvi_sum += fvm * rhom * cvim;
+              // relaxation mode: every material's ion temperature moves by delta
+              if (material_state) {
+                v_base(b, ccmat::total_material_energy(m), k, j, i) -=
+                    fvm * rhom * cvim * delta;
+              }
             }
             tion -= delta;
             const Real dE = -rhocvi_sum * delta;

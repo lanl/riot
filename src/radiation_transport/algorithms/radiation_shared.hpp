@@ -22,6 +22,7 @@
 #include <vector>
 
 // Parthenon headers
+#include "closure/closure.hpp"
 #include "radiation_transport/angular_grids/geodesic_grid.hpp"
 #include "radiation_transport/angular_grids/latlon_grid.hpp"
 #include "radiation_transport/transport_utils/transport_utils.hpp"
@@ -311,6 +312,37 @@ inline SharedParams AddSharedParams(ParameterInput *pin, StateDescriptor *materi
   shared.nangles = ConfigOption::AddAngularMesh(pin, params);
   shared.ngroups = ConfigOption::AddGroupStructure(materials, params);
   return shared;
+}
+
+//----------------------------------------------------------------------------------------
+//! \fn void AddMaterialFields
+//! \brief relaxation mode (see Closure::RelaxationMode): every material absorbs and emits
+//! at its own temperature.  Registers the part of the cell absorption opacity from each
+//! material, ccmat::rad_absorption, and the material temperatures of the local solve,
+//! cm::rad_temperature.
+inline void AddMaterialFields(ParameterInput *pin, StateDescriptor *materials,
+                              StateDescriptor *pkg, const int ngroups) {
+  namespace ccmat = cell_variables::cell_averaged::mat;
+  namespace cm = cell_variables::material_averaged;
+  using parthenon::SparsePool;
+  Params &params = pkg->AllParams();
+  if (!Closure::RelaxationMode(pin)) return;
+
+  // The material opacities are evaluated, so they cannot be fixed by the pgen
+  PARTHENON_REQUIRE_THROWS(!params.Get<bool>("fixed_pgen_opac"),
+                           "Radiation: fixed_pgen_opac is not supported in relaxation "
+                           "mode");
+  Metadata m({Metadata::Cell, Metadata::Derived, Metadata::OneCopy, Metadata::Sparse},
+             std::vector<int>({ngroups}));
+  auto rad_absorption = SparsePool::Make<ccmat::rad_absorption>(m, ccmat::rho::name());
+  m = Metadata({Metadata::Cell, Metadata::Derived, Metadata::OneCopy, Metadata::Sparse});
+  auto rad_temperature = SparsePool::Make<cm::rad_temperature>(m, ccmat::rho::name());
+  for (const int matid : materials->Param<std::vector<int>>("matids")) {
+    rad_absorption.Add(matid, std::vector<int>{ngroups});
+    rad_temperature.Add(matid);
+  }
+  pkg->AddSparsePool(rad_absorption);
+  pkg->AddSparsePool(rad_temperature);
 }
 
 } // namespace RadiationShared
