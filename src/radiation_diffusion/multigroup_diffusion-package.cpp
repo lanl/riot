@@ -460,22 +460,26 @@ MultiGroup<temperature>::Initialize(ParameterInput *pin, StateDescriptor *materi
     PARTHENON_REQUIRE_THROWS(local_nriter == 0, "diffusion: local_nriter > 0 is not "
                                                 "supported in relaxation mode");
     Metadata m({Metadata::Cell, Metadata::Derived, Metadata::OneCopy, Metadata::Sparse,
-                OperatorSplit},
-               sol_shape);
-    auto rad_sigma = SparsePool::Make<ccmat::rad_sigma>(m, ccmat::rho::name());
-    m = Metadata({Metadata::Cell, Metadata::Derived, Metadata::OneCopy, Metadata::Sparse,
-                  OperatorSplit});
+                OperatorSplit});
+    const auto &matids = materials->Param<std::vector<int>>("matids");
     auto material_temperature =
         SparsePool::Make<MultiGroupVars::material_temperature>(m, ccmat::rho::name());
-    auto rad_dT = SparsePool::Make<MultiGroupVars::rad_dT>(m, ccmat::rho::name());
-    for (const int matid : materials->Param<std::vector<int>>("matids")) {
-      rad_sigma.Add(matid, sol_shape);
+    for (const int matid : matids)
       material_temperature.Add(matid);
-      rad_dT.Add(matid);
-    }
-    pkg->AddSparsePool(rad_sigma);
     pkg->AddSparsePool(material_temperature);
-    pkg->AddSparsePool(rad_dT);
+    if (update_temperature) {
+      auto rad_dT = SparsePool::Make<MultiGroupVars::rad_dT>(m, ccmat::rho::name());
+      m = Metadata({Metadata::Cell, Metadata::Derived, Metadata::OneCopy,
+                    Metadata::Sparse, OperatorSplit},
+                   sol_shape);
+      auto rad_sigma = SparsePool::Make<MultiGroupVars::rad_sigma>(m, ccmat::rho::name());
+      for (const int matid : matids) {
+        rad_dT.Add(matid);
+        rad_sigma.Add(matid, sol_shape);
+      }
+      pkg->AddSparsePool(rad_dT);
+      pkg->AddSparsePool(rad_sigma);
+    }
   }
 
   return pkg;

@@ -455,10 +455,9 @@ TaskCollection RiotDriver::RiotStepTasks() {
 
       auto relax = none;
       if (do_relaxation_closure) {
-        relax =
-            tl.AddTask(update | update_mat | radial_return | electron_entropy_to_energy,
-                       Closure::RelaxationTask, mu0.get(), beta * dt,
-                       Closure::MakeStage(*integrator, stage));
+        relax = tl.AddTask(
+            update | update_mat | radial_return | electron_entropy_to_energy,
+            Closure::RelaxationTask, mu0.get(), Closure::MakeStage(*integrator, stage));
       }
 
       // set initial guesses for volume fractions for general PTE

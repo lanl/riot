@@ -318,7 +318,7 @@ inline SharedParams AddSharedParams(ParameterInput *pin, StateDescriptor *materi
 //! \fn void AddMaterialFields
 //! \brief relaxation mode (see Closure::RelaxationMode): every material absorbs and emits
 //! at its own temperature.  Registers the part of the cell absorption opacity from each
-//! material, ccmat::rad_absorption, and the material temperatures of the local solve,
+//! material, ccrad::rad_absorption, and the material temperatures of the local solve,
 //! ccrad::material_temperature.
 inline void AddMaterialFields(ParameterInput *pin, StateDescriptor *materials,
                               StateDescriptor *pkg, const int ngroups) {
@@ -334,7 +334,7 @@ inline void AddMaterialFields(ParameterInput *pin, StateDescriptor *materials,
                            "mode");
   Metadata m({Metadata::Cell, Metadata::Derived, Metadata::OneCopy, Metadata::Sparse},
              std::vector<int>({ngroups}));
-  auto rad_absorption = SparsePool::Make<ccmat::rad_absorption>(m, ccmat::rho::name());
+  auto rad_absorption = SparsePool::Make<ccrad::rad_absorption>(m, ccmat::rho::name());
   m = Metadata({Metadata::Cell, Metadata::Derived, Metadata::OneCopy, Metadata::Sparse});
   auto material_temperature = SparsePool::Make<ccrad::material_temperature>(m, ccmat::rho::name());
   for (const int matid : materials->Param<std::vector<int>>("matids")) {

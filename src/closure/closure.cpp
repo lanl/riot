@@ -103,7 +103,8 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin,
                            "closure: velocity relaxation requires physics/fixed_fluid");
   // Checked without adding the parameter, since hydro tests whether the user set it.
   // MHD always uses hlld.
-  PARTHENON_REQUIRE_THROWS(pin->GetOrAddBoolean("physics", "mhd", false) ||
+  PARTHENON_REQUIRE_THROWS(pin->GetOrAddBoolean("physics", "fixed_fluid", false) ||
+                               pin->GetOrAddBoolean("physics", "mhd", false) ||
                                (pin->DoesParameterExist("hydro", "riemann") &&
                                 pin->GetString("hydro", "riemann") == "chllc"),
                            "closure: relaxation mode requires hydro/riemann = chllc");
@@ -187,16 +188,16 @@ void ApplyPTE(MeshData<Real> *md, IndexDomain domain) {
 //----------------------------------------------------------------------------------------
 //! \fn  TaskStatus Closure::RelaxationTask
 //! \brief Relaxes the material state toward p* and T*.
-TaskStatus RelaxationTask(MeshData<Real> *md, const Real dt, const Stage stage) {
+TaskStatus RelaxationTask(MeshData<Real> *md, const Stage stage) {
   if (!RelaxationMode(md->GetParentPointer())) return TaskStatus::complete;
-  return Relax(md, dt, stage);
+  return Relax(md, stage);
 }
 
 parthenon::TaskCollection
 FixedFluidRelaxationTasks(Mesh *pm, Real dt,
                           std::initializer_list<RiotUtils::FixedFluidTask> sources) {
   auto relax = [](MeshData<Real> *md, Real dt) {
-    return RelaxationTask(md, dt, Stage{dt, 1.0, 0.0, 0.0, 1.0});
+    return RelaxationTask(md, Stage{dt, 1.0, 0.0, 0.0, 1.0});
   };
   return RiotUtils::FixedFluidTasks(pm, riot::container_names::u0, dt, relax, sources);
 }

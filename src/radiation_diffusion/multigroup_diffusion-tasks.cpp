@@ -72,10 +72,9 @@ void UpdateMaterialTemperatures(std::shared_ptr<parthenon::MeshData<Real>> md_u,
   using TE = parthenon::TopologicalElement;
   static const auto desc_u = parthenon::MakePackDescriptor<Egroup>(md_u.get());
   auto pack_u = desc_u.GetPack(md_u.get());
-  static const auto desc_base =
-      parthenon::MakePackDescriptor<ccmat::rho, cm::temperature,
-                                    MultiGroupVars::material_temperature, ccmat::rad_sigma,
-                                    MultiGroupVars::rad_dT, dTc>(md_base.get());
+  static const auto desc_base = parthenon::MakePackDescriptor<
+      ccmat::rho, cm::temperature, MultiGroupVars::material_temperature,
+      MultiGroupVars::rad_sigma, MultiGroupVars::rad_dT, dTc>(md_base.get());
   auto pack_base = desc_base.GetPack(md_base.get());
 
   auto pkg = md_u->GetMeshPointer()->packages.Get("multigroup_diffusion_package");
@@ -98,7 +97,7 @@ void UpdateMaterialTemperatures(std::shared_ptr<parthenon::MeshData<Real>> md_u,
             Real fac = pack_base(b, MultiGroupVars::rad_dT(m), k, j, i);
             for (int g = 0; g < ngroup; ++g) {
               fac += pack_u(b, Egroup(g), k, j, i) *
-                     pack_base(b, ccmat::rad_sigma(ngroup * m + g), k, j, i);
+                     pack_base(b, MultiGroupVars::rad_sigma(ngroup * m + g), k, j, i);
             }
 
             // Treat this as a logarithmic temperature update if it would push the

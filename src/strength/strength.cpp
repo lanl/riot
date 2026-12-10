@@ -177,11 +177,8 @@ TaskStatus CalculateStrengthSource(MeshData<Real> *state, MeshData<Real> *src) {
     auto dvss = riot::MakePack<ccmat::total_material_energy>(src, strength_mats);
     auto idx_s = lt::GetIndexSpace(IndexDomain::interior, 0, nblocks, state,
                                    parthenon::TopologicalElement::CC);
-    idx_s.template AddPerPointScratch<Real>(2);
     RiotLoop::outer(
         idx_s, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
-          auto swork = RiotLoop::GetPerPointScratch<Real>(idx_range);
-          auto rsum = RiotLoop::GetPerPointScratch<Real>(idx_range);
           auto pvs = RiotLoop::make_pack_view(idx_range, vs);
           const int nmat = vs.GetSize(b, ccmat::rho());
           const int nstr = vss.GetSize(b, ccmat::volume_fraction());
@@ -206,28 +203,18 @@ TaskStatus CalculateStrengthSource(MeshData<Real> *state, MeshData<Real> *src) {
           // S:e' and the mixture density
           RiotLoop::inner(idx_range, [&](const auto kji) {
             const auto [k, j, i] = idx_range.GetKJI(kji);
-            swork(kji) = 0.0;
-            rsum(kji) = 0.0;
+            Real swork = 0.0;
+            Real rsum = 0.0;
             for (int s = 0; s < nstr; s++) {
-              swork(kji) += work(s, kji);
+              swork += work(s, kji);
             }
             for (int m = 0; m < nmat; m++) {
-              rsum(kji) += vs(b, ccmat::rho(m), k, j, i);
+              rsum += vs(b, ccmat::rho(m), k, j, i);
             }
-          });
-          idx_range.TeamBarrier();
-
-          // -y_m S:e' on every material, then alpha_m S_m:e' on the strength materials
-          RiotLoop::inner(idx_range, [&](const auto kji) {
-            const auto [k, j, i] = idx_range.GetKJI(kji);
             for (int m = 0; m < nmat; m++) {
               dvs(b, ccmat::total_material_energy(m), k, j, i) =
-                  -vs(b, ccmat::rho(m), k, j, i) / rsum(kji) * swork(kji);
+                  -vs(b, ccmat::rho(m), k, j, i) / rsum * swork;
             }
-          });
-          idx_range.TeamBarrier();
-          RiotLoop::inner(idx_range, [&](const auto kji) {
-            const auto [k, j, i] = idx_range.GetKJI(kji);
             for (int s = 0; s < nstr; s++) {
               dvss(b, ccmat::total_material_energy(s), k, j, i) += work(s, kji);
             }

@@ -841,8 +841,8 @@ AdvancedTemperature(Real &temp, const Real &tbase, const bool &verbose, const Re
 //----------------------------------------------------------------------------------------
 //! \fn  Real MaterialEmissivity
 //! \brief relaxation mode: the emission of a cell whose materials emit at their own
-//! temperatures T_m (ccrad::material_temperature), eps*_g = sum_m sigma_a,m,g eps_g(T_m) /
-//! sigma_a,g with sigma_a,m,g the parts of the cell opacity (ccmat::rad_absorption).  A
+//! temperatures T_m (ccrad::material_temperature), eps*_g = sum_m sigma_a,m,g eps_g(T_m)
+//! / sigma_a,g with sigma_a,m,g the parts of the cell opacity (ccrad::rad_absorption).  A
 //! pure cell emits eps_g(T_m).
 template <typename V1, typename V2>
 KOKKOS_FORCEINLINE_FUNCTION static Real
@@ -869,7 +869,7 @@ MaterialEmissivity(const int gg, const parthenon::ParArray1D<Real> fbnd,
   Real esum = 0.0;
   for (int m = 0; m <= nm1; ++m) {
     if (!(vu(b, ccmat::rho(m), k, j, i) > 0.0)) continue;
-    const Real sigam = vu(b, ccmat::rad_absorption(ngroups * m + gg), k, j, i);
+    const Real sigam = vu(b, ccrad::rad_absorption(ngroups * m + gg), k, j, i);
     esum += sigam *
             Emissivity(gg, vu(b, ccrad::material_temperature(m), k, j, i), fbnd, ngroups, uu);
   }
@@ -982,7 +982,7 @@ AdvancedMaterialTemperatures(const bool &verbose, const Real &tflr,
       const Real &aa3 = vr(b, ccrad::s3(gg), k, j, i);
       Real esum = 0.0;
       for (int s = 0; s < n; ++s) {
-        sig[s] = vu(b, ccmat::rad_absorption(ngroups * mat[s] + gg), k, j, i);
+        sig[s] = vu(b, ccrad::rad_absorption(ngroups * mat[s] + gg), k, j, i);
         emis[s] = Emissivity(gg, temp[s], fbnd, ngroups, uu);
         demis[s] = EmissivityDT(gg, temp[s], emis[s], fbnd, ngroups, uu);
         esum += sig[s] * emis[s];

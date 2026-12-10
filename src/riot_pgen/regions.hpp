@@ -676,11 +676,37 @@ class BlockInitData {
     return std::make_tuple(v[0], v[1], v[2]);
   }
 
-  // Returns the mass added
-  template <typename EOS_t>
-  Real set_cell_conserved(InitType inputs, Real region_frac, Real *v, EOS_t &eos,
+  template <typename Mirror>
+  struct MaterialMirrors {
+    Mirror *energy;
+    Mirror *momentum;
+
+    void add(int k, int j, int i, Real dE, Real dmx, Real dmy, Real dmz) const {
+      if (energy) (*energy)(k, j, i) += dE;
+      if (momentum) {
+        (*momentum)(0, k, j, i) += dmx;
+        (*momentum)(1, k, j, i) += dmy;
+        (*momentum)(2, k, j, i) += dmz;
+      }
+    }
+  };
+
+  template <typename Mirror>
+  MaterialMirrors<Mirror> material_mirrors(std::map<std::string, Mirror> &mirrors,
+                                           int mat_id) {
+    namespace ccmat = cell_variables::cell_averaged::mat;
+    auto momentum = mirrors.find(var_name<ccmat::momentum>({mat_id}));
+    return {seed_material_energy
+                ? &mirrors.at(var_name<ccmat::total_material_energy>({mat_id}))
+                : nullptr,
+            momentum != mirrors.end() ? &momentum->second : nullptr};
+  }
+
+  template <typename EOS_t, typename Mirror>
+  void set_cell_conserved(InitType inputs, Real region_frac, Real *v, EOS_t &eos,
                           Real &vfrac, Real &density, Real &mx, Real &my, Real &mz,
-                          Real &energy, Real *mat_energy = nullptr) {
+                          Real &energy, const MaterialMirrors<Mirror> &mat, int k, int j,
+                          int i) {
     enum InputIndex { ivfrac, iu0, iu1, ivx, ivy, ivz };
     Real rho, sie;
     if (inputs == InitType::rhoT) {
@@ -708,41 +734,17 @@ class BlockInitData {
     my += rho_cont * v2;
     mz += rho_cont * v3;
     const Real ske = 0.5 * (v[ivx] * v[ivx] + v[ivy] * v[ivy] + v[ivz] * v[ivz]);
-    energy += rho_cont * (sie + ske);
-    if (mat_energy != nullptr) *mat_energy += rho_cont * (sie + ske);
-    return rho_cont;
+    const Real dE = rho_cont * (sie + ske);
+    energy += dE;
+    mat.add(k, j, i, dE, rho_cont * v1, rho_cont * v2, rho_cont * v3);
   }
 
-  // Adds the momentum rho_cont v of material mat_id to ccmat::momentum in cell (k, j, i),
-  // if the material velocities are evolved
-  template <typename mirror_map_t>
-  void add_material_momentum(mirror_map_t &var_mirror_map, const int mat_id, const int k,
-                             const int j, const int i, const Real rho_cont, Real *v) {
-    namespace ccmat = cell_variables::cell_averaged::mat;
-    auto it = var_mirror_map.find(var_name<ccmat::momentum>({mat_id}));
-    if (it == var_mirror_map.end()) return;
-    auto [v1, v2, v3] = coordinate_velocities(v);
-    it->second(0, k, j, i) += rho_cont * v1;
-    it->second(1, k, j, i) += rho_cont * v2;
-    it->second(2, k, j, i) += rho_cont * v3;
-  }
-
-  // The E_m of material mat_id in cell (k, j, i) for set_cell_conserved, if the regions
-  // set it
-  template <typename mirror_map_t>
-  Real *material_energy(mirror_map_t &var_mirror_map, const int mat_id, const int k,
-                        const int j, const int i) {
-    namespace ccmat = cell_variables::cell_averaged::mat;
-    if (!seed_material_energy) return nullptr;
-    return &var_mirror_map.at(var_name<ccmat::total_material_energy>({mat_id}))(k, j, i);
-  }
-
-  template <typename ion_EOS_t, typename electron_EOS_t>
-  Real set_cell_conserved_3t(InitType inputs, Real region_frac, Real *v,
+  template <typename ion_EOS_t, typename electron_EOS_t, typename Mirror>
+  void set_cell_conserved_3t(InitType inputs, Real region_frac, Real *v,
                              ion_EOS_t &ion_eos, electron_EOS_t &electron_eos,
                              Real &vfrac, Real &density, Real &mx, Real &my, Real &mz,
                              Real &energy, Real &electron_energy, Real &rhozbar,
-                             Real *mat_energy = nullptr) {
+                             const MaterialMirrors<Mirror> &mat, int k, int j, int i) {
     using namespace RiotEOS;
     enum InputIndex { ivfrac, iu0, iu1, iu2, ivx, ivy, ivz };
     Real rho, sie, sie_e, zbar;
@@ -805,11 +807,11 @@ class BlockInitData {
     my += rho_cont * v2;
     mz += rho_cont * v3;
     const Real ske = 0.5 * (v[ivx] * v[ivx] + v[ivy] * v[ivy] + v[ivz] * v[ivz]);
-    energy += rho_cont * (sie + sie_e + ske);
-    if (mat_energy != nullptr) *mat_energy += rho_cont * (sie + sie_e + ske);
+    const Real dE = rho_cont * (sie + sie_e + ske);
+    energy += dE;
+    mat.add(k, j, i, dE, rho_cont * v1, rho_cont * v2, rho_cont * v3);
     electron_energy += rho_cont * sie_e;
     rhozbar += rho_cont * zbar;
-    return rho_cont;
   }
 
   template <int bound_id, typename func_t>
@@ -958,6 +960,7 @@ class BlockInitData {
           mvel->second(xs, mvs);
         }
 
+        const auto mat = material_mirrors(var_mirror_map, mat_id);
         auto rhov = var_mirror_map[var_name<ccbulk::momentum>()];
         auto E = var_mirror_map[var_name<ccbulk::total_material_energy>()];
         auto u_e = (do_3t ? var_mirror_map[var_name<ccbulk::electron_internal_energy>()]
@@ -992,22 +995,16 @@ class BlockInitData {
                 }
               }
               if (do_3t) {
-                const Real rho_cont = set_cell_conserved_3t(
+                set_cell_conserved_3t(
                     regions[r].init_type[mat_id], phase_frac(n, p), local_state.data(),
                     eos, electron_eos, vfrac(p, k, j, i), rho(p, k, j, i),
                     rhov(0, k, j, i), rhov(1, k, j, i), rhov(2, k, j, i), E(k, j, i),
-                    u_e(k, j, i), rhozbar(p, k, j, i),
-                    material_energy(var_mirror_map, mat_id, k, j, i));
-                add_material_momentum(var_mirror_map, mat_id, k, j, i, rho_cont,
-                                      &local_state[num_mat_init_fields + do_3t]);
+                    u_e(k, j, i), rhozbar(p, k, j, i), mat, k, j, i);
               } else {
-                const Real rho_cont = set_cell_conserved(
-                    regions[r].init_type[mat_id], phase_frac(n, p), local_state.data(),
-                    eos, vfrac(p, k, j, i), rho(p, k, j, i), rhov(0, k, j, i),
-                    rhov(1, k, j, i), rhov(2, k, j, i), E(k, j, i),
-                    material_energy(var_mirror_map, mat_id, k, j, i));
-                add_material_momentum(var_mirror_map, mat_id, k, j, i, rho_cont,
-                                      &local_state[num_mat_init_fields]);
+                set_cell_conserved(regions[r].init_type[mat_id], phase_frac(n, p),
+                                   local_state.data(), eos, vfrac(p, k, j, i),
+                                   rho(p, k, j, i), rhov(0, k, j, i), rhov(1, k, j, i),
+                                   rhov(2, k, j, i), E(k, j, i), mat, k, j, i);
               }
               if (auto it = regions[r].mat_tied_scalars.find(mat_id);
                   it != regions[r].mat_tied_scalars.end()) {
@@ -1066,6 +1063,7 @@ class BlockInitData {
     std::vector<TreeCell> dirty_cell;
     std::unordered_set<int> dirty_id;
 
+    std::vector<MaterialMirrors<host_mirror_t>> mat_fields(eos_from_matid.size());
     for (auto mat_id : all_matids) {
       const std::string rho_mat_name = var_name<ccmat::rho>({mat_id});
       if (!var_map[rho_mat_name]->IsAllocated()) {
@@ -1084,6 +1082,7 @@ class BlockInitData {
           });
         }
       }
+      mat_fields[mat_id] = material_mirrors(var_mirror_map, mat_id);
       mats_to_remove.insert(mat_id);
     }
 
@@ -1230,6 +1229,7 @@ class BlockInitData {
         }
 
         for (auto mat_id : regions[r].matid) {
+          const auto &mat = mat_fields[mat_id];
           const int num_mat_init_fields = regions[r].mat_init_fields[mat_id].size();
           ms.resize(num_mat_init_fields);
           for (int l = 0; l < num_mat_init_fields; l++)
@@ -1278,7 +1278,7 @@ class BlockInitData {
             auto &eos = eos_v[eos_from_matid[mat_id] + p];
             auto &electron_eos = electron_eos_v[eos_from_matid[mat_id] + p];
             if (do_3t) {
-              const Real rho_cont = set_cell_conserved_3t(
+              set_cell_conserved_3t(
                   regions[r].init_type[mat_id], vol_moments[r][0] * phase_frac(0, p),
                   local_state.data(), eos, electron_eos,
                   var_mirror_map[var_name<ccmat::volume_fraction>({mat_id})](p, k, j, i),
@@ -1289,11 +1289,9 @@ class BlockInitData {
                   var_mirror_map[ccbulk::total_material_energy::name()](k, j, i),
                   var_mirror_map[var_name<ccbulk::electron_internal_energy>()](k, j, i),
                   var_mirror_map[var_name<ccmat::ionization_zbar>({mat_id})](p, k, j, i),
-                  material_energy(var_mirror_map, mat_id, k, j, i));
-              add_material_momentum(var_mirror_map, mat_id, k, j, i, rho_cont,
-                                    &local_state[num_mat_init_fields + do_3t]);
+                  mat, k, j, i);
             } else {
-              const Real rho_cont = set_cell_conserved(
+              set_cell_conserved(
                   regions[r].init_type[mat_id], vol_moments[r][0] * phase_frac(0, p),
                   local_state.data(), eos,
                   var_mirror_map[var_name<ccmat::volume_fraction>({mat_id})](p, k, j, i),
@@ -1301,10 +1299,8 @@ class BlockInitData {
                   var_mirror_map[ccbulk::momentum::name()](0, k, j, i),
                   var_mirror_map[ccbulk::momentum::name()](1, k, j, i),
                   var_mirror_map[ccbulk::momentum::name()](2, k, j, i),
-                  var_mirror_map[ccbulk::total_material_energy::name()](k, j, i),
-                  material_energy(var_mirror_map, mat_id, k, j, i));
-              add_material_momentum(var_mirror_map, mat_id, k, j, i, rho_cont,
-                                    &local_state[num_mat_init_fields]);
+                  var_mirror_map[ccbulk::total_material_energy::name()](k, j, i), mat, k,
+                  j, i);
             }
             // if there's some mass, remove the material from the list of materials to
             // remove. note the double negative above.  if there's mass, we keep the

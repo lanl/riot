@@ -921,8 +921,8 @@ TaskStatus SetOpacities(MeshData<Real> *rbase, MeshData<Real> *ubase) {
   namespace ccrad = cell_variables::cell_averaged::rad;
   static auto desc_u =
       MakePackDescriptor<cm::rho, ccmat::rho, ccmat::volume_fraction, ccbulk::temperature,
-                         cm::temperature, ccmat::rad_absorption, ccrad::material_temperature>(
-          resolved_pkgs.get());
+                         cm::temperature, ccrad::rad_absorption,
+                         ccrad::material_temperature>(resolved_pkgs.get());
   static auto desc_r =
       MakePackDescriptor<ccrad::aa, ccrad::ss, ccrad::temperature>(resolved_pkgs.get());
   auto vu = desc_u.GetPack(ubase);
@@ -969,7 +969,7 @@ TaskStatus SetOpacities(MeshData<Real> *rbase, MeshData<Real> *ubase) {
                                     : 0.0;
                 aa += sigam;
                 if (relaxation_mode)
-                  vu(b, ccmat::rad_absorption(ngroups * m + gg), k, j, i) = sigam;
+                  vu(b, ccrad::rad_absorption(ngroups * m + gg), k, j, i) = sigam;
                 ss += (rhobarm > 0.0)
                           ? MMOpacity(osm, rm, rbarm, vfracm, tm, gg, mix_frac)
                           : 0.0;
@@ -1184,7 +1184,7 @@ TaskStatus ApplyRHS(MeshData<Real> *rbase, MeshData<Real> *rout, MeshData<Real> 
   static auto desc_u =
       MakePackDescriptor<ccmat::rho, cm::rho, ccbulk::temperature,
                          ccbulk::internal_energy, ccmat::internal_energy, cm::temperature,
-                         ccmat::rad_absorption, ccrad::material_temperature>(
+                         ccrad::rad_absorption, ccrad::material_temperature>(
           resolved_pkgs.get());
   static auto desc_o = MakePackDescriptor<ccrad::intensity>(resolved_pkgs.get());
   static auto desc_s = MakePackDescriptor<ccrad::source>(resolved_pkgs.get());

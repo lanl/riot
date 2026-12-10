@@ -163,8 +163,6 @@ VARIABLE_VECTOR(c.c.mat, momentum, true, 3);
 VARIABLE_SCALAR(c.c.mat, equivalent_plastic_strain, true);
 VARIABLE_SCALAR(c.c.mat, ionization_zbar, true);
 VARIABLE_SCALAR(c.c.mat, electron_internal_energy, true);
-VARIABLE_VECTOR(c.c.mat, rad_absorption, true, 1);
-VARIABLE_VECTOR(c.c.mat, rad_sigma, true, 1);
 } // namespace mat
 
 namespace rad {
@@ -186,6 +184,7 @@ VARIABLE_VECTOR(c.c.rad, s2, false, 1);        // ngroups
 VARIABLE_VECTOR(c.c.rad, s3, false, 1);        // ngroups
 VARIABLE_VECTOR(c.c.rad, divfa, false, 1);     // ngroups
 VARIABLE_SCALAR(c.c.rad, temperature, false);
+VARIABLE_VECTOR(c.c.mat, rad_absorption, true, 1);
 VARIABLE_SCALAR(c.c.rad, material_temperature, true);
 } // namespace rad
 
@@ -312,6 +311,7 @@ VARIABLE_VECTOR(rmg, dSdT, false, 1);       // ngroups
 VARIABLE_SCALAR(rmg, dTc, false);
 VARIABLE_SCALAR(rmg, temperature0, false);
 VARIABLE_SCALAR(rmg, material_temperature, true);
+VARIABLE_VECTOR(c.c.mat, rad_sigma, true, 1);
 VARIABLE_SCALAR(rmg, rad_dT, true);
 VARIABLE_FACE(rmg, face_area, false);
 VARIABLE_SCALAR(rmg, volume, false);

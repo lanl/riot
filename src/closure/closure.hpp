@@ -120,7 +120,7 @@ parthenon::TaskCollection
 FixedFluidRelaxationTasks(Mesh *pm, Real dt,
                           std::initializer_list<RiotUtils::FixedFluidTask> sources = {});
 
-TaskStatus RelaxationTask(MeshData<Real> *md, const Real dt, const Stage stage);
+TaskStatus RelaxationTask(MeshData<Real> *md, const Stage stage);
 
 // The stage update of alpha_m and E_m, the advection part of the
 // material equations, in the low-storage form of sparse_update::UpdateToNextStage; runs

@@ -71,11 +71,12 @@ void InitializeMaterialQuantities(std::shared_ptr<parthenon::MeshData<Real>> md_
   auto pack_matrix = desc_matrix.GetPack(md_matrix.get());
   static const auto desc_rhs = parthenon::MakePackDescriptor<Egroup>(md_rhs.get());
   auto pack_rhs = desc_rhs.GetPack(md_rhs.get());
-  static const auto desc_base = parthenon::MakePackDescriptor<
-      ccmat::rho, cm::rho, ccmat::volume_fraction, cm::temperature,
-      MultiGroupVars::material_temperature, ccmat::rad_sigma, MultiGroupVars::rad_dT,
-      cm::ionization_zbar, cm::lr_cache, cm::lT_cache, Egroup, kappa_cell, dTc>(
-      md_base.get());
+  static const auto desc_base =
+      parthenon::MakePackDescriptor<ccmat::rho, cm::rho, ccmat::volume_fraction,
+                                    cm::temperature, MultiGroupVars::material_temperature,
+                                    MultiGroupVars::rad_sigma, MultiGroupVars::rad_dT,
+                                    cm::ionization_zbar, cm::lr_cache, cm::lT_cache,
+                                    Egroup, kappa_cell, dTc>(md_base.get());
   auto pack_base = desc_base.GetPack(md_base.get());
   static const auto desc_star = parthenon::MakePackDescriptor<Egroup>(md_star.get());
   auto pack_star = desc_star.GetPack(md_star.get());
@@ -99,10 +100,6 @@ void InitializeMaterialQuantities(std::shared_ptr<parthenon::MeshData<Real>> md_
           }
           pack_base(b, dTc(), k, j, i) = 0.0;
           for (int m = 0; m < nmat; ++m) {
-            pack_base(b, MultiGroupVars::rad_dT(m), k, j, i) = 0.0;
-            for (int g = 0; g < ngroup; ++g) {
-              pack_base(b, ccmat::rad_sigma(ngroup * m + g), k, j, i) = 0.0;
-            }
             if (pack_base(b, ccmat::rho(m), k, j, i) <= 0.0) continue;
             const Real tm = pack_base(b, MultiGroupVars::material_temperature(m), k, j, i);
             const Real tm0 = pack_base(b, cm::temperature(m), k, j, i);
@@ -137,7 +134,7 @@ void InitializeMaterialQuantities(std::shared_ptr<parthenon::MeshData<Real>> md_
             pack_base(b, MultiGroupVars::rad_dT(m), k, j, i) = dtc;
             for (int g = 0; g < ngroup; ++g) {
               const Real sig = dtcl * aa[g] / denom;
-              pack_base(b, ccmat::rad_sigma(ngroup * m + g), k, j, i) = sig;
+              pack_base(b, MultiGroupVars::rad_sigma(ngroup * m + g), k, j, i) = sig;
               pack_matrix(b, diag_loc(g), k, j, i) -= dsdt[g] * sig;
               pack_rhs(b, Egroup(g), k, j, i) += dsdt[g] * dtc;
             }

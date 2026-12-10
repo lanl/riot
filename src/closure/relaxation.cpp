@@ -372,7 +372,7 @@ TaskStatus AccumulateCellDelta(MeshData<Real> *umd, MeshData<Real> *u0md) {
 
 //----------------------------------------------------------------------------------------
 //! \fn  TaskStatus Closure::Relax
-//! \brief The relaxation terms R_m and Q_m over a stage of length dt.  In each interior
+//! \brief The relaxation terms R_m and Q_m over one integrator stage.  In each interior
 //! cell: threshold masking, then thermal relaxation toward T* at fixed volume fractions
 //! and pressure relaxation toward p*, each with the stage weight w of its tau (one for
 //! equilibrium, none for frozen) (rung 0).  The volume moved does work at the common
@@ -381,7 +381,7 @@ TaskStatus AccumulateCellDelta(MeshData<Real> *umd, MeshData<Real> *u0md) {
 //! inadmissible materials (rung 3), deletion of the lightest material (rung 4), and abort
 //! (rung 5).  Mass, momentum and kinetic energy are unchanged except by masking and
 //! deletion.
-TaskStatus Relax(MeshData<Real> *md, const Real dt, const Stage stage) {
+TaskStatus Relax(MeshData<Real> *md, const Stage stage) {
   using closure_impl::LocalEosIndexer;
   using relaxation_impl::Admissible;
   using relaxation_impl::MaterialAdmissible;
@@ -405,7 +405,10 @@ TaskStatus Relax(MeshData<Real> *md, const Real dt, const Stage stage) {
   const Relaxation thermal = closure->Param<Relaxation>("thermal");
   const bool pressure_step = (pressure != Relaxation::frozen);
   const bool thermal_step = (thermal != Relaxation::frozen);
-  const Real w_p0 = Weight(pressure, closure->Param<Real>("tau_p"));
+  const TauP tau_p_model = closure->Param<TauP>("tau_p_model");
+  const Real w_p0 = tau_p_model == TauP::constant
+                        ? Weight(pressure, closure->Param<Real>("tau_p"))
+                        : Real(0.0);
   const Real w_T = Weight(thermal, closure->Param<Real>("tau_T"));
 
   // Velocity relaxation, with the material momenta in ccmat::momentum
@@ -415,7 +418,6 @@ TaskStatus Relax(MeshData<Real> *md, const Real dt, const Stage stage) {
       has_material_momenta ? Weight(velocity, closure->Param<Real>("tau_v")) : Real(0.0);
 
   // The per-cell tau_p models (closure.cpp)
-  const TauP tau_p_model = closure->Param<TauP>("tau_p_model");
   const Real c_tau = closure->Param<Real>("c_tau");
   const int ndim = pm->ndim;
 
@@ -996,10 +998,20 @@ void Apply(MeshData<Real> *md, IndexDomain domain) {
             if (v(b, ccmat::rho(m), k, j, i) > 0.0) slice[n++] = m;
           }
           const Real dE = v(b, ccbulk::internal_energy(), k, j, i) - usum;
-          if (n == 0 || dE == 0.0) return;
+          if (n == 0) return;
           if (n == 1) {
             S(slice[0]) += dE;
             return;
+          }
+
+          if (dE == 0.0) {
+            bool exchanged_energy = false;
+            for (int s = 0; s < n; ++s) {
+              const int m = slice[s];
+              exchanged_energy |= v(b, MaterialTemperature(m), k, j, i) !=
+                                  v(b, cm::temperature(m), k, j, i);
+            }
+            if (!exchanged_energy) return;
           }
 
           // The energies of the local solve and the heat capacities at T_m^rad
