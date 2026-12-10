@@ -1,0 +1,164 @@
+diff --git a/singularity-eos/eos/eos_helmholtz.hpp b/singularity-eos/eos/eos_helmholtz.hpp
+index 3f938692..a9aff2f7 100644
+--- a/singularity-eos/eos/eos_helmholtz.hpp
++++ b/singularity-eos/eos/eos_helmholtz.hpp
+@@ -444,20 +444,29 @@ class Helmholtz : public EosBase<Helmholtz> {
+     bool USE_NEWTON_RAPHSON = true;
+   };
+ 
++  // The optional MeanAtomicProperties are the default composition, used whenever the
++  // lambda does not provide mean atomic mass/number.
+   Helmholtz() = default;
+-  Helmholtz(const std::string &filename) : electrons_(filename) {}
+-  Helmholtz(const std::string &filename, Options options)
+-      : electrons_(filename), options_(options) {}
++  Helmholtz(const std::string &filename,
++            const MeanAtomicProperties &AZbar = MeanAtomicProperties())
++      : electrons_(filename), AZbar_(AZbar) {}
++  Helmholtz(const std::string &filename, Options options,
++            const MeanAtomicProperties &AZbar = MeanAtomicProperties())
++      : electrons_(filename), options_(options), AZbar_(AZbar) {}
+   Helmholtz(const std::string &filename, const bool rad, const bool gas, const bool coul,
+-            const bool ion, const bool ele)
+-      : electrons_(filename), options_(rad, gas, coul, ion, ele) {}
++            const bool ion, const bool ele,
++            const MeanAtomicProperties &AZbar = MeanAtomicProperties())
++      : electrons_(filename), options_(rad, gas, coul, ion, ele), AZbar_(AZbar) {}
+   Helmholtz(const std::string &filename, const bool rad, const bool gas, const bool coul,
+-            const bool ion, const bool ele, const bool verbose)
+-      : electrons_(filename), options_(rad, gas, coul, ion, ele, verbose) {}
++            const bool ion, const bool ele, const bool verbose,
++            const MeanAtomicProperties &AZbar = MeanAtomicProperties())
++      : electrons_(filename), options_(rad, gas, coul, ion, ele, verbose),
++        AZbar_(AZbar) {}
+   Helmholtz(const std::string &filename, const bool rad, const bool gas, const bool coul,
+-            const bool ion, const bool ele, const bool verbose, const bool newton_raphson)
++            const bool ion, const bool ele, const bool verbose, const bool newton_raphson,
++            const MeanAtomicProperties &AZbar = MeanAtomicProperties())
+       : electrons_(filename),
+-        options_(rad, gas, coul, ion, ele, verbose, newton_raphson) {}
++        options_(rad, gas, coul, ion, ele, verbose, newton_raphson), AZbar_(AZbar) {}
+ 
+   PORTABLE_INLINE_FUNCTION void CheckParams() const { electrons_.CheckParams(); }
+   PORTABLE_FORCEINLINE_FUNCTION
+@@ -491,6 +500,7 @@ class Helmholtz : public EosBase<Helmholtz> {
+     other.coul_ = coul_.GetOnDevice();
+     other.electrons_ = electrons_.GetOnDevice();
+     other.options_ = options_;
++    other.AZbar_ = AZbar_;
+     return other;
+   }
+   inline void Finalize() {
+@@ -634,10 +644,8 @@ class Helmholtz : public EosBase<Helmholtz> {
+       Indexer_t &&lambda = static_cast<Real *>(nullptr)) const {
+     using namespace HelmUtils;
+     Real p[NDERIV], e[NDERIV], s[NDERIV], etaele[NDERIV], nep[NDERIV];
+-    Real abar =
+-        IndexerUtils::SafeMustGet<IndexableTypes::MeanAtomicMass>(lambda, Lambda::Abar);
+-    Real zbar =
+-        IndexerUtils::SafeMustGet<IndexableTypes::MeanAtomicNumber>(lambda, Lambda::Zbar);
++    Real abar, zbar;
++    GetAZ_(lambda, abar, zbar);
+     Real ytot, ye, ywot, De, lDe;
+     GetElectronDensities_(rho, abar, zbar, ytot, ye, ywot, De, lDe);
+     Real lT = lTFromRhoSie_(rho, sie, abar, zbar, ye, ytot, ywot, De, lDe, lambda);
+@@ -648,31 +656,24 @@ class Helmholtz : public EosBase<Helmholtz> {
+     return gamma3 - 1.0;
+   }
+ 
+-  PORTABLE_INLINE_FUNCTION
+-  Real MeanAtomicMass() const {
+-    PORTABLE_THROW_OR_ABORT("For Helmholtz EOS, mean atomic mass is an input!\n");
+-    return 1.0;
+-  }
+-  PORTABLE_INLINE_FUNCTION
+-  Real MeanAtomicNumber() const {
+-    PORTABLE_THROW_OR_ABORT("For Helmholtz EOS, mean atomic number is an input!\n");
+-    return 1.0;
+-  }
++  SG_ADD_DEFAULT_MEAN_ATOMIC_FUNCTIONS(AZbar_)
+   template <typename Indexer_t = Real *>
+   PORTABLE_INLINE_FUNCTION Real MeanAtomicMassFromDensityTemperature(
+       const Real rho, const Real T,
+       Indexer_t &&lambda = static_cast<Real *>(nullptr)) const {
+     using namespace HelmUtils;
+-    return IndexerUtils::SafeMustGet<IndexableTypes::MeanAtomicMass>(lambda,
+-                                                                     Lambda::Abar);
++    Real abar, zbar;
++    GetAZ_(lambda, abar, zbar);
++    return abar;
+   }
+   template <typename Indexer_t = Real *>
+   PORTABLE_INLINE_FUNCTION Real MeanAtomicNumberFromDensityTemperature(
+       const Real rho, const Real T,
+       Indexer_t &&lambda = static_cast<Real *>(nullptr)) const {
+     using namespace HelmUtils;
+-    return IndexerUtils::SafeMustGet<IndexableTypes::MeanAtomicNumber>(lambda,
+-                                                                       Lambda::Zbar);
++    Real abar, zbar;
++    GetAZ_(lambda, abar, zbar);
++    return zbar;
+   }
+ 
+   template <typename Indexer_t = Real *>
+@@ -766,10 +767,8 @@ class Helmholtz : public EosBase<Helmholtz> {
+   GetFromDensityTemperature_(const Real rho, const Real temperature, Indexer_t &&lambda,
+                              Real p[NDERIV], Real e[NDERIV], Real s[NDERIV],
+                              Real etaele[NDERIV], Real nep[NDERIV]) const {
+-    Real abar =
+-        IndexerUtils::SafeMustGet<IndexableTypes::MeanAtomicMass>(lambda, Lambda::Abar);
+-    Real zbar =
+-        IndexerUtils::SafeMustGet<IndexableTypes::MeanAtomicNumber>(lambda, Lambda::Zbar);
++    Real abar, zbar;
++    GetAZ_(lambda, abar, zbar);
+     Real lT = std::log10(temperature);
+     IndexerUtils::SafeGet<IndexableTypes::LogTemperature>(lambda, Lambda::lT, lT);
+     Real ytot, ye, ywot, De, lDe;
+@@ -783,10 +782,8 @@ class Helmholtz : public EosBase<Helmholtz> {
+   GetFromDensityInternalEnergy_(const Real rho, const Real sie, Indexer_t &&lambda,
+                                 Real p[NDERIV], Real e[NDERIV], Real s[NDERIV],
+                                 Real etaele[NDERIV], Real nep[NDERIV]) const {
+-    Real abar =
+-        IndexerUtils::SafeMustGet<IndexableTypes::MeanAtomicMass>(lambda, Lambda::Abar);
+-    Real zbar =
+-        IndexerUtils::SafeMustGet<IndexableTypes::MeanAtomicNumber>(lambda, Lambda::Zbar);
++    Real abar, zbar;
++    GetAZ_(lambda, abar, zbar);
+     Real ytot, ye, ywot, De, lDe;
+     GetElectronDensities_(rho, abar, zbar, ytot, ye, ywot, De, lDe);
+     Real lT = lTFromRhoSie_(rho, sie, abar, zbar, ye, ytot, ywot, De, lDe, lambda);
+@@ -810,9 +807,21 @@ class Helmholtz : public EosBase<Helmholtz> {
+                                               const Real ywot, const Real De,
+                                               const Real lDe, Indexer_t &&lambda) const;
+ 
++  // Mean atomic mass/number from the lambda if it provides them, otherwise the
++  // default composition AZbar_.
++  template <typename Indexer_t>
++  PORTABLE_FORCEINLINE_FUNCTION void GetAZ_(const Indexer_t &lambda, Real &abar,
++                                            Real &zbar) const {
++    abar = AZbar_.Abar;
++    zbar = AZbar_.Zbar;
++    IndexerUtils::SafeGet<IndexableTypes::MeanAtomicMass>(lambda, Lambda::Abar, abar);
++    IndexerUtils::SafeGet<IndexableTypes::MeanAtomicNumber>(lambda, Lambda::Zbar, zbar);
++  }
++
+   static constexpr Real ROOT_THRESH = 1e-14;
+   static constexpr Real HELM_EOS_EPS = 1e-10;
+   Options options_;
++  MeanAtomicProperties AZbar_;
+   HelmRad rad_;
+   HelmIon ions_;
+   HelmCoulomb coul_;
+@@ -831,10 +840,8 @@ Helmholtz::FillEos(Real &rho, Real &temp, Real &energy, Real &press, Real &cv, R
+   PORTABLE_ALWAYS_REQUIRE(
+       !(need_temp && need_sie),
+       "Either specific internal energy or temperature must be provided.");
+-  Real abar =
+-      IndexerUtils::SafeMustGet<IndexableTypes::MeanAtomicMass>(lambda, Lambda::Abar);
+-  Real zbar =
+-      IndexerUtils::SafeMustGet<IndexableTypes::MeanAtomicNumber>(lambda, Lambda::Zbar);
++  Real abar, zbar;
++  GetAZ_(lambda, abar, zbar);
+   Real ytot, ye, ywot, De, lDe, lT;
+   GetElectronDensities_(rho, abar, zbar, ytot, ye, ywot, De, lDe);
+   if (need_temp) {
