@@ -12,7 +12,6 @@
 # the public, perform publicly and display publicly, and to permit others to do so.
 # ========================================================================================
 
-
 import numpy as np
 import riot
 
@@ -134,6 +133,10 @@ class smooth_density:
     def c_m_rho(self, pos, rho):
         wavelength = 351.0e-7
         ncrit = (
+            np.pi
+            * constants.me
+            * constants.c**2
+            / (wavelength**2 * constants.qe**2)
             np.pi * constants.me * constants.c**2 / (wavelength**2 * constants.qe**2)
         )
         number_density = ncrit * (

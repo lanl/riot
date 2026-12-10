@@ -135,6 +135,7 @@ set (SRC_LIST
 
   riot_utils/sparse_update.cpp
   riot_utils/sparse_update.hpp
+  riot_utils/backtracking_line_search.hpp
   riot_utils/ray_trace.hpp
   riot_utils/riot_loops.hpp
   riot_utils/riot_utils.hpp

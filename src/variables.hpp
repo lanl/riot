@@ -314,10 +314,15 @@ VARIABLE_FACE(rmg, DeltaX, false);
 namespace Ionization {
 VARIABLE_FACE(ion, D, false);
 VARIABLE_SCALAR(ion, Dcell, false);
+VARIABLE_SCALAR(ion, Dcell_dT, false);
 VARIABLE_SCALAR(ion, diag_loc, false);
 VARIABLE_SCALAR(ion, delta, false);
 
+VARIABLE_SCALAR(ion, energy_star, false);
+VARIABLE_SCALAR(ion, nonlinear_residual, false);
+VARIABLE_SCALAR(ion, temperature_iterate, false);
 VARIABLE_SCALAR(ion, temperature_old, false);
+VARIABLE_SCALAR(ion, temperature_star, false);
 VARIABLE_SCALAR(ion, temp_tstep_criterion, false);
 } // namespace Ionization
 

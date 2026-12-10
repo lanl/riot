@@ -70,14 +70,16 @@ TaskStatus CalculateElectronThermalDiffusionCoefficient(MeshData<Real> *md_base,
 TaskStatus CalculateIonThermalDiffusionCoefficient(MeshData<Real> *md_base,
                                                    MeshData<Real> *md, Real dt);
 
-template <TransportSpecies Species>
-TaskStatus UpdateStateFromConduction(MeshData<Real> *md_base, MeshData<Real> *md_u,
-                                     const Real dt);
+TaskStatus CalculateThermalDiffusionCoefficientFaces(MeshData<Real> *md);
 
 template <TransportSpecies Species>
-TaskStatus SetLocal(MeshData<Real> *md, MeshData<Real> *md_out);
+TaskStatus CalculateConductionLocalDiagonal(MeshData<Real> *md,
+                                            MeshData<Real> *md_out);
 
-template <class var_t, class D_t, class rhs_t>
+template <TransportSpecies Species>
+TaskStatus SaveConductionIterate(MeshData<Real> *md);
+
+template <class D_t, class rhs_t>
 parthenon::TaskStatus
 CalculateRHSFluxes(std::shared_ptr<parthenon::MeshData<Real>> &md,
                    std::shared_ptr<parthenon::MeshData<Real>> &md_rhs) {
@@ -87,7 +89,7 @@ CalculateRHSFluxes(std::shared_ptr<parthenon::MeshData<Real>> &md,
 
   const int ndim = md->GetMeshPointer()->ndim;
 
-  static auto desc = parthenon::MakePackDescriptor<var_t, D_t>(md.get());
+  static auto desc = parthenon::MakePackDescriptor<temperature_old, D_t>(md.get());
   static auto desc_rhs =
       parthenon::MakePackDescriptor<rhs_t>(md_rhs.get(), {}, {PDOpt::WithFluxes});
   auto pack = desc.GetPack(md.get());
@@ -112,8 +114,8 @@ CalculateRHSFluxes(std::shared_ptr<parthenon::MeshData<Real>> &md,
             const Real one_over_dx = 1.0 / coords.Dxc(dim + 1, k, j, i);
             pack_rhs.flux(b, dir, rhs_t(), k, j, i) =
                 -pack(b, te, D_t(0), k, j, i) *
-                (pack(b, var_t(), k, j, i) -
-                 pack(b, var_t(), k - koff, j - joff, i - ioff)) *
+                (pack(b, temperature_old(), k, j, i) -
+                 pack(b, temperature_old(), k - koff, j - joff, i - ioff)) *
                 one_over_dx;
           });
         });
