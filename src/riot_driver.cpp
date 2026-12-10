@@ -380,7 +380,7 @@ TaskCollection RiotDriver::RiotStepTasks() {
         before_update = tl.AddTask(before_update, Closure::UpdateMaterialState, mu0.get(),
                                    mu1.get(), gam0, gam1, beta * dt);
         if (do_explicit_resistivity) {
-          before_update = tl.AddTask(before_update, Resistivity::AddExplicitMaterialHeating,
+          before_update = tl.AddTask(before_update, Resistivity::ExplicitCorrection,
                                      mu0.get(), beta * dt);
           field_deps = before_update;
         }

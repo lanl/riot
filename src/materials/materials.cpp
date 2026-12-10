@@ -411,9 +411,7 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
 
   // -------------------------------------------------------------------------------------
   // Construct materials
-  bool use_general_pte = pin->GetOrAddBoolean(
-      "materials", "use_general_pte", false,
-      "Force the full PTE solver, even if an analytic (ideal gas) solver will do.");
+  bool all_materials_ideal = true;
   const bool do_ionization = pin->GetBoolean("physics", "ionization");
   const bool do_tn = pin->GetOrAddBoolean("physics", "tn", false);
   const bool do_thinc = pin->GetBoolean("physics", "thinc");
@@ -487,12 +485,11 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
     num_iso_per_mat.push_back(niso);
 
     // For adding EOS...
-    auto valid_eos_types = RiotEOS::GetEOSNames(RiotEOS::EOS());
     auto add_eos = [&](const std::string &eos_block) {
-      auto eos_type = pin->GetString(eos_block, "eos_type");
-      bool is_ideal = (eos_type.compare(singularity::IdealGas::EosType()) == 0) ||
-                      (eos_type.compare(singularity::IdealElectrons::EosType()) == 0);
-      if (!is_ideal) use_general_pte = true;
+      const auto eos_type = pin->GetString(eos_block, "eos_type");
+      if (eos_type != singularity::IdealGas::EosType() &&
+          eos_type != singularity::IdealElectrons::EosType())
+        all_materials_ideal = false;
 
       // NOTE(JMM): 1 rank stash pointers into params.  Anything output by HDF5 as an
       // attribute needs to be identical on every rank. This includes the ParameterInput
@@ -881,6 +878,12 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
   params.Add("nummat", nummat);
   params.Add("all_mats", all_mats);
   params.Add("matids", matids);
+  params.Add("all_ideal_gases", all_materials_ideal);
+  const bool use_general_pte =
+      pin->GetOrAddBoolean(
+          "materials", "use_general_pte", false,
+          "Force the full PTE solver, even if an analytic (ideal gas) solver will do.") ||
+      !all_materials_ideal;
   params.Add("use_general_pte", use_general_pte);
 
   // Isotope data configuration

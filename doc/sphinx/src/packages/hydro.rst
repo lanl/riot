@@ -257,7 +257,7 @@ All parameters below reside in the ``<hydro>`` block unless otherwise noted.
      - Mass fraction below which a material is excluded from PTE.
    * - temp_floor
      - Real
-     - ``1.0``
+     - ``1.0e-12`` if all materials are ideal gases, otherwise ``1.0``
      - Minimum allowed temperature (K).
    * - track_total_kinetic_energy
      - bool

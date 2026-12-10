@@ -211,124 +211,156 @@ TaskStatus FillResistivity(MeshData<Real> *md) {
 }
 
 namespace {
-// Cell mean of the squared resistive electric field component at its four edges.
 template <int n, typename Coords, typename View>
-KOKKOS_INLINE_FUNCTION Real MeanSquaredEMF(const Coords &coords, const View &pv, Index3 c,
-                                           Index3 dp, Index3 dq) {
-  auto squared = [&](Index3 e) {
-    const Real emf =
-        pv(EdgeTE(n), eebulk::Deta(), e) *
+KOKKOS_INLINE_FUNCTION Real MeanJouleHeating(const Coords &coords, const View &pv,
+                                             Index3 c, Index3 dp, Index3 dq) {
+  auto heating = [&](Index3 e) {
+    const Real current =
         DiscreteOperators::DualCurl<n, ffbulk::bfield>(coords, e, pv, e, dp, dq);
-    return emf * emf;
+    return pv(EdgeTE(n), eebulk::Deta(), e) * current * current;
   };
   if (RiotUtils::IsZeroOffset(dp)) {
     if (RiotUtils::IsZeroOffset(dq)) return 0.0;
-    return 0.5 * (squared(c) + squared(c + dq));
+    return 0.5 * (heating(c) + heating(c + dq));
   }
-  if (RiotUtils::IsZeroOffset(dq)) return 0.5 * (squared(c) + squared(c + dp));
-  return 0.25 * (squared(c) + squared(c + dp) + squared(c + dq) + squared(c + dp + dq));
+  if (RiotUtils::IsZeroOffset(dq)) return 0.5 * (heating(c) + heating(c + dp));
+  return 0.25 * (heating(c) + heating(c + dp) + heating(c + dq) + heating(c + dp + dq));
 }
 
 struct UniformConductivity {};
 
-template <bool implicit, typename Conductivity>
-void ShareOhmicHeat(MeshData<Real> *md, Real dt, const Conductivity &conductivity) {
-  auto v = riot::MakePack<ccmat::total_material_energy, ccmat::rho, cm::rho,
-                          ccmat::volume_fraction, cm::temperature, cm::ionization_zbar,
-                          ccbulk::electron_temperature, ccbulk::rho,
-                          ccbulk::total_material_energy, ccbulk::bfield, ffbulk::bfield,
-                          ccbulk::Deta, eebulk::Deta>(md);
-  if (v.GetNBlocks() == 0) return;
+template <typename Conductivity, typename Pack>
+struct MaterialHeatShares {
+  const Conductivity &conductivity;
+  const Pack &v;
+  int b, nmat;
+  std::array<Real, RiotLimits::MAX_MATERIALS> ion_mass;
+
+  KOKKOS_INLINE_FUNCTION
+  MaterialHeatShares(const Conductivity &model, const Pack &pack, int block, int count)
+      : conductivity(model), v(pack), b(block), nmat(count) {
+    if constexpr (std::is_same_v<Conductivity, SpitzerConductivity>) {
+      for (int m = 0; m < nmat; ++m)
+        ion_mass[m] = conductivity.IonMass(v(b, ccmat::rho(m)));
+    }
+  }
+
+  template <typename VolumeFraction, typename Update>
+  KOKKOS_INLINE_FUNCTION void ForEach(Index3 c, const VolumeFraction &alpha,
+                                      const Update &update) const {
+    std::array<Real, RiotLimits::MAX_MATERIALS> weights;
+    Real sum = 0.0;
+    for (int m = 0; m < nmat; ++m) {
+      Real w = alpha(m);
+      if constexpr (std::is_same_v<Conductivity, SpitzerConductivity>) {
+        w *= conductivity(v(b, ccbulk::electron_temperature(), c.k, c.j, c.i),
+                          v(b, cm::temperature(m), c.k, c.j, c.i),
+                          v(b, cm::rho(m), c.k, c.j, c.i),
+                          v(b, cm::ionization_zbar(m), c.k, c.j, c.i), ion_mass[m]);
+      }
+      weights[m] = w;
+      sum += w;
+    }
+    for (int m = 0; m < nmat; ++m) {
+      // Zero modeled conductivity leaves only the bulk diffusivity cap.
+      update(m, sum > 0.0 ? weights[m] / sum : alpha(m));
+    }
+  }
+};
+
+template <typename Conductivity>
+TaskStatus ImplicitMaterialHeating(MeshData<Real> *md, const Conductivity &model) {
+  auto v = riot::MakePack<ccmat::total_material_energy, ccmat::volume_fraction,
+                          ccbulk::total_material_energy, ccbulk::bfield, ccmat::rho,
+                          ccbulk::electron_temperature, cm::temperature, cm::rho,
+                          cm::ionization_zbar>(md);
+  if (v.GetNBlocks() == 0) return TaskStatus::complete;
+  using lt = RiotUtils::LoopType<LoopConstraint::NoGhost>;
+  auto idx_space =
+      lt::GetIndexSpace(IndexDomain::interior, 0, v.GetNBlocks(), md, TE::CC);
+  RiotLoop::outer(
+      idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, int b) {
+        const int nmat = v.GetSize(b, ccmat::volume_fraction());
+        const MaterialHeatShares shares(model, v, b, nmat);
+        RiotLoop::inner(idx_range, [&](const auto kji) {
+          const Index3 c(idx_range.GetKJI(kji));
+          Real heat = v(b, ccbulk::total_material_energy(), c.k, c.j, c.i);
+          for (int d = 0; d < 3; ++d)
+            heat -= 0.5 * SQR(v(b, ccbulk::bfield(d), c.k, c.j, c.i));
+          for (int m = 0; m < nmat; ++m)
+            heat -= v(b, ccmat::total_material_energy(m), c.k, c.j, c.i);
+
+          auto alpha = [&](int m) {
+            return v(b, ccmat::volume_fraction(m), c.k, c.j, c.i);
+          };
+          shares.ForEach(c, alpha, [&](int m, Real share) {
+            v(b, ccmat::total_material_energy(m), c.k, c.j, c.i) += share * heat;
+          });
+        });
+      });
+  return TaskStatus::complete;
+}
+
+// The explicit RK energy flux already includes the resistive Poynting flux, and
+// UpdateMaterialState shares that work by mass. Adding the full Joule heat here would
+// count it twice. Redistribute the edge-averaged Joule heat Q with the zero-sum
+// correction (heat share - mass fraction) * Q. Any difference between Q and the
+// conservative update's resistive heating keeps its mass weighting.
+template <typename Conductivity>
+TaskStatus ExplicitCorrection(MeshData<Real> *md, Real beta_dt,
+                              const Conductivity &model) {
+  auto v = riot::MakePack<ccmat::total_material_energy, ccmat::rho, cm::rho, ccbulk::rho,
+                          ffbulk::bfield, eebulk::Deta, ccbulk::electron_temperature,
+                          cm::temperature, cm::ionization_zbar>(md);
+  if (v.GetNBlocks() == 0) return TaskStatus::complete;
   using lt = RiotUtils::LoopType<LoopConstraint::DifferentMemSpaces>;
   auto idx_space =
       lt::GetIndexSpace(IndexDomain::interior, 0, v.GetNBlocks(), md, TE::CC);
   const Index3 d1 = KJI(idx_space.GetDelta(X1DIR));
   const Index3 d2 = KJI(idx_space.GetDelta(X2DIR));
   const Index3 d3 = KJI(idx_space.GetDelta(X3DIR));
-  constexpr bool spitzer = !std::is_same_v<Conductivity, UniformConductivity>;
   RiotLoop::outer(
       idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, int b) {
         const int nmat = v.GetSize(b, ccmat::rho());
-        if (!implicit && nmat == 1) return;
+        if (nmat == 1) return;
         auto pv = RiotLoop::make_pack_view(idx_range, v);
         auto &coords = v.GetCoordinates(b);
-        std::array<Real, RiotLimits::MAX_MATERIALS> mi;
-        if constexpr (spitzer) {
-          for (int m = 0; m < nmat; ++m)
-            mi[m] = conductivity.IonMass(v(b, ccmat::rho(m)));
-        }
+        const MaterialHeatShares shares(model, v, b, nmat);
         RiotLoop::inner(idx_range, [&](Index3 c) {
-          const auto [k, j, i] = c;
-          Real heat;
-          if constexpr (implicit) {
-            heat = pv(ccbulk::total_material_energy(), c);
-            for (int d = 0; d < 3; ++d)
-              heat -= 0.5 * SQR(pv(ccbulk::bfield(d), c));
-            for (int m = 0; m < nmat; ++m)
-              heat -= v(b, ccmat::total_material_energy(m), k, j, i);
-          } else {
-            const Real eta = pv(ccbulk::Deta(), c);
-            if (eta == 0.0) return;
-            heat = dt *
-                   (MeanSquaredEMF<0>(coords, pv, c, d2, d3) +
-                    MeanSquaredEMF<1>(coords, pv, c, d3, d1) +
-                    MeanSquaredEMF<2>(coords, pv, c, d1, d2)) /
-                   eta;
-          }
-          std::array<Real, RiotLimits::MAX_MATERIALS> weights;
-          Real sum = 0.0;
-          auto alpha = [&](int m) {
-            if constexpr (implicit) return v(b, ccmat::volume_fraction(m), k, j, i);
-            // The RK update has advanced alpha. Both densities still belong to the flux
-            // stage.
-            const Real rho = v(b, cm::rho(m), k, j, i);
-            return rho > 0.0 ? v(b, ccmat::rho(m), k, j, i) / rho : 0.0;
+          const Real heat = beta_dt * (MeanJouleHeating<0>(coords, pv, c, d2, d3) +
+                                       MeanJouleHeating<1>(coords, pv, c, d3, d1) +
+                                       MeanJouleHeating<2>(coords, pv, c, d1, d2));
+          // The RK update has advanced alpha. Both densities still belong to the flux
+          // stage.
+          auto stage_alpha = [&](int m) {
+            const Real rho = v(b, cm::rho(m), c.k, c.j, c.i);
+            return rho > 0.0 ? v(b, ccmat::rho(m), c.k, c.j, c.i) / rho : 0.0;
           };
-          for (int m = 0; m < nmat; ++m) {
-            Real w = alpha(m);
-            if constexpr (spitzer) {
-              w *= conductivity(pv(ccbulk::electron_temperature(), c),
-                                v(b, cm::temperature(m), k, j, i),
-                                v(b, cm::rho(m), k, j, i),
-                                v(b, cm::ionization_zbar(m), k, j, i), mi[m]);
-            }
-            weights[m] = w;
-            sum += w;
-          }
-          for (int m = 0; m < nmat; ++m) {
-            // A diffusivity capped in a cell with zero conductivity has only a bulk
-            // coefficient.
-            Real share = sum > 0.0 ? weights[m] / sum : alpha(m);
-            if constexpr (!implicit) {
-              // UpdateMaterialState already carried the resistive work at the mass
-              // fraction.
-              share -= v(b, ccmat::rho(m), k, j, i) / pv(ccbulk::rho(), c);
-            }
-            v(b, ccmat::total_material_energy(m), k, j, i) += share * heat;
-          }
+          shares.ForEach(c, stage_alpha, [&](int m, Real share) {
+            const Real mass_fraction =
+                v(b, ccmat::rho(m), c.k, c.j, c.i) / pv(ccbulk::rho(), c);
+            v(b, ccmat::total_material_energy(m), c.k, c.j, c.i) +=
+                (share - mass_fraction) * heat;
+          });
         });
       });
-}
-
-template <bool implicit>
-TaskStatus AddMaterialHeating(MeshData<Real> *md, Real dt) {
-  auto &pkg = md->GetMeshPointer()->packages.Get("resistivity");
-  if (pkg->Param<std::string>("model") == "spitzer") {
-    ShareOhmicHeat<implicit>(md, dt, GetSpitzerConductivity(md));
-  } else {
-    ShareOhmicHeat<implicit>(md, dt, UniformConductivity{});
-  }
   return TaskStatus::complete;
 }
 } // namespace
 
 TaskStatus AddImplicitMaterialHeating(MeshData<Real> *md) {
   Hydro::FaceToCellB(md, IndexDomain::interior);
-  return AddMaterialHeating<true>(md, 0.0);
+  auto &pkg = md->GetMeshPointer()->packages.Get("resistivity");
+  if (pkg->Param<std::string>("model") == "spitzer")
+    return ImplicitMaterialHeating(md, GetSpitzerConductivity(md));
+  return ImplicitMaterialHeating(md, UniformConductivity{});
 }
 
-TaskStatus AddExplicitMaterialHeating(MeshData<Real> *md, Real beta_dt) {
-  return AddMaterialHeating<false>(md, beta_dt);
+TaskStatus ExplicitCorrection(MeshData<Real> *md, Real beta_dt) {
+  auto &pkg = md->GetMeshPointer()->packages.Get("resistivity");
+  if (pkg->Param<std::string>("model") == "spitzer")
+    return ExplicitCorrection(md, beta_dt, GetSpitzerConductivity(md));
+  return ExplicitCorrection(md, beta_dt, UniformConductivity{});
 }
 
 } // namespace Resistivity

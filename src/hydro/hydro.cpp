@@ -322,9 +322,9 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin,
                                "Below this mass fraction, materials are excluded from "
                                "PTE in a cell and deleted."));
 
-  // Temperature floor used in general PTE
-  params.Add("temp_floor", pin->GetOrAddReal("hydro", "temp_floor", 1.0,
-                                             "The minimum temperature alllowed."));
+  const Real default_temp_floor = mat_pkg->Param<bool>("all_ideal_gases") ? 1.0e-12 : 1.0;
+  params.Add("temp_floor", pin->GetOrAddReal("hydro", "temp_floor", default_temp_floor,
+                                             "The minimum allowed temperature (K)."));
 
   // History for total kinetic energy
   bool history_tot_ke =
