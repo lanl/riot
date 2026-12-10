@@ -168,6 +168,38 @@ TaskListStatus RiotDriver::Step() {
   return status;
 }
 
+// Called after Parthenon has resolved each package's dudt subset. The field
+// descriptors are common to all stages and partitions, including after remeshing.
+void RiotDriver::SelectStageFields() {
+  const bool kinematic = riot_pkg->Param<bool>("kinematic_advection");
+  const auto closure_update = Metadata::GetOrAddFlag(metadata::ClosureUpdate);
+  Metadata::FlagCollection flags(
+      Metadata::Cell, kinematic ? Metadata::GetUserFlag(metadata::KinematicAdvected)
+                                : Metadata::WithFluxes);
+  flags.Exclude(Metadata::Flux, closure_update);
+
+  // One group preserves Parthenon's field order for the cell_delta sum.
+  auto stage_field = [&](int, const parthenon::VarID &, const Metadata &md) {
+    return parthenon::MetadataUtils::MatchFlags(flags, md);
+  };
+  stage_fields.emplace(parthenon::impl::PackDescriptor(
+      pmesh->resolved_packages.get(), std::vector<std::string>{"stage"}, stage_field,
+      {parthenon::PDOpt::WithFluxes}));
+
+  if (kinematic) return;
+  for (const auto &[label, pkg] : pmesh->packages.AllPackagesWithSubMeshData("dudt")) {
+    std::vector<parthenon::Uid_t> ids;
+    for (auto uid : pkg->GetAllMeshDataSubsets().at("dudt").GetUids()) {
+      if (!pmesh->resolved_packages->GetFieldMetadata(uid).IsSet(closure_update)) {
+        ids.push_back(uid);
+      }
+    }
+    if (!ids.empty()) {
+      stage_sources.emplace_back(pkg.get(), parthenon::MakePackDescriptor(pmesh, ids));
+    }
+  }
+}
+
 //----------------------------------------------------------------------------------------
 //! \fn  TaskCollection RiotDriver::RiotStepTasks
 //! \brief
@@ -188,6 +220,8 @@ TaskCollection RiotDriver::RiotStepTasks() {
   TaskID none(0);
   const auto any = parthenon::BoundaryType::any;
   const int num_partitions = pmesh->DefaultNumPartitions();
+
+  if (!stage_fields) SelectStageFields();
 
   // first deep copy u1 <-- u0
   auto &init_region = tc.AddRegion(num_partitions);
@@ -317,19 +351,10 @@ TaskCollection RiotDriver::RiotStepTasks() {
           tl.AddTask(recv_flx | hydro_flx | plasma_viscosity_flx | mix_flx | ct_emf,
                      parthenon::SetFluxCorrections, mu0);
 
-      // one giant update kernel to rule them all
-      // JMM: UpdateToNextStage sums every source term in dudt_args into the state
-      // (weighted by beta*dt) as part of the update, so we hand it all the individual
-      // source MeshData objects directly rather than pre-accumulating them into a
-      // separate dudt_all object. Build the list generically from every package that
-      // registered a "dudt" SubMeshData subset. The UIDs were cached when the base
-      // driver allocated the subsets before this step; they are identical across
-      // partitions, so the cached value is valid for this partition i.
       sparse_update::dudt_vec_t dudt_args;
-      for (auto &[label, pkg] : pmesh->packages.AllPackagesWithSubMeshData("dudt")) {
+      for (const auto &[pkg, fields] : stage_sources) {
         auto *smd = RiotUtils::GetOrAddSubsetPartition(pmesh, pkg, "dudt", i).get();
-        const auto &uids = pkg->GetAllMeshDataSubsets().at("dudt").GetUids();
-        dudt_args.emplace_back(smd, uids);
+        dudt_args.emplace_back(smd, &fields);
       }
       const auto update_deps = hydro_flx | mix_flx | set_flx | geom_source |
                                strength_source | gravity_source | plugin_sources |
@@ -349,7 +374,8 @@ TaskCollection RiotDriver::RiotStepTasks() {
                                 mu1.get(), gam0, gam1, beta * dt);
       }
       auto update = tl.AddTask(update_deps | update_mat, sparse_update::UpdateToNextStage,
-                               mu0.get(), mu1.get(), gam0, gam1, beta * dt, dudt_args);
+                               mu0.get(), mu1.get(), gam0, gam1, beta * dt,
+                               &*stage_fields, dudt_args);
       if (relaxation_closure) {
         update_mat = update;
         // the TN energy sources, which UpdateToNextStage gives only rhobar_m and the bulk

@@ -15,6 +15,11 @@
 // This file was made in part with generative AI.
 
 #include <memory>
+#include <optional>
+#include <utility>
+#include <vector>
+
+#include <pack/sparse_pack/sparse_pack.hpp>
 
 #include <parthenon/driver.hpp>
 using namespace parthenon::driver::prelude;
@@ -47,6 +52,11 @@ class RiotDriver : public EvolutionDriver {
   static void RegisterPgens();
 
  private:
+  using FieldDescriptor = parthenon::SparsePack<>::Descriptor;
+  std::optional<FieldDescriptor> stage_fields;
+  std::vector<std::pair<StateDescriptor *, FieldDescriptor>> stage_sources;
+  void SelectStageFields();
+
   IntegratorPtr_t integrator;
   Real dt_init, dt_init_fact;
   TaskStatus SetBlockCosts(MeshData<Real> *md);

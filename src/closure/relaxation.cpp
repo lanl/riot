@@ -387,8 +387,9 @@ TaskStatus Relax(MeshData<Real> *md, const Real dt, const Stage stage) {
 
   // Velocity relaxation, with the material momenta in ccmat::momentum
   const Relaxation velocity = closure->Param<Relaxation>("velocity");
-  const bool slip = (velocity != Relaxation::equilibrium);
-  const Real w_v = slip ? Weight(velocity, closure->Param<Real>("tau_v")) : Real(0.0);
+  const bool has_material_momenta = (velocity != Relaxation::equilibrium);
+  const Real w_v =
+      has_material_momenta ? Weight(velocity, closure->Param<Real>("tau_v")) : Real(0.0);
 
   // The per-cell tau_p models (closure.cpp)
   const TauP tau_p_model = closure->Param<TauP>("tau_p_model");
@@ -507,7 +508,7 @@ TaskStatus Relax(MeshData<Real> *md, const Real dt, const Stage stage) {
             S(m, comp::alpha) = 0.0;
             S(m, comp::rhobar) = 0.0;
             S(m, comp::energy) = 0.0;
-            if (slip) {
+            if (has_material_momenta) {
               for (int d = 0; d < 3; d++) {
                 M(m, d) = 0.0;
               }
@@ -535,7 +536,7 @@ TaskStatus Relax(MeshData<Real> *md, const Real dt, const Stage stage) {
           for (int m = 0; m < nmat; m++) {
             ke_m[m] = ke;
           }
-          if (slip && n > 0) {
+          if (has_material_momenta && n > 0) {
             Real rsum = 0.0;
             std::array<Real, 3> vstar = {0.0, 0.0, 0.0};
             for (int s = 0; s < n; s++) {
@@ -869,7 +870,7 @@ TaskStatus Relax(MeshData<Real> *md, const Real dt, const Stage stage) {
 
           // The bulk momentum is the sum of the material momenta, or else keeps the
           // velocity when mass is removed
-          if (slip) {
+          if (has_material_momenta) {
             for (int d = 0; d < 3; d++) {
               Real msum = 0.0;
               for (int m = 0; m < nmat; m++) {
@@ -1168,7 +1169,8 @@ void SeedState(MeshBlock *pmb, ParameterInput *pin) {
   md_block.GetBlockData(0) = pmbd;
   auto md = &md_block;
   if (apply_closure) {
-    Multiphysics::FillInteriorDerivedFields(md, true, true);
+    Multiphysics::FillInteriorDerivedFromBulk(md);
+    ApplyPTE(md, IndexDomain::interior);
     Multiphysics::PostCommsFillDerivedBulk(md);
   }
 
@@ -1176,7 +1178,7 @@ void SeedState(MeshBlock *pmb, ParameterInput *pin) {
       riot::MakePack<ccmat::total_material_energy, ccmat::rho, cm::sie, ccbulk::velocity>(
           md);
   auto vm = riot::MakePack<ccmat::momentum>(md);
-  const bool slip = MaterialVelocities(pin);
+  const bool has_material_momenta = MaterialVelocities(pin);
   const int nblocks = v.GetNBlocks();
   if (nblocks > 0) {
     using lt = RiotUtils::LoopType<>;
@@ -1199,7 +1201,7 @@ void SeedState(MeshBlock *pmb, ParameterInput *pin) {
               } else if (rhobar == 0.0) {
                 pv_m(ccmat::total_material_energy(), kji) = 0.0;
               }
-              if (slip && rhobar == 0.0) {
+              if (has_material_momenta && rhobar == 0.0) {
                 const auto [k, j, i] = idx_range.GetKJI(kji);
                 for (int d = 0; d < 3; d++) {
                   vm(b, ccmat::momentum(3 * m + d), k, j, i) = 0.0;
@@ -1208,6 +1210,38 @@ void SeedState(MeshBlock *pmb, ParameterInput *pin) {
             });
           }
         });
+  }
+}
+
+// Return the kinetic energy per unit material mass after applying the cell mask.
+template <typename Range, typename Pack, typename Index>
+KOKKOS_INLINE_FUNCTION static Real
+MaskMaterialMomentumAndFillVelocity(const Range &range, const Pack &vm, int b, int m,
+                                    Index kji, Real mask, Real rhobar) {
+  const auto [k, j, i] = range.GetKJI(kji);
+  Real ke = 0.0;
+  for (int d = 0; d < 3; ++d) {
+    Real &momentum = vm(b, ccmat::momentum(3 * m + d), k, j, i);
+    momentum *= mask;
+    const Real velocity = mask > 0.0 ? momentum / rhobar : 0.0;
+    vm(b, cm::velocity(3 * m + d), k, j, i) = velocity;
+    ke += 0.5 * velocity * velocity;
+  }
+  return ke;
+}
+
+template <typename Range, typename Pack, typename BulkView, typename Index>
+KOKKOS_INLINE_FUNCTION static void SumMaterialMomenta(const Range &range, const Pack &vm,
+                                                      const BulkView &pv, int b, int nmat,
+                                                      Index kji) {
+  const auto [k, j, i] = range.GetKJI(kji);
+  const Real irho = 1.0 / (pv(ccbulk::rho(), kji) + 1.e-100);
+  for (int d = 0; d < 3; ++d) {
+    Real sum = 0.0;
+    for (int m = 0; m < nmat; ++m)
+      sum += vm(b, ccmat::momentum(3 * m + d), k, j, i);
+    pv(ccbulk::momentum(d), kji) = sum;
+    pv(ccbulk::velocity(d), kji) = sum * irho;
   }
 }
 
@@ -1263,7 +1297,7 @@ void PostCommsFillDerivedMaterial(MeshData<Real> *md) {
   const bool do_mhd = pm->packages.Get("hydro")->Param<bool>("do_mhd");
   if (do_mhd) Hydro::FaceToCellB(md, IndexDomain::entire);
   auto vb = riot::MakePack<ccbulk::bfield>(md);
-  const bool slip = MaterialVelocities(pm);
+  const bool has_material_momenta = MaterialVelocities(pm);
 
   using lt = RiotUtils::LoopType<>;
   auto idx_space = lt::GetIndexSpace(IndexDomain::entire, 0, v.GetNBlocks(), md,
@@ -1294,19 +1328,14 @@ void PostCommsFillDerivedMaterial(MeshData<Real> *md) {
             rhobar *= mask;
             energy *= mask;
             pv_n(cm::rho(), kji) = rhobar / (alpha + 1.e-16);
-            Real ke = 0.5 * (SQR(pv(ccbulk::velocity(0), kji)) +
-                             SQR(pv(ccbulk::velocity(1), kji)) +
-                             SQR(pv(ccbulk::velocity(2), kji)));
-            if (slip) {
-              const auto [k, j, i] = idx_range.GetKJI(kji);
-              ke = 0.0;
-              for (int d = 0; d < 3; d++) {
-                Real &mom = vm(b, ccmat::momentum(3 * n + d), k, j, i);
-                mom *= mask;
-                const Real vel = (mask > 0.0) ? mom / rhobar : 0.0;
-                vm(b, cm::velocity(3 * n + d), k, j, i) = vel;
-                ke += 0.5 * vel * vel;
-              }
+            Real ke;
+            if (has_material_momenta) {
+              ke = MaskMaterialMomentumAndFillVelocity(idx_range, vm, b, n, kji, mask,
+                                                       rhobar);
+            } else {
+              ke = 0.5 * (SQR(pv(ccbulk::velocity(0), kji)) +
+                          SQR(pv(ccbulk::velocity(1), kji)) +
+                          SQR(pv(ccbulk::velocity(2), kji)));
             }
             pv_n(cm::sie(), kji) = (mask > 0.0) ? energy / rhobar - ke : 0.0;
           });
@@ -1439,21 +1468,11 @@ void PostCommsFillDerivedMaterial(MeshData<Real> *md) {
                        SQR(vb(b, ccbulk::bfield(1), k, j, i)) +
                        SQR(vb(b, ccbulk::bfield(2), k, j, i)));
           }
-          const Real rho_val = pv(ccbulk::rho(), kji);
-          if (slip) {
-            const auto [k, j, i] = idx_range.GetKJI(kji);
-            const Real irho = 1.0 / (rho_val + 1.e-100);
-            for (int d = 0; d < 3; d++) {
-              Real msum = 0.0;
-              for (int n = 0; n < nmat; n++) {
-                msum += vm(b, ccmat::momentum(3 * n + d), k, j, i);
-              }
-              pv(ccbulk::momentum(d), kji) = msum;
-              pv(ccbulk::velocity(d), kji) = msum * irho;
-            }
-            return;
+          if (has_material_momenta) {
+            SumMaterialMomenta(idx_range, vm, pv, b, nmat, kji);
+          } else {
+            Multiphysics::derived::SyncBulkMomentum(pv, kji);
           }
-          Multiphysics::derived::SyncBulkMomentum(pv, kji);
         });
       });
 

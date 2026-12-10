@@ -24,6 +24,7 @@
 #include <pack/sparse_pack/sparse_pack.hpp>
 #include <parthenon/package.hpp>
 
+#include "closure/material_fluxes.hpp"
 #include "hydro.hpp"
 #include "materials/materials.hpp"
 #include "microphysics/eos_riot.hpp"
@@ -884,48 +885,10 @@ void CalculateFluxesImpl(MeshData<Real> *md, const Pack_t &v, const StrPack_t &v
           });
         }
 
-        // Per-material state fluxes of relaxation mode: the volume flux (of
-        // ccmat::volume_fraction) and the advective energy flux (of
-        // ccmat::total_material_energy); the mass flux is that of ccmat::rho above.  The
-        // upwind volume fractions are normalized by their sum, so the volume fluxes sum
-        // to the Riemann velocity.  The work flux, the bulk energy flux less the sum of
-        // the advective ones, is not stored: UpdateMaterialState takes its divergence
-        // from the two.
         if (v.GetSize(b, ccmat::total_material_energy()) > 0) {
-          // dvn is free once the Riemann fluxes are set: reuse it for the upwind sum of
-          // alpha
-          auto asum_up = dvn;
-          RiotLoop::inner(idx_range, [&](auto kji) { asum_up(kji) = 0.0; });
-          idx_range.TeamBarrier();
-          auto upwind_energy = [&](const int m, const auto kji) {
-            const bool left = (face_vel(kji) >= 0.0);
-            const auto kji_up = left ? kji - delta : kji;
-            const auto &mat = left ? mat_plus : mat_minus;
-            const auto &bulk = left ? set_bulk_plus : set_bulk_minus;
-            const Real ke = 0.5 * (SQR(bulk(ccbulk::velocity(0), kji_up)) +
-                                   SQR(bulk(ccbulk::velocity(1), kji_up)) +
-                                   SQR(bulk(ccbulk::velocity(2), kji_up)));
-            return mat(cm::internal_energy(), m, kji_up) + mat(cm::rho(), m, kji_up) * ke;
-          };
-          auto upwind_alpha = [&](const int m, const auto kji) {
-            return (face_vel(kji) >= 0.0)
-                       ? mat_plus(ccmat::volume_fraction(), m, kji - delta)
-                       : mat_minus(ccmat::volume_fraction(), m, kji);
-          };
-          for (int m = 0; m < nmat; ++m) {
-            RiotLoop::inner(idx_range,
-                            [&](auto kji) { asum_up(kji) += upwind_alpha(m, kji); });
-            idx_range.TeamBarrier();
-          }
-          for (int m = 0; m < nmat; ++m) {
-            auto fmat = RiotLoop::make_sparse_flux_pack_view(idx_range, v, DIR, m);
-            RiotLoop::inner(idx_range, [&](auto kji) {
-              const Real a_hat = upwind_alpha(m, kji) / asum_up(kji);
-              const Real vel = riemann_vel(kji);
-              fmat(ccmat::volume_fraction(), kji) = vel * a_hat;
-              fmat(ccmat::total_material_energy(), kji) = vel * upwind_energy(m, kji);
-            });
-          }
+          Closure::SetMaterialFluxes<DIR>(v, idx_range, delta, nmat, mat_minus, mat_plus,
+                                          set_bulk_minus, set_bulk_plus, face_vel,
+                                          riemann_vel);
         }
 
         // Electron internal energy flux, carried by the bulk Riemann velocity

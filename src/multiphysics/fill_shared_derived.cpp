@@ -37,35 +37,12 @@ using parthenon::IndexSplit;
 
 namespace Multiphysics {
 
-//----------------------------------------------------------------------------------------
-//! \fn  void Multiphysics::FillInteriorDerived
-//! \brief FillInteriorDerived is the first step in a two part saga of setting all derived
-//! variables following either (a) an integration stage or (b) a remeshing event.
-//! FillInteriorDerived's goal is twofold: (1) to *set* fields over IndexDomain::interior
-//! that *need to be communicated* *using* Metadata::Independent fields and/or
-//! Metadata::ForceRemeshComm fields and (2) set the PTE pressure, vfracs, and temperature
-//! over IndexDomain::interior.  (Aside: recall that general PTE requires volume fraction
-//! guesses set in Hydro::GuessVolumeFractions and material temperatures from the previous
-//! RK cycle...). The only Metadata::FillGhost fields are the material densities, volume
-//! fractions, bulk velocity, bulk temperature, and bulk pressure. In the following, we
-//! first compute the bulk density (needed for PTE *and* velocity computation). Then we
-//! compute the bulk velocity needed for communication. Then we compute the bulk internal
-//! energy needed for PTE. Then we execute PTE, thereby setting temperature, pressure, and
-//! vfracs (all needed for communication) over IndexDomain::interior.
-void FillInteriorDerived(MeshData<Real> *md) {
-  FillInteriorDerivedFields(md, !Closure::RelaxationMode(md->GetParentPointer()), true);
-}
+enum class StateSource { bulk, materials };
 
-//----------------------------------------------------------------------------------------
-//! \fn  void Multiphysics::FillInteriorDerivedFields
-//! \brief FillInteriorDerived for either state representation: the bulk density and
-//! velocity (with the bulk momentum the sum of the material momenta when the velocity is
-//! not in equilibrium).  With from_bulk (pte mode, and problem generation in relaxation
-//! mode, before E_m is seeded) also the bulk internal energy and, when apply_closure, the
-//! PTE closure; in relaxation mode only the ionization state cm::ionization_zbar also
-//! changes.
-void FillInteriorDerivedFields(MeshData<Real> *md, const bool from_bulk,
-                               const bool apply_closure) {
+// Both representations communicate mixture velocity and mean ionization. Only the
+// bulk representation needs mixture internal energy for the subsequent PTE solve.
+template <StateSource source>
+void FillInteriorFields(MeshData<Real> *md) {
   namespace ccbulk = cell_variables::cell_averaged::bulk;
   namespace ccmat = cell_variables::cell_averaged::mat;
   namespace cm = cell_variables::material_averaged;
@@ -75,7 +52,8 @@ void FillInteriorDerivedFields(MeshData<Real> *md, const bool from_bulk,
   const bool do_ionization = riot->Param<bool>("do_ionization");
   const bool do_mhd =
       riot->Param<bool>("do_hydro") && pm->packages.Get("hydro")->Param<bool>("do_mhd");
-  const bool slip = !from_bulk && Closure::MaterialVelocities(pm);
+  const bool has_material_momenta =
+      source == StateSource::materials && Closure::MaterialVelocities(pm);
 
   // ccbulk::bfield is only registered with MHD; it is only accessed when do_mhd
   // (ccmat::momentum only with a velocity not in equilibrium)
@@ -108,7 +86,7 @@ void FillInteriorDerivedFields(MeshData<Real> *md, const bool from_bulk,
                 (m == 0)
                     ? std::max(pv_sp(ccmat::rho(), kji), 0.0)
                     : pv(ccbulk::rho(), kji) + std::max(pv_sp(ccmat::rho(), kji), 0.0);
-            if (slip) {
+            if (has_material_momenta) {
               for (int d = 0; d < 3; d++) {
                 pv(ccbulk::momentum(d), kji) =
                     (m == 0)
@@ -126,27 +104,30 @@ void FillInteriorDerivedFields(MeshData<Real> *md, const bool from_bulk,
           pv(ccbulk::velocity(0), kji) = pv(ccbulk::momentum(0), kji) * irho;
           pv(ccbulk::velocity(1), kji) = pv(ccbulk::momentum(1), kji) * irho;
           pv(ccbulk::velocity(2), kji) = pv(ccbulk::momentum(2), kji) * irho;
-          if (!from_bulk) return;
-          const Real velocity_sq_x = Kokkos::fma(pv(ccbulk::velocity(0), kji),
-                                                 pv(ccbulk::velocity(0), kji), Real(0.0));
-          const Real velocity_sq_y = Kokkos::fma(pv(ccbulk::velocity(1), kji),
-                                                 pv(ccbulk::velocity(1), kji), Real(0.0));
-          const Real velocity_sq_z = Kokkos::fma(pv(ccbulk::velocity(2), kji),
-                                                 pv(ccbulk::velocity(2), kji), Real(0.0));
-          const Real velocity_sq = velocity_sq_x + velocity_sq_y + velocity_sq_z;
-          pv(ccbulk::internal_energy(), kji) = pv(ccbulk::total_material_energy(), kji) -
-                                               0.5 * pv(ccbulk::rho(), kji) * velocity_sq;
-          if (do_mhd) {
-            pv(ccbulk::internal_energy(), kji) -=
-                0.5 * (SQR(pv(ccbulk::bfield(0), kji)) + SQR(pv(ccbulk::bfield(1), kji)) +
-                       SQR(pv(ccbulk::bfield(2), kji)));
+          if constexpr (source == StateSource::bulk) {
+            const Real velocity_sq_x = Kokkos::fma(
+                pv(ccbulk::velocity(0), kji), pv(ccbulk::velocity(0), kji), Real(0.0));
+            const Real velocity_sq_y = Kokkos::fma(
+                pv(ccbulk::velocity(1), kji), pv(ccbulk::velocity(1), kji), Real(0.0));
+            const Real velocity_sq_z = Kokkos::fma(
+                pv(ccbulk::velocity(2), kji), pv(ccbulk::velocity(2), kji), Real(0.0));
+            const Real velocity_sq = velocity_sq_x + velocity_sq_y + velocity_sq_z;
+            pv(ccbulk::internal_energy(), kji) =
+                pv(ccbulk::total_material_energy(), kji) -
+                0.5 * pv(ccbulk::rho(), kji) * velocity_sq;
+            if (do_mhd) {
+              pv(ccbulk::internal_energy(), kji) -=
+                  0.5 *
+                  (SQR(pv(ccbulk::bfield(0), kji)) + SQR(pv(ccbulk::bfield(1), kji)) +
+                   SQR(pv(ccbulk::bfield(2), kji)));
+            }
           }
         });
 
         if (do_ionization) {
           idx_range.TeamBarrier();
           // Need to use ion energy and pressure for PTE
-          if (from_bulk) {
+          if constexpr (source == StateSource::bulk) {
             Ionization::ConvertEnergyPressureBulkIon<Ionization::ToIon>(idx_range, v, b);
           }
           for (int m = 0; m < nummat; m++) {
@@ -159,9 +140,24 @@ void FillInteriorDerivedFields(MeshData<Real> *md, const bool from_bulk,
           }
         }
       });
+}
 
-  // Now that material densities and internal energies are set, pass system through PTE
-  if (from_bulk && apply_closure) Closure::ApplyPTE(md, IndexDomain::interior);
+void FillInteriorDerivedFromBulk(MeshData<Real> *md) {
+  FillInteriorFields<StateSource::bulk>(md);
+}
+
+static void FillInteriorDerivedFromMaterials(MeshData<Real> *md) {
+  FillInteriorFields<StateSource::materials>(md);
+}
+
+// Fill the interior fields needed for communication after a stage or remesh.
+void FillInteriorDerived(MeshData<Real> *md) {
+  if (Closure::RelaxationMode(md->GetParentPointer())) {
+    FillInteriorDerivedFromMaterials(md);
+  } else {
+    FillInteriorDerivedFromBulk(md);
+    Closure::ApplyPTE(md, IndexDomain::interior);
+  }
 }
 
 //----------------------------------------------------------------------------------------
@@ -370,14 +366,15 @@ void PostCommsFillDerivedBulk(MeshData<Real> *md) {
 
 //----------------------------------------------------------------------------------------
 //! \fn  void Multiphysics::FillInteriorBlockDerived
-//! \brief FillInteriorDerivedFields from the bulk state on one block, for problem
+//! \brief Fill derived fields from the bulk state on one block, for problem
 //! generation
 void FillInteriorBlockDerived(std::shared_ptr<MeshBlockData<Real>> pmbd,
                               const bool apply_closure) {
   parthenon::BlockList_t block_list{pmbd->GetBlockSharedPointer()};
   MeshData<Real> md("FillInteriorBlockDerived::temp", block_list, pmbd->GetMeshPointer());
   md.GetBlockData(0) = pmbd;
-  FillInteriorDerivedFields(&md, true, apply_closure);
+  FillInteriorDerivedFromBulk(&md);
+  if (apply_closure) Closure::ApplyPTE(&md, IndexDomain::interior);
 }
 
 } // namespace Multiphysics

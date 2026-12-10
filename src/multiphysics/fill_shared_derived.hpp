@@ -27,7 +27,7 @@ namespace Multiphysics {
 void PostCommsFillDerived(MeshData<Real> *rc);
 void PostCommsFillDerivedBulk(MeshData<Real> *md);
 void FillInteriorDerived(MeshData<Real> *rc);
-void FillInteriorDerivedFields(MeshData<Real> *md, bool from_bulk, bool apply_closure);
+void FillInteriorDerivedFromBulk(MeshData<Real> *md);
 void FillInteriorBlockDerived(std::shared_ptr<MeshBlockData<Real>> pmbd,
                               bool apply_closure = true);
 
