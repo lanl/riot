@@ -27,6 +27,7 @@
 #include <singularity-eos/eos/eos.hpp>
 
 #include "closure/closure.hpp"
+#include "closure/fallbacks.hpp"
 #include "closure/relaxation.hpp"
 #include "hydro/hydro.hpp"
 #include "ionization/ionization.hpp"
@@ -48,114 +49,6 @@ namespace ccmat = cell_variables::cell_averaged::mat;
 namespace cm = cell_variables::material_averaged;
 
 namespace relaxation_impl {
-
-//----------------------------------------------------------------------------------------
-//! \fn  bool Closure::relaxation_impl::MaterialAdmissible
-//! \brief Admissibility of one material: every value finite, 0 < alpha <= 1, rho > 0, and
-//! every EOS evaluation finite.  A bulk modulus <= 0 is not rejected.
-template <typename EOS_t, typename Lambda_t>
-KOKKOS_INLINE_FUNCTION bool MaterialAdmissible(const EOS_t &eos, Lambda_t &&lambda,
-                                               const Real rhobar, const Real alpha,
-                                               const Real sie) {
-  const Real rho = rhobar / alpha;
-  if (!(alpha > 0.0 && alpha <= 1.0) || !(rho > 0.0) || !Kokkos::isfinite(rho) ||
-      !Kokkos::isfinite(sie)) {
-    return false;
-  }
-  const Real p = eos.PressureFromDensityInternalEnergy(rho, sie, lambda);
-  const Real T = eos.TemperatureFromDensityInternalEnergy(rho, sie, lambda);
-  const Real K = eos.BulkModulusFromDensityInternalEnergy(rho, sie, lambda);
-  const Real cv = eos.SpecificHeatFromDensityInternalEnergy(rho, sie, lambda);
-  if (!Kokkos::isfinite(p) || !Kokkos::isfinite(T) || !Kokkos::isfinite(K) ||
-      !Kokkos::isfinite(cv)) {
-    return false;
-  }
-  return true;
-}
-
-//----------------------------------------------------------------------------------------
-//! \fn  bool Closure::relaxation_impl::Admissible
-//! \brief Admissibility: every value finite, 0 < alpha <= 1, rho > 0, and every EOS
-//! evaluation finite.  A bulk modulus <= 0 is not rejected.
-template <typename EosIndexer_t, typename LambdaIndexer_t>
-KOKKOS_INLINE_FUNCTION bool Admissible(const int n, const EosIndexer_t &eos,
-                                       const LambdaIndexer_t &lambda, const Real *rhobar,
-                                       const Real *alpha, const Real *sie) {
-  for (int m = 0; m < n; m++) {
-    if (!MaterialAdmissible(eos[m], lambda[m], rhobar[m], alpha[m], sie[m])) return false;
-  }
-  return true;
-}
-
-template <typename EosIndexer_t, typename LambdaIndexer_t>
-KOKKOS_INLINE_FUNCTION bool
-IdealGasProjection(const int n, const EosIndexer_t &eos, const LambdaIndexer_t &lambda,
-                   const Real *rhobar, const Real rhoe, const Real tfloor, Real *alpha,
-                   Real *sie) {
-  Real heat_capacity = 0.0, pressure_per_temperature = 0.0;
-  for (int m = 0; m < n; ++m) {
-    const auto coeff = closure_impl::GetIdealGasCoefficients(eos[m], lambda[m]);
-    sie[m] = coeff.cv;
-    alpha[m] = rhobar[m] * coeff.gm1_cv;
-    heat_capacity += rhobar[m] * coeff.cv;
-    pressure_per_temperature += alpha[m];
-  }
-  if (!(heat_capacity > 0.0 && pressure_per_temperature > 0.0)) return false;
-  const Real T = rhoe / heat_capacity;
-  if (!(T > tfloor) || !Kokkos::isfinite(T)) return false;
-  for (int m = 0; m < n; ++m) {
-    alpha[m] /= pressure_per_temperature;
-    sie[m] *= T;
-  }
-  return true;
-}
-
-//----------------------------------------------------------------------------------------
-//! \fn  bool Closure::relaxation_impl::Projection
-//! \brief Rung 1: the PTE state P(X*) with the cell's masses and total internal energy
-//! rhoe.  The volume fractions and temperature come from the existing PTE solver.  The
-//! material energies are e_m(rho_m, T), with the residual distributed by the heat
-//! capacities C_m = rhobar_m c_v,m, so that the partial internal energies sum to rhoe.
-template <typename EosIndexer_t, typename LambdaIndexer_t>
-KOKKOS_INLINE_FUNCTION bool
-Projection(const int n, const EosIndexer_t &eos, const LambdaIndexer_t &lambda,
-           const Real *rhobar, const Real *a_star, const Real rhoe, const Real Tguess,
-           const Real tfloor, const singularity::MixParams &pte_params, Real *alpha,
-           Real *sie) {
-  std::array<Real, MAX_MATERIALS> rho_s, temp_s, press_s, cv_s;
-  std::array<Real, singularity::PTESolverRhoTRequiredScratch(MAX_MATERIALS)> scratch;
-  Real rho = 0.0;
-  for (int m = 0; m < n; m++) {
-    alpha[m] = a_star[m];
-    rho_s[m] = rhobar[m] / a_star[m];
-    temp_s[m] = Tguess;
-    press_s[m] = eos[m].PressureFromDensityTemperature(rho_s[m], Tguess, lambda[m]);
-    sie[m] = eos[m].InternalEnergyFromDensityTemperature(rho_s[m], Tguess, lambda[m]);
-    rho += rhobar[m];
-  }
-  constexpr Real vfrac_tot = 1.0;
-  EosIndexer_t eos_pte = eos;
-  LambdaIndexer_t lambda_pte = lambda;
-  std::array<Real *, 5> scr{rho_s.data(), alpha, sie, temp_s.data(), press_s.data()};
-  singularity::PTESolverRhoT<EosIndexer_t, Real *, LambdaIndexer_t> method(
-      n, eos_pte, vfrac_tot, rhoe / rho, scr[0], scr[1], scr[2], scr[3], scr[4],
-      lambda_pte, scratch.data(), Tguess, pte_params);
-  const auto status = singularity::PTESolver(method);
-  if (!status.converged || !(temp_s[0] > tfloor)) return false;
-
-  // Distribute the energy residual by heat capacity
-  Real resid = rhoe, csum = 0.0;
-  for (int m = 0; m < n; m++) {
-    cv_s[m] = rhobar[m] * eos[m].SpecificHeatFromDensityTemperature(rhobar[m] / alpha[m],
-                                                                    temp_s[0], lambda[m]);
-    resid -= rhobar[m] * sie[m];
-    csum += cv_s[m];
-  }
-  for (int m = 0; m < n; m++) {
-    sie[m] += resid * cv_s[m] / (csum * rhobar[m]);
-  }
-  return true;
-}
 
 //----------------------------------------------------------------------------------------
 //! \fn  Real Closure::relaxation_impl::FluxDifference
@@ -375,20 +268,17 @@ TaskStatus AccumulateCellDelta(MeshData<Real> *umd, MeshData<Real> *u0md) {
 //! \brief The relaxation terms R_m and Q_m over one integrator stage.  In each interior
 //! cell: threshold masking, then thermal relaxation toward T* at fixed volume fractions
 //! and pressure relaxation toward p*, each with the stage weight w of its tau (one for
-//! equilibrium, none for frozen) (rung 0).  The volume moved does work at the common
-//! pressure.  An inadmissible result falls back to the PTE projection as the pressure
-//! target (rung 1), the advected state (rung 2), a forced thermal reset of the
-//! inadmissible materials (rung 3), deletion of the lightest material (rung 4), and abort
-//! (rung 5).  Mass, momentum and kinetic energy are unchanged except by masking and
-//! deletion.
+//! equilibrium, none for frozen). The volume moved does work at the common pressure.
+//! If relaxation fails, try PTE when pressure relaxation is active, then fall back to
+//! the advected state. Repair a below-floor advected temperature by exchanging energy.
+//! If repair fails or the advected fractions are invalid, delete the lightest material
+//! and retry.
 TaskStatus Relax(MeshData<Real> *md, const Stage stage) {
   using closure_impl::LocalEosIndexer;
-  using relaxation_impl::Admissible;
-  using relaxation_impl::MaterialAdmissible;
-  using relaxation_impl::Projection;
   using relaxation_impl::SolvePressureEquilibrium;
   using relaxation_impl::SolveResult;
   using relaxation_impl::ThermalRelaxation;
+  using relaxation_impl::ValidVolumeFraction;
 
   auto pm = md->GetParentPointer();
   auto &closure = pm->packages.Get("closure");
@@ -627,7 +517,7 @@ TaskStatus Relax(MeshData<Real> *md, const Stage stage) {
                 K += eos_e[s].BulkModulusFromDensityInternalEnergy(
                     rho_m, share[slice[s]] / rhobar_s[s], lambda_c[s]);
               }
-              if (!(K > 0.0) || !Kokkos::isfinite(K)) return Real(0.0);
+              if (!(K > 0.0)) return Real(0.0);
               const Real cs = std::sqrt(K / rho_m);
               tau = std::max(tau, c_tau * h / cs);
               r[s] = cs / (a_star_s[s] * h);
@@ -668,11 +558,13 @@ TaskStatus Relax(MeshData<Real> *md, const Stage stage) {
 
           // Blends pressure relaxation from (a*, e_base) by w_p
           auto blend = [&](const Real *e_base) {
-            if (w_p == 1.0) return;
+            if (w_p == 1.0) return true;
             for (int s = 0; s < n; s++) {
               alpha_s[s] = a_star_s[s] + w_p * (alpha_s[s] - a_star_s[s]);
+              if (!ValidVolumeFraction(alpha_s[s])) return false;
               sie_s[s] = e_base[s] + w_p * (sie_s[s] - e_base[s]);
             }
+            return true;
           };
 
           bool accepted = false;
@@ -681,11 +573,13 @@ TaskStatus Relax(MeshData<Real> *md, const Stage stage) {
             for (int s = 0; s < n; s++) {
               asum += S(slice[s], comp::alpha);
             }
+            bool valid_advected = true;
             Real rhoe = 0.0;
             for (int s = 0; s < n; s++) {
               const int m = slice[s];
               rhobar_s[s] = S(m, comp::rhobar);
               a_star_s[s] = S(m, comp::alpha) / asum;
+              valid_advected = valid_advected && ValidVolumeFraction(a_star_s[s]);
               e_star_s[s] = electrons
                                 ? (S(m, comp::energy) - share[m]) / rhobar_s[s] - ke_m[m]
                                 : S(m, comp::energy) / rhobar_s[s] - ke_m[m];
@@ -693,16 +587,33 @@ TaskStatus Relax(MeshData<Real> *md, const Stage stage) {
               rhoe += rhobar_s[s] * e_star_s[s];
             }
 
-            // Rung 0: the state itself for one material
+            const Real Tguess = std::max(v(b, ccbulk::temperature(), k, j, i), tfloor);
+            bool repaired = false, conservative = false;
+            auto accept_temperatures = [&](const bool allow_floor) {
+              bool cold = false;
+              for (int s = 0; s < n; ++s) {
+                T_s[s] = eos_c[s].TemperatureFromDensityInternalEnergy(
+                    rhobar_s[s] / alpha_s[s], sie_s[s], lambda_c[s]);
+                if (T_s[s] >= tfloor) continue;
+                if (!(T_s[s] < tfloor)) return false;
+                cold = true;
+              }
+              repaired = cold && Fallback::RungThreeThermalRepair(
+                                     n, eos_c, lambda_c, rhobar_s.data(), alpha_s.data(),
+                                     T_s.data(), tfloor, Tguess, allow_floor,
+                                     sie_s.data(), C_s.data(), de_s.data(), conservative);
+              return !cold || repaired;
+            };
+
+            // The state itself for one material
             if (n == 1) {
               alpha_s[0] = 1.0;
               sie_s[0] = e_star_s[0];
-              accepted = Admissible(1, eos_c, lambda_c, rhobar_s.data(), alpha_s.data(),
-                                    sie_s.data());
-            } else {
+              accepted = accept_temperatures(true);
+            } else if (valid_advected) {
               if (pressure_step && tau_p_model != TauP::constant) w_p = tau_p_weight();
 
-              // Rung 0: thermal relaxation toward T* at a*, with C_m = rhobar_m c_v,m
+              // Thermal relaxation toward T* at a*, with C_m = rhobar_m c_v,m
               bool thermal_ok = true;
               if (thermal_step && w_T > 0.0) {
                 for (int s = 0; s < n; s++) {
@@ -711,8 +622,10 @@ TaskStatus Relax(MeshData<Real> *md, const Stage stage) {
                       rho_m, e_star_s[s], lambda_c[s]);
                   C_s[s] = rhobar_s[s] * eos_c[s].SpecificHeatFromDensityInternalEnergy(
                                              rho_m, e_star_s[s], lambda_c[s]);
-                  thermal_ok = thermal_ok && Kokkos::isfinite(T_s[s]) &&
-                               Kokkos::isfinite(C_s[s]) && C_s[s] > 0.0;
+                  if (!(C_s[s] > 0.0)) {
+                    thermal_ok = false;
+                    break;
+                  }
                 }
                 if (thermal_ok) {
                   ThermalRelaxation(n, C_s.data(), T_s.data(), w_T, de_s.data());
@@ -724,99 +637,39 @@ TaskStatus Relax(MeshData<Real> *md, const Stage stage) {
 
               // Then pressure relaxation toward p*
               if (thermal_ok) {
-                bool step_ok = true;
                 if (pressure_step) {
                   Real pi;
                   const auto result = SolvePressureEquilibrium(
                       n, eos_c, lambda_c, rhobar_s.data(), a_star_s.data(), e_th_s.data(),
                       tol, max_iter, alpha_s.data(), de_s.data(), pi);
-                  step_ok = (result != SolveResult::failed);
-                  if (step_ok) {
+                  if (result != SolveResult::failed) {
                     for (int s = 0; s < n; s++) {
                       sie_s[s] = e_th_s[s] + de_s[s] / rhobar_s[s];
                     }
-                    blend(e_th_s.data());
+                    accepted = blend(e_th_s.data());
                   }
                 } else {
                   for (int s = 0; s < n; s++) {
                     alpha_s[s] = a_star_s[s];
                     sie_s[s] = e_th_s[s];
                   }
-                }
-                if (step_ok) {
-                  accepted = Admissible(n, eos_c, lambda_c, rhobar_s.data(),
-                                        alpha_s.data(), sie_s.data());
+                  accepted = true;
                 }
               }
 
-              // Rung 1: the PTE projection as the pressure target
+              if (accepted) accepted = accept_temperatures(true);
               if (!accepted && pressure_step) {
-                if (use_general_pte) {
-                  const Real Tguess =
-                      std::max(v(b, ccbulk::temperature(), k, j, i), tfloor);
-                  accepted = Projection(n, eos_c, lambda_c, rhobar_s.data(),
-                                        a_star_s.data(), rhoe, Tguess, tfloor, pte_params,
-                                        alpha_s.data(), sie_s.data());
-                } else {
-                  accepted = relaxation_impl::IdealGasProjection(
-                      n, eos_c, lambda_c, rhobar_s.data(), rhoe, tfloor, alpha_s.data(),
-                      sie_s.data());
-                }
-                if (accepted) {
-                  blend(thermal_ok ? e_th_s.data() : e_star_s.data());
-                  accepted = Admissible(n, eos_c, lambda_c, rhobar_s.data(),
-                                        alpha_s.data(), sie_s.data());
-                }
+                accepted = Fallback::RungOnePTE(n, eos_c, lambda_c, rhobar_s.data(),
+                                                a_star_s.data(), rhoe, Tguess, tfloor,
+                                                use_general_pte, pte_params,
+                                                alpha_s.data(), sie_s.data()) &&
+                           blend(thermal_ok ? e_th_s.data() : e_star_s.data()) &&
+                           accept_temperatures(true);
               }
-
-              // Rung 2: the advected state, without relaxation
               if (!accepted) {
-                for (int s = 0; s < n; s++) {
-                  alpha_s[s] = a_star_s[s];
-                  sie_s[s] = e_star_s[s];
-                }
-                accepted = Admissible(n, eos_c, lambda_c, rhobar_s.data(), alpha_s.data(),
-                                      sie_s.data());
-              }
-
-              // Rung 3: the inadmissible materials are reset to the C-weighted mean
-              // temperature of the admissible ones, which give up the energy by C weights
-              if (!accepted) {
-                std::array<bool, MAX_MATERIALS> ok_s;
-                Real csum = 0.0, ct = 0.0;
-                int nbad = 0;
-                for (int s = 0; s < n; s++) {
-                  ok_s[s] = MaterialAdmissible(eos_c[s], lambda_c[s], rhobar_s[s],
-                                               alpha_s[s], sie_s[s]);
-                  if (ok_s[s]) {
-                    const Real rho_m = rhobar_s[s] / alpha_s[s];
-                    T_s[s] = eos_c[s].TemperatureFromDensityInternalEnergy(
-                        rho_m, sie_s[s], lambda_c[s]);
-                    C_s[s] = rhobar_s[s] * eos_c[s].SpecificHeatFromDensityInternalEnergy(
-                                               rho_m, sie_s[s], lambda_c[s]);
-                    csum += C_s[s];
-                    ct += C_s[s] * T_s[s];
-                  } else {
-                    nbad++;
-                  }
-                }
-                if (nbad < n && csum > 0.0) {
-                  const Real T_target = ct / csum;
-                  Real dE = 0.0;
-                  for (int s = 0; s < n; s++) {
-                    if (ok_s[s]) continue;
-                    const Real e = eos_c[s].InternalEnergyFromDensityTemperature(
-                        rhobar_s[s] / alpha_s[s], T_target, lambda_c[s]);
-                    dE += rhobar_s[s] * (e - sie_s[s]);
-                    sie_s[s] = e;
-                  }
-                  for (int s = 0; s < n; s++) {
-                    if (ok_s[s]) sie_s[s] -= dE * C_s[s] / (csum * rhobar_s[s]);
-                  }
-                  accepted = Kokkos::isfinite(dE) &&
-                             Admissible(n, eos_c, lambda_c, rhobar_s.data(),
-                                        alpha_s.data(), sie_s.data());
-                }
+                Fallback::RungTwoAdvected(n, a_star_s.data(), e_star_s.data(),
+                                          alpha_s.data(), sie_s.data());
+                accepted = accept_temperatures(false);
               }
             }
 
@@ -831,52 +684,54 @@ TaskStatus Relax(MeshData<Real> *md, const Stage stage) {
                   share[slice[s]] = s_new[s];
                 }
               }
+              if (repaired) {
+                // Reuse the finished thermal-step scratch for stored totals and minima.
+                auto &stored = de_s;
+                auto &minimum = T_s;
+                for (int s = 0; s < n; ++s) {
+                  const int m = slice[s];
+                  const Real rb = rhobar_s[s], ee = electrons ? share[m] : 0.0;
+                  minimum[s] = Fallback::StoredFloor(C_s[s], rb, ke_m[m], ee);
+                  stored[s] = std::max(rb * (sie_s[s] + ke_m[m]) + ee, minimum[s]);
+                }
+                auto original = [&](const int s) { return S(slice[s], comp::energy); };
+                PARTHENON_REQUIRE(!conservative ||
+                                      Fallback::BalanceStoredRepair(
+                                          n, original, minimum.data(), stored.data()),
+                                  "closure: could not conserve material energy at the "
+                                  "representable floor");
+                for (int s = 0; s < n; ++s) {
+                  const int m = slice[s];
+                  const Real rb = rhobar_s[s], ee = electrons ? share[m] : 0.0;
+                  const Real sie = stored[s] / rb - ke_m[m] - ee / rb;
+                  const Real T = eos_c[s].TemperatureFromDensityInternalEnergy(
+                      rb / alpha_s[s], sie, lambda_c[s]);
+                  PARTHENON_REQUIRE(
+                      Fallback::MeetsTemperatureFloor(T, tfloor, sie, C_s[s]),
+                      "closure: stored material energy cannot represent the repaired "
+                      "floor");
+                }
+              }
               for (int s = 0; s < n; s++) {
                 const int m = slice[s];
-                // Temperature floor: a material below temp_floor is reset to the energy
-                // at temp_floor and its density
-                const Real rho_m = rhobar_s[s] / alpha_s[s];
-                const bool floored = eos_c[s].TemperatureFromDensityInternalEnergy(
-                                         rho_m, sie_s[s], lambda_c[s]) < tfloor;
-                if (floored) {
-                  const Real sie_f = eos_c[s].InternalEnergyFromDensityTemperature(
-                      rho_m, tfloor, lambda_c[s]);
-                  sie_s[s] = sie_f;
-                }
                 S(m, comp::alpha) = alpha_s[s];
-                if (n > 1 || floored) {
+                if (repaired) {
+                  S(m, comp::energy) = de_s[s];
+                } else if (n > 1) {
                   S(m, comp::energy) = rhobar_s[s] * (sie_s[s] + ke_m[m]);
                   if (electrons) S(m, comp::energy) += share[m];
                 }
               }
-            } else if (n > 1) {
-              // Rung 4: delete the material with the least mass and try again
-              int smin = 0;
-              for (int s = 1; s < n; s++) {
-                if (rhobar_s[s] < rhobar_s[smin]) smin = s;
-              }
-              remove(slice[smin]);
-              for (int s = smin; s < n - 1; s++) {
-                slice[s] = slice[s + 1];
-              }
-              n--;
-            } else {
+            } else if (n == 1) {
               break;
+            } else {
+              Fallback::RungFourDeleteLightest(n, slice.data(), rhobar_s.data(), remove);
             }
           }
 
-          // Rung 5: nothing admissible is left
           if (!accepted) {
-            printf("closure: no admissible state  b=%d k=%d j=%d i=%d  x=%g y=%g z=%g  "
-                   "rho=%g u=(%g %g %g)\n",
-                   b, k, j, i, coords.template Xc<parthenon::X1DIR>(i),
-                   coords.template Xc<parthenon::X2DIR>(j),
-                   coords.template Xc<parthenon::X3DIR>(k), rho, ux, uy, uz);
-            for (int m = 0; m < nmat; m++) {
-              printf("  m=%d alpha=%.17g rhobar=%.17g rhobarE=%.17g\n", m,
-                     S(m, comp::alpha), S(m, comp::rhobar), S(m, comp::energy));
-            }
-            PARTHENON_FAIL("closure: aborting on a cell with no admissible state");
+            Fallback::RungFiveAbortEmptyCell(nmat, old.data(), coords, b, k, j, i, rho,
+                                             ux, uy, uz);
           }
 
           // A material compressed below the volume fraction threshold is masked here
@@ -949,8 +804,8 @@ TaskStatus Relax(MeshData<Real> *md, const Stage stage) {
 //! material receives the energy of its local solve, s_m = rhobar_m [e_m(rho_m, T_m^rad) -
 //! e_m(rho_m, T_m)] with T_m^rad its temperature there, and the
 //! rest dE - sum s_m (the transport's part of the Jacobi feedback, the solve tolerance,
-//! the intensity clip) by C_m = rhobar_m c_v,m.  If the s_m are not finite, all of dE is
-//! split by C_m (or by mass).
+//! the intensity clip) by C_m = rhobar_m c_v,m.  If the heat capacity sum is nonpositive,
+//! the residual is split by mass.
 template <typename MaterialTemperature>
 void Apply(MeshData<Real> *md, IndexDomain domain) {
   using closure_impl::LocalEosIndexer;
@@ -1019,7 +874,6 @@ void Apply(MeshData<Real> *md, IndexDomain domain) {
           LambdaIndexer_t lambda_c(v, slice.data(), b, k, j, i);
           std::array<Real, MAX_MATERIALS> s_s, c_s;
           Real ssum = 0.0, csum = 0.0;
-          bool ok = true;
           for (int s = 0; s < n; s++) {
             const int m = slice[s];
             const Real rhob = v(b, ccmat::rho(m), k, j, i);
@@ -1033,19 +887,11 @@ void Apply(MeshData<Real> *md, IndexDomain domain) {
             s_s[s] = (T1 == T0) ? 0.0 : rhob * (e1 - e0);
             c_s[s] =
                 rhob * eos_c[s].SpecificHeatFromDensityTemperature(rho, T1, lambda_c[s]);
-            ok = ok && Kokkos::isfinite(s_s[s]);
             ssum += s_s[s];
             csum += c_s[s];
           }
-          if (!ok) {
-            ssum = 0.0;
-            for (int s = 0; s < n; s++) {
-              s_s[s] = 0.0;
-            }
-          }
-
           // The rest by C_m, or by mass if those fail
-          if (!(csum > 0.0) || !Kokkos::isfinite(csum)) {
+          if (!(csum > 0.0)) {
             csum = 0.0;
             for (int s = 0; s < n; s++) {
               c_s[s] = v(b, ccmat::rho(slice[s]), k, j, i);
@@ -1078,7 +924,7 @@ Apply<RadiationDiffusion::MultiGroupVars::material_temperature>(MeshData<Real> *
 //! Gamma + sum Gamma^-. The products deposit their energy in the electrons, which the
 //! materials share: w_m = C_m / sum C, with C_m = rhobar_m c_v,m from the updated
 //! rhobar_m and c_v,m at the start of the stage, so that every material temperature rises
-//! by the same amount to first order; by mass when sum C is not positive and finite.
+//! by the same amount to first order; by mass when sum C is nonpositive.
 TaskStatus AddMaterialSources(MeshData<Real> *umd, MeshData<Real> *src,
                               const Real beta_dt) {
   auto v = riot::MakePack<ccmat::rho, ccmat::total_material_energy, cm::specific_heat,
@@ -1118,7 +964,7 @@ TaskStatus AddMaterialSources(MeshData<Real> *umd, MeshData<Real> *src,
           // by mass
           const Real deposit =
               vs(b, ccbulk::total_material_energy(), k, j, i) - ke * gsum - rsum;
-          const bool use_c = (csum > 0.0) && Kokkos::isfinite(csum);
+          const bool use_c = csum > 0.0;
           for (int m = 0; m < nmat; m++) {
             const Real w =
                 use_c ? c(m) / csum

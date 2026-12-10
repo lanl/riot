@@ -1041,10 +1041,6 @@ AdvancedMaterialTemperatures(const bool &verbose, const Real &tflr,
     // Every residual at round-off
     bool roundoff = true;
     for (int s = 0; s < n; ++s) {
-      if (!std::isfinite(res[s])) {
-        if (verbose) PARTHENON_WARN("Radiation material temperatures not finite!");
-        return false;
-      }
       roundoff = roundoff && (std::abs(res[s]) <= 64.0 * eps * scale[s]);
     }
     if (roundoff) {
@@ -1059,7 +1055,7 @@ AdvancedMaterialTemperatures(const bool &verbose, const Real &tflr,
     }
     for (int p = 0; p < n; ++p) {
       const Real piv = jac[p * n + p];
-      if (!(piv != 0.0) || !std::isfinite(piv)) {
+      if (piv == 0.0) {
         if (verbose) PARTHENON_WARN("Radiation material temperatures singular!");
         return false;
       }
@@ -1099,8 +1095,7 @@ AdvancedMaterialTemperatures(const bool &verbose, const Real &tflr,
     for (int h = 0; h < 64 && !admissible; ++h, lam *= 0.5) {
       admissible = true;
       for (int s = 0; s < n; ++s) {
-        admissible = admissible && std::isfinite(dtemp[s]) &&
-                     (dtemp[s] >= 0.0 || temp[s] + lam * dtemp[s] > tflr);
+        admissible = admissible && (dtemp[s] >= 0.0 || temp[s] + lam * dtemp[s] > tflr);
       }
       if (admissible) {
         for (int s = 0; s < n; ++s) {

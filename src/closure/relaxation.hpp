@@ -31,16 +31,20 @@ using namespace parthenon::package::prelude;
 namespace relaxation_impl {
 using RiotLimits::MAX_MATERIALS;
 
+KOKKOS_INLINE_FUNCTION bool ValidVolumeFraction(const Real alpha) {
+  return alpha > 0.0 && alpha <= 1.0;
+}
+
 enum class SolveResult { converged, bisected, failed };
 enum class VolumeResult { root, full, failed };
 
 //----------------------------------------------------------------------------------------
-//! \fn  bool Closure::relaxation_impl::WorkPath
+//! \fn  void Closure::relaxation_impl::WorkPath
 //! \brief The pressure p and strain residual h = p - pi of a material at volume fraction
 //! a on its work path at pressure pi, with the path modulus Kh = K + (pi - p) Gamma and
-//! c = 1 + Gamma (1 - a*/a).  False if any of them is not finite.
+//! c = 1 + Gamma (1 - a*/a).
 template <typename EOS_t, typename Lambda_t>
-KOKKOS_INLINE_FUNCTION bool WorkPath(const EOS_t &eos, Lambda_t &&lambda,
+KOKKOS_INLINE_FUNCTION void WorkPath(const EOS_t &eos, Lambda_t &&lambda,
                                      const Real rhobar, const Real a_star,
                                      const Real e_star, const Real a, const Real pi,
                                      Real &p, Real &h, Real &Kh, Real &c) {
@@ -52,7 +56,6 @@ KOKKOS_INLINE_FUNCTION bool WorkPath(const EOS_t &eos, Lambda_t &&lambda,
   h = p - pi;
   Kh = K + (pi - p) * G;
   c = 1.0 + G * (1.0 - a_star / a);
-  return Kokkos::isfinite(h) && Kokkos::isfinite(Kh) && Kokkos::isfinite(c);
 }
 
 //----------------------------------------------------------------------------------------
@@ -69,9 +72,7 @@ KOKKOS_INLINE_FUNCTION VolumeResult VolumeCurve(const EOS_t &eos, Lambda_t &&lam
                                                 Real &a) {
   constexpr Real eps = std::numeric_limits<Real>::epsilon();
   Real p, h, Kh, c;
-  if (!WorkPath(eos, lambda, rhobar, a_star, e_star, a, pi, p, h, Kh, c)) {
-    return VolumeResult::failed;
-  }
+  WorkPath(eos, lambda, rhobar, a_star, e_star, a, pi, p, h, Kh, c);
   if (Kh > 0.0 && std::abs(h) <= tol * Kh) return VolumeResult::root;
 
   // Bracket [lo, hi] with h(lo) >= 0 >= h(hi)
@@ -81,9 +82,8 @@ KOKKOS_INLINE_FUNCTION VolumeResult VolumeCurve(const EOS_t &eos, Lambda_t &&lam
     if (it == max_iter) return VolumeResult::failed;
     if (up && hi >= 1.0) return VolumeResult::full;
     const Real a_try = up ? std::min(2.0 * hi, 1.0) : 0.5 * lo;
-    if (!WorkPath(eos, lambda, rhobar, a_star, e_star, a_try, pi, p, h, Kh, c)) {
-      return VolumeResult::failed;
-    }
+    if (a_try == 0.0) return VolumeResult::failed;
+    WorkPath(eos, lambda, rhobar, a_star, e_star, a_try, pi, p, h, Kh, c);
     if (up) {
       if (h > 0.0) lo = a_try;
       hi = a_try;
@@ -98,9 +98,7 @@ KOKKOS_INLINE_FUNCTION VolumeResult VolumeCurve(const EOS_t &eos, Lambda_t &&lam
   // Safeguarded Newton, da = a h / Kh
   a = 0.5 * (lo + hi);
   for (int it = 0; it < max_iter; it++) {
-    if (!WorkPath(eos, lambda, rhobar, a_star, e_star, a, pi, p, h, Kh, c)) {
-      return VolumeResult::failed;
-    }
+    WorkPath(eos, lambda, rhobar, a_star, e_star, a, pi, p, h, Kh, c);
     if (Kh > 0.0 && std::abs(h) <= tol * Kh) return VolumeResult::root;
     if (h > 0.0) {
       lo = a;
@@ -138,19 +136,21 @@ KOKKOS_INLINE_FUNCTION SolveResult SolvePressureEquilibrium(
     const Real rho = rhobar[m] / a_star[m];
     p[m] = eos[m].PressureFromDensityInternalEnergy(rho, e_star[m], lambda[m]);
     Kh[m] = eos[m].BulkModulusFromDensityInternalEnergy(rho, e_star[m], lambda[m]);
-    if (!Kokkos::isfinite(p[m]) || !Kokkos::isfinite(Kh[m])) return SolveResult::failed;
     lo = std::min(lo, p[m]);
     hi = std::max(hi, p[m]);
   }
   Real num = 0.0, den = 0.0;
   bool mp_ok = true;
   for (int m = 0; m < n; m++) {
-    mp_ok = mp_ok && (Kh[m] > 0.0);
+    if (!(Kh[m] > 0.0)) {
+      mp_ok = false;
+      break;
+    }
     num += a_star[m] * p[m] / Kh[m];
     den += a_star[m] / Kh[m];
   }
-  pi = num / den;
-  if (!mp_ok || !(pi >= lo && pi <= hi)) pi = 0.5 * (lo + hi);
+  pi = mp_ok && den > 0.0 ? num / den : 0.5 * (lo + hi);
+  if (!(pi >= lo && pi <= hi)) pi = 0.5 * (lo + hi);
 
   // Newton on (alpha, pi)
   const Real g_tol = 4.0 * n * eps;
@@ -159,9 +159,12 @@ KOKKOS_INLINE_FUNCTION SolveResult SolvePressureEquilibrium(
     bool ok = true;
     Real res = 0.0, Khmax = 0.0, g = -1.0;
     for (int m = 0; m < n; m++) {
-      ok = ok && WorkPath(eos[m], lambda[m], rhobar[m], a_star[m], e_star[m], alpha[m],
-                          pi, p[m], h[m], Kh[m], c[m]);
-      ok = ok && (Kh[m] > 0.0);
+      WorkPath(eos[m], lambda[m], rhobar[m], a_star[m], e_star[m], alpha[m], pi, p[m],
+               h[m], Kh[m], c[m]);
+      if (!(Kh[m] > 0.0)) {
+        ok = false;
+        break;
+      }
       res = std::max(res, std::abs(h[m]) / Kh[m]);
       Khmax = std::max(Khmax, Kh[m]);
       g += alpha[m];
@@ -180,14 +183,13 @@ KOKKOS_INLINE_FUNCTION SolveResult SolvePressureEquilibrium(
     }
     // The root is in [lo, hi].  A step past a bound, which round-off gives when the root
     // is at the bound (a trace material), is clipped to it.
-    Real dpi = sh / sc;
-    if (!Kokkos::isfinite(dpi)) break;
-    dpi = std::min(std::max(pi + dpi, lo), hi) - pi;
+    if (sc == 0.0) break;
+    const Real dpi = std::min(std::max(pi + sh / sc, lo), hi) - pi;
     bool accept = true;
     bool stalled = std::abs(dpi) <= eps * (std::abs(pi) + Khmax);
     for (int m = 0; m < n; m++) {
       da[m] = alpha[m] / Kh[m] * (h[m] - c[m] * dpi);
-      accept = accept && Kokkos::isfinite(da[m]) && (alpha[m] + da[m] > 0.0);
+      accept = accept && (alpha[m] + da[m] > 0.0);
       stalled = stalled && (std::abs(da[m]) <= eps * alpha[m]);
     }
     if (stalled) {

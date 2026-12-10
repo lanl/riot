@@ -326,8 +326,8 @@ SplitEnergyToMaterials(const RiotEOS::EOS_Array_t &electron_eos, const EosMap_t 
     ci_sum += ci[m];
     msum += rhobar;
   }
-  const bool use_ce = (ce_sum > 0.0) && Kokkos::isfinite(ce_sum);
-  const bool use_ci = (ci_sum > 0.0) && Kokkos::isfinite(ci_sum);
+  const bool use_ce = ce_sum > 0.0;
+  const bool use_ci = ci_sum > 0.0;
   for (int m = 0; m < nmat; m++) {
     const Real rhobar = v(b, ccmat::rho(m), k, j, i);
     const Real wm = (msum > 0.0) ? std::max(rhobar, 0.0) / msum : 1.0 / nmat;
