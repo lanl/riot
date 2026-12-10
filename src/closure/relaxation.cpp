@@ -87,6 +87,29 @@ Admissible(const int n, const EosIndexer_t &eos, const LambdaIndexer_t &lambda,
   return true;
 }
 
+template <typename EosIndexer_t, typename LambdaIndexer_t>
+KOKKOS_INLINE_FUNCTION bool
+IdealGasProjection(const int n, const EosIndexer_t &eos, const LambdaIndexer_t &lambda,
+                   const Real *rhobar, const Real rhoe, const Real tfloor, Real *alpha,
+                   Real *sie) {
+  Real heat_capacity = 0.0, pressure_per_temperature = 0.0;
+  for (int m = 0; m < n; ++m) {
+    const auto coeff = closure_impl::GetIdealGasCoefficients(eos[m], lambda[m]);
+    sie[m] = coeff.cv;
+    alpha[m] = rhobar[m] * coeff.gm1_cv;
+    heat_capacity += rhobar[m] * coeff.cv;
+    pressure_per_temperature += alpha[m];
+  }
+  if (!(heat_capacity > 0.0 && pressure_per_temperature > 0.0)) return false;
+  const Real T = rhoe / heat_capacity;
+  if (!(T > tfloor) || !Kokkos::isfinite(T)) return false;
+  for (int m = 0; m < n; ++m) {
+    alpha[m] /= pressure_per_temperature;
+    sie[m] *= T;
+  }
+  return true;
+}
+
 //----------------------------------------------------------------------------------------
 //! \fn  bool Closure::relaxation_impl::Projection
 //! \brief Rung 1: the PTE state P(X*) with the cell's masses and total internal energy
@@ -400,8 +423,12 @@ TaskStatus Relax(MeshData<Real> *md, const Real dt, const Stage stage) {
   auto &eos = materials->Param<RiotEOS::EOS_Array_t>("d.d.EOS");
   auto &eos_from_matid = materials->Param<parthenon::ParArray1D<int>>("d.EOS_from_matid");
   auto &nphase = materials->Param<parthenon::ParArray1D<int>>("d.nphase");
-  auto pte_params = materials->Param<singularity::MixParams>("pte_params");
-  pte_params.verbose = false;
+  const bool use_general_pte = materials->Param<bool>("use_general_pte");
+  singularity::MixParams pte_params;
+  if (use_general_pte) {
+    pte_params = materials->Param<singularity::MixParams>("pte_params");
+    pte_params.verbose = false;
+  }
 
   auto &hydro = pm->packages.Get("hydro");
   const Real mfrac_thr = hydro->Param<Real>("mass_frac_thresh");
@@ -722,11 +749,17 @@ TaskStatus Relax(MeshData<Real> *md, const Real dt, const Stage stage) {
 
               // Rung 1: the PTE projection as the pressure target
               if (!accepted && pressure_step) {
-                const Real Tguess =
-                    std::max(v(b, ccbulk::temperature(), k, j, i), tfloor);
-                accepted =
-                    Projection(n, eos_c, lambda_c, rhobar_s.data(), a_star_s.data(), rhoe,
-                               Tguess, tfloor, pte_params, alpha_s.data(), sie_s.data());
+                if (use_general_pte) {
+                  const Real Tguess =
+                      std::max(v(b, ccbulk::temperature(), k, j, i), tfloor);
+                  accepted = Projection(n, eos_c, lambda_c, rhobar_s.data(),
+                                        a_star_s.data(), rhoe, Tguess, tfloor, pte_params,
+                                        alpha_s.data(), sie_s.data());
+                } else {
+                  accepted = relaxation_impl::IdealGasProjection(
+                      n, eos_c, lambda_c, rhobar_s.data(), rhoe, tfloor, alpha_s.data(),
+                      sie_s.data());
+                }
                 if (accepted) {
                   blend(thermal_ok ? e_th_s.data() : e_star_s.data());
                   accepted = Admissible(n, eos_c, lambda_c, rhobar_s.data(),

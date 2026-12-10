@@ -415,8 +415,6 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
   bool use_general_pte = pin->GetOrAddBoolean(
       "materials", "use_general_pte", false,
       "Force the full PTE solver, even if an analytic (ideal gas) solver will do.");
-  // relaxation mode projects onto PTE with the full solver (Closure::Relax)
-  if (Closure::RelaxationMode(pin)) use_general_pte = true;
   const bool do_ionization = pin->GetBoolean("physics", "ionization");
   const bool do_tn = pin->GetOrAddBoolean("physics", "tn", false);
   const bool do_thinc = pin->GetBoolean("physics", "thinc");

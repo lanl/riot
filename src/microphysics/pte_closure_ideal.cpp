@@ -64,10 +64,6 @@ void Closure::ApplyIdealGasClosure(MeshData<Real> *md, IndexDomain domain) {
   const int nblocks = v.GetNBlocks();
   if (nblocks == 0) return;
 
-  // Reference temperature and density for calling the EOSs
-  const Real rho0 = 1.0;
-  const Real T0 = 300.0;
-
   // Execute Ideal PTE Solve
   using lt = RiotUtils::LoopType<>;
   auto idx_space =
@@ -93,13 +89,9 @@ void Closure::ApplyIdealGasClosure(MeshData<Real> *md, IndexDomain domain) {
           auto eos_loop = [&](const auto &eos) {
             RiotLoop::inner(idx_range, [&](const auto kji) {
               RiotEOS::LambdaIndexerSingle pl(pv_m, kji);
-              const Real cv = eos.SpecificHeatFromDensityTemperature(rho0, T0, pl);
-              const Real bmod0 = eos.BulkModulusFromDensityTemperature(rho0, T0, pl);
-              const Real p0 = eos.PressureFromDensityTemperature(rho0, T0, pl);
-              const Real gamma = bmod0 / p0;
-              const Real gm1_cv = (gamma - 1.0) * cv;
-              rho_cv_sum(kji) += cv * pv_m(ccmat::rho(), kji);
-              rho_gm1_cv_sum(kji) += gm1_cv * pv_m(ccmat::rho(), kji);
+              const auto coeff = closure_impl::GetIdealGasCoefficients(eos, pl);
+              rho_cv_sum(kji) += coeff.cv * pv_m(ccmat::rho(), kji);
+              rho_gm1_cv_sum(kji) += coeff.gm1_cv * pv_m(ccmat::rho(), kji);
             });
           };
           eos_mat.EvaluateDevice(eos_loop);
@@ -127,15 +119,11 @@ void Closure::ApplyIdealGasClosure(MeshData<Real> *md, IndexDomain domain) {
           auto eos_loop = [&](const auto &eos) {
             RiotLoop::inner(idx_range, [&](const auto kji) {
               RiotEOS::LambdaIndexerSingle pl(pv_m, kji);
-              const Real cv = eos.SpecificHeatFromDensityTemperature(rho0, T0, pl);
-              const Real bmod = eos.BulkModulusFromDensityTemperature(rho0, T0, pl);
-              const Real p0 = eos.PressureFromDensityTemperature(rho0, T0, pl);
-              const Real gamma = bmod / p0;
-              const Real gm1_cv = (gamma - 1.0) * cv;
+              const auto coeff = closure_impl::GetIdealGasCoefficients(eos, pl);
 
               // Compute PTE volume fractions
               pv_m(ccmat::volume_fraction(), kji) =
-                  pv_m(ccmat::rho(), kji) * gm1_cv * rho_gm1_cv_sum(kji);
+                  pv_m(ccmat::rho(), kji) * coeff.gm1_cv * rho_gm1_cv_sum(kji);
 
               // Apply masks
               const Real mthr_mask =
