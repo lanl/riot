@@ -25,8 +25,8 @@
 #include <parthenon/package.hpp>
 
 #include "closure/closure.hpp"
-#include "closure/material_fluxes.hpp"
 #include "hydro.hpp"
+#include "material_fluxes.hpp"
 #include "materials/materials.hpp"
 #include "microphysics/eos_riot.hpp"
 #include "microphysics/pte_closure.hpp"
@@ -888,9 +888,8 @@ void CalculateFluxesImpl(MeshData<Real> *md, const Pack_t &v, const StrPack_t &v
         }
 
         if (relaxation_mode) {
-          Closure::SetMaterialFluxes<DIR>(v, idx_range, delta, nmat, mat_minus, mat_plus,
-                                          set_bulk_minus, set_bulk_plus, face_vel,
-                                          riemann_vel);
+          SetMaterialFluxes<DIR>(v, idx_range, delta, nmat, mat_minus, mat_plus,
+                                 set_bulk_minus, set_bulk_plus, face_vel, riemann_vel);
         }
 
         // Electron internal energy flux, carried by the bulk Riemann velocity

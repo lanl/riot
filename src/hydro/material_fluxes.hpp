@@ -10,12 +10,12 @@
 // license in this material to reproduce, prepare derivative works, distribute copies to
 // the public, perform publicly and display publicly, and to permit others to do so.
 //========================================================================================
-#ifndef CLOSURE_MATERIAL_FLUXES_HPP_
-#define CLOSURE_MATERIAL_FLUXES_HPP_
+#ifndef HYDRO_MATERIAL_FLUXES_HPP_
+#define HYDRO_MATERIAL_FLUXES_HPP_
 
 #include "riot_utils/riot_loops.hpp"
 
-namespace Closure {
+namespace Hydro {
 
 // Volume fractions use a normalized upwind state. The energy flux here is purely
 // advective; UpdateMaterialState distributes the work from the mixture flux.
@@ -53,6 +53,6 @@ SetMaterialFluxes(const Pack &v, const Range &idx_range, Delta delta, int nmat,
   });
 }
 
-} // namespace Closure
+} // namespace Hydro
 
-#endif // CLOSURE_MATERIAL_FLUXES_HPP_
+#endif // HYDRO_MATERIAL_FLUXES_HPP_
