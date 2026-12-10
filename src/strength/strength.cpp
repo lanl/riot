@@ -33,26 +33,16 @@ namespace Strength {
 //----------------------------------------------------------------------------------------
 //! \fn  std::shared_ptr<StateDescriptor> Strength::Initialize
 //! \brief
-std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin,
-                                            StateDescriptor *mat_pkg) {
+std::shared_ptr<StateDescriptor> Initialize() {
   namespace ccmat = cell_variables::cell_averaged::mat;
   auto pkg = std::make_shared<StateDescriptor>("strength");
   pkg->FillDerivedMesh = FillDerived;
 
-  // Source term dU/dt variables: deviatoric stress on strength materials.  In relaxation
-  // mode ccmat::total_material_energy of every material also carries the move of
-  // the deviatoric work between the materials (doc sec. str-riot).  The stress exists
-  // only on strength materials, so the material filter is not needed there.
-  auto strength_mats = mat_pkg->Param<std::vector<int>>("strength_mats");
-  if (Closure::RelaxationMode(pin)) {
-    pkg->RegisterMeshDataSubset("dudt", RiotUtils::MakePackageDudtRequirements(
-                                            {ccmat::deviatoric_stress::name(),
-                                             ccmat::total_material_energy::name()}));
-  } else {
-    pkg->RegisterMeshDataSubset(
-        "dudt", RiotUtils::MakePackageDudtRequirements({ccmat::deviatoric_stress::name()},
-                                                       {}, strength_mats));
-  }
+  // Stress is registered only for strength materials. In relaxation mode every
+  // material also receives its share of the deviatoric work.
+  pkg->RegisterMeshDataSubset("dudt", RiotUtils::MakePackageDudtRequirements(
+                                          {ccmat::deviatoric_stress::name(),
+                                           ccmat::total_material_energy::name()}));
 
   return pkg;
 }

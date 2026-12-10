@@ -49,12 +49,10 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
   // Source term dU/dt variables.  In relaxation mode the work of gravity on each material
   // also goes in its ccmat::total_material_energy.
   namespace ccmat = cell_variables::cell_averaged::mat;
-  std::vector<std::string> dudt_vars = {ccbulk::momentum::name(),
-                                        ccbulk::total_material_energy::name()};
-  if (Closure::RelaxationMode(pin))
-    dudt_vars.push_back(ccmat::total_material_energy::name());
-  gravity->RegisterMeshDataSubset("dudt",
-                                  RiotUtils::MakePackageDudtRequirements(dudt_vars));
+  gravity->RegisterMeshDataSubset(
+      "dudt", RiotUtils::MakePackageDudtRequirements(
+                  {ccbulk::momentum::name(), ccbulk::total_material_energy::name(),
+                   ccmat::total_material_energy::name()}));
 
   return gravity;
 }

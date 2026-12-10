@@ -205,8 +205,7 @@ Packages_t RiotDriver::ProcessPackages(std::unique_ptr<ParameterInput> &pin) {
     if (do_thinc) packages.Add(THINC::Initialize(pin.get()));
     packages.Add(Hydro::Initialize(pin.get(), mat_pkg.get()));
   }
-  if (do_strength)
-    packages.Add(Strength::Initialize(pin.get(), packages.Get("materials").get()));
+  if (do_strength) packages.Add(Strength::Initialize());
   if (do_mix) packages.Add(Mix::Initialize(pin.get()));
   if (do_tn) {
     auto isozaids =

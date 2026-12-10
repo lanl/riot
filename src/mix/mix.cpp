@@ -21,6 +21,7 @@
 #include <parthenon/package.hpp>
 
 #include "bhr3/bhr3.1.hpp"
+#include "closure/closure.hpp"
 #include "mix.hpp"
 #include "riot_utils/riot_loops.hpp"
 #include "variables.hpp"
@@ -478,7 +479,8 @@ TaskStatus CalculateMixSource(MeshData<Real> *state, MeshData<Real> *src) {
 //! Adds to the total energy flux register hydro already wrote (hence +=).
 template <parthenon::CoordinateDirection DIR, typename VPack>
 void ComputeViscousFluxesAlongDir(MeshData<Real> *md, const VPack &v,
-                                  ParArray1D<MixModel::BHR3_1> mix_model) {
+                                  ParArray1D<MixModel::BHR3_1> mix_model,
+                                  const bool relaxation_mode) {
   namespace ccbulk = cell_variables::cell_averaged::bulk;
   namespace ccmat = cell_variables::cell_averaged::mat; // partial (conserved) density
   namespace cm = cell_variables::material_averaged;     // intrinsic density, p, sie
@@ -486,7 +488,6 @@ void ComputeViscousFluxesAlongDir(MeshData<Real> *md, const VPack &v,
   using TE = parthenon::TopologicalElement;
 
   const int nblocks = v.GetNBlocks();
-  if (nblocks == 0) return;
 
   using lt = RiotUtils::LoopType<>;
   constexpr TE face = (DIR == X1DIR) ? TE::F1 : (DIR == X2DIR ? TE::F2 : TE::F3);
@@ -578,7 +579,7 @@ void ComputeViscousFluxesAlongDir(MeshData<Real> *md, const VPack &v,
           // volume J_m / rho_m (rho_m of the donor cell) and its energy, the enthalpy
           // term above plus ke J_m.  The material energy fluxes then sum to the bulk
           // one (sum_m J_m = 0), and the work flux of UpdateMaterialState omits them.
-          if (v.GetSize(b, ccmat::total_material_energy()) > 0) {
+          if (relaxation_mode) {
             auto fvm = RiotLoop::make_sparse_flux_pack_view(idx_range, v, DIR, m);
             const Real c = 1.0 / bhr.sigma_c();
             RiotLoop::inner(idx_range, [&](const auto kji) {
@@ -636,9 +637,10 @@ TaskStatus ComputeViscousFluxes(MeshData<Real> *md) {
   if (v.GetNBlocks() == 0) return TaskStatus::complete;
   const int ndim = pm->ndim;
 
-  ComputeViscousFluxesAlongDir<X1DIR>(md, v, mix_model);
-  if (ndim > 1) ComputeViscousFluxesAlongDir<X2DIR>(md, v, mix_model);
-  if (ndim > 2) ComputeViscousFluxesAlongDir<X3DIR>(md, v, mix_model);
+  const bool relaxation_mode = Closure::RelaxationMode(pm);
+  ComputeViscousFluxesAlongDir<X1DIR>(md, v, mix_model, relaxation_mode);
+  if (ndim > 1) ComputeViscousFluxesAlongDir<X2DIR>(md, v, mix_model, relaxation_mode);
+  if (ndim > 2) ComputeViscousFluxesAlongDir<X3DIR>(md, v, mix_model, relaxation_mode);
 
   return TaskStatus::complete;
 }
@@ -659,7 +661,6 @@ void ComputeStressFluxesAlongDir(MeshData<Real> *md, const VPack &v, const FPack
   using TE = parthenon::TopologicalElement;
 
   const int nblocks = v.GetNBlocks();
-  if (nblocks == 0) return;
 
   using lt = RiotUtils::LoopType<>;
   constexpr TE face = (DIR == X1DIR) ? TE::F1 : (DIR == X2DIR ? TE::F2 : TE::F3);
