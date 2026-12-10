@@ -28,6 +28,7 @@
 #include "radiation_diffusion/multigroup_diffusion.hpp"
 #include "radiation_transport/algorithms/explicit.hpp"
 #include "radiation_transport/algorithms/jacobi.hpp"
+#include "resistivity/resistivity.hpp"
 #include "riot_driver.hpp"
 #include "riot_pgen/pgen.hpp"
 #include "riot_pgen/regions.hpp"
@@ -107,6 +108,8 @@ Packages_t RiotDriver::ProcessPackages(std::unique_ptr<ParameterInput> &pin) {
                            "Enable prescribed sources as a function of time");
   const bool do_tracers =
       pin->GetOrAddBoolean("physics", "tracers", false, "Enable tracer particles");
+  const bool do_resistivity = pin->GetOrAddBoolean(
+      "physics", "resistivity", false, "Enable Ohmic resistivity (requires MHD)");
 
   // check for compatibility
   if (do_thinc) PARTHENON_REQUIRE(do_hydro, "THINC requires hydro.");
@@ -138,10 +141,9 @@ Packages_t RiotDriver::ProcessPackages(std::unique_ptr<ParameterInput> &pin) {
                            "Evolve the ideal MHD equations with constrained transport");
   if (do_mhd) {
     PARTHENON_REQUIRE(do_hydro, "MHD requires hydro.");
-    PARTHENON_REQUIRE(!do_radiation_transport,
-                      "MHD with radiation transport is not yet supported.");
     PARTHENON_REQUIRE(!do_mix, "MHD with the BHR mix model is not yet supported.");
   }
+  if (do_resistivity) PARTHENON_REQUIRE(do_mhd, "Resistivity requires MHD.");
 
   // add options to params
   riot->AddParam("do_hydro", do_hydro);
@@ -162,6 +164,7 @@ Packages_t RiotDriver::ProcessPackages(std::unique_ptr<ParameterInput> &pin) {
   riot->AddParam("do_ionization", do_ionization);
   riot->AddParam("do_prescribed_sources", do_prescribed_sources);
   riot->AddParam("do_tracers", do_tracers);
+  riot->AddParam("do_resistivity", do_resistivity);
 
   // determine riot verbosity
   const bool verbose = pin->GetOrAddBoolean("riot", "verbose", true);
@@ -201,7 +204,15 @@ Packages_t RiotDriver::ProcessPackages(std::unique_ptr<ParameterInput> &pin) {
     packages.Add(mat_pkg);
     packages.Add(Closure::Initialize(pin.get(), mat_pkg.get()));
     if (do_thinc) packages.Add(THINC::Initialize(pin.get()));
-    packages.Add(Hydro::Initialize(pin.get(), mat_pkg.get()));
+    auto hydro_pkg = Hydro::Initialize(pin.get(), mat_pkg.get());
+    packages.Add(hydro_pkg);
+  }
+  if (do_resistivity) {
+    auto resistivity_pkg = Resistivity::Initialize(pin.get());
+    packages.Add(resistivity_pkg);
+    if (resistivity_pkg->Param<bool>("implicit")) {
+      OperatorSplitTasks.push_back(Resistivity::ResistiveStep);
+    }
   }
   if (do_strength) packages.Add(Strength::Initialize());
   if (do_mix) packages.Add(Mix::Initialize(pin.get()));

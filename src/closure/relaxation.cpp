@@ -1011,12 +1011,8 @@ TaskStatus AddMaterialEnergySources(MeshData<Real> *umd, MeshData<Real> *src,
 
 //----------------------------------------------------------------------------------------
 //! \fn  TaskStatus Closure::AddMagneticWork
-//! \brief With MHD, the work of the Lorentz force, shared by mass, after
-//! UpdateToNextStage and the constrained-transport update.  E_m excludes the magnetic
-//! energy, and UpdateMaterialState has shared out the whole bulk energy flux, Poynting
-//! flux included, so sum E_m + B^2/2 exceeds the bulk total energy by the change of the
-//! magnetic energy over the stage.  Each material gives back its mass share of that
-//! excess, so sum E_m = E - B^2/2 at the new field.
+//! \brief After the bulk energy and face field updates, share the remaining magnetic
+//! work by mass so that sum E_m = E - B^2/2 in each cell.
 TaskStatus AddMagneticWork(MeshData<Real> *umd) {
   Hydro::FaceToCellB(umd, IndexDomain::interior);
   auto v = riot::MakePack<ccmat::rho, ccmat::total_material_energy,

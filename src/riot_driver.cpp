@@ -38,6 +38,7 @@
 #include "materials/materials.hpp"
 #include "mix/mix.hpp"
 #include "multiphysics/fill_shared_derived.hpp"
+#include "resistivity/resistivity.hpp"
 #include "riot_driver.hpp"
 #include "riot_utils/fpe_trap.hpp"
 #include "riot_utils/sparse_update.hpp"
@@ -114,6 +115,8 @@ RiotDriver::RiotDriver(ParameterInput *pin, ApplicationInput *app_in, Mesh *pm)
   use_general_pte = (do_hydro) ? mat_pkg->Param<bool>("use_general_pte") : false;
   do_mhd = (do_hydro) ? hydro_pkg->Param<bool>("do_mhd") : false;
   do_relaxation_closure = do_hydro && Closure::RelaxationMode(pm);
+  do_explicit_resistivity = riot_pkg->Param<bool>("do_resistivity") &&
+                            !pm->packages.Get("resistivity")->Param<bool>("implicit");
 }
 
 //----------------------------------------------------------------------------------------
@@ -290,6 +293,12 @@ TaskCollection RiotDriver::RiotStepTasks() {
       auto ct_emf = none;
       if (do_mhd) {
         ct_emf = tl.AddTask(hydro_flx, Hydro::CalculateCornerEMF, mu0.get(), dt);
+        // add the resistive EMF eta J to the ideal one, and the Poynting flux eta J x B
+        // to the energy flux after the other tasks that add to it
+        if (do_explicit_resistivity) {
+          ct_emf = tl.AddTask(ct_emf | mix_flx | plasma_viscosity_flx,
+                              Resistivity::AddResistiveFluxes, mu0.get());
+        }
       }
 
       // send flux corrections
@@ -365,17 +374,21 @@ TaskCollection RiotDriver::RiotStepTasks() {
       auto before_update = hydro_flx | mix_flx | set_flx | geom_source | strength_source |
                            gravity_source | plugin_sources | mix_source |
                            tn_shared_source | ionization_source;
-      // constrained-transport update of the face magnetic field
-      auto update_b = none;
-      if (do_mhd) {
-        update_b = tl.AddTask(ct_emf | set_flx, Hydro::UpdateFaceFields, mu0.get(),
-                              mu1.get(), gam0, gam1, beta * dt);
-      }
-
+      auto field_deps = ct_emf | set_flx;
       // Use the stage densities before UpdateToNextStage advances them.
       if (do_relaxation_closure) {
         before_update = tl.AddTask(before_update, Closure::UpdateMaterialState, mu0.get(),
                                    mu1.get(), gam0, gam1, beta * dt);
+        if (do_explicit_resistivity) {
+          before_update = tl.AddTask(before_update, Resistivity::AddExplicitMaterialHeating,
+                                     mu0.get(), beta * dt);
+          field_deps = before_update;
+        }
+      }
+      auto update_b = none;
+      if (do_mhd) {
+        update_b = tl.AddTask(field_deps, Hydro::UpdateFaceFields, mu0.get(), mu1.get(),
+                              gam0, gam1, beta * dt);
       }
       auto update =
           tl.AddTask(before_update, sparse_update::UpdateToNextStage, mu0.get(),

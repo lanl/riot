@@ -10,6 +10,7 @@
 // license in this material to reproduce, prepare derivative works, distribute copies to
 // the public, perform publicly and display publicly, and to permit others to do so.
 //========================================================================================
+// This file was made in part with generative AI.
 
 #include <algorithm>
 #include <limits>
@@ -247,17 +248,8 @@ parthenon::TaskCollection Step(Mesh *pm, parthenon::SimTime &tm, const Real dt) 
     auto &mdpart = pm->mesh_data.GetOrAdd("base", i);
     // update bulk volumetric energy (conserved quantity)
     auto add_energies = tl.AddTask(none, EnergySources, mdpart.get(), tm, dt);
-    // Recompute internal energies, call PTE
-    auto int_derived =
-        tl.AddTask(add_energies, parthenon::Update::PreCommFillDerived<MeshData<Real>>,
-                   mdpart.get());
-    // comms
-    bool multilevel = pm->multilevel;
-    auto set_bc = parthenon::AddBoundaryExchangeTasks<parthenon::BoundaryType::any>(
-        int_derived, tl, mdpart, multilevel);
-    // pot-comms fill derived after PTE
-    auto derive =
-        tl.AddTask(set_bc, parthenon::Update::FillDerived<MeshData<Real>>, mdpart.get());
+    // Recompute internal energies (PTE), exchange, and fill the derived fields
+    RiotUtils::AddOperatorSplitFinalizeTasks(tl, add_energies, mdpart, mdpart);
   }
 
   return tc;

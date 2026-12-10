@@ -68,7 +68,7 @@ class RiotDriver : public EvolutionDriver {
   bool do_hydro, do_thinc, do_strength, do_mix, do_tn, do_levelsets, do_gravity,
       do_multigroup_diffusion, do_ionization, do_lasers, do_relaxation_closure,
       curvilinear;
-  bool fixed_fluid, use_general_pte, sparse_dealloc, do_mhd;
+  bool fixed_fluid, use_general_pte, sparse_dealloc, do_mhd, do_explicit_resistivity;
   riot_plugins::Plugins plugins;
 
   uint64_t GetMaxRss();

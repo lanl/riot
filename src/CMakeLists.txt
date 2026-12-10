@@ -99,6 +99,13 @@ set (SRC_LIST
   radiation_transport/angular_grids/latlon_grid.hpp
   radiation_transport/transport_utils/transport_utils.hpp
 
+  resistivity/resistive_operator.cpp
+  resistivity/resistivity.cpp
+  resistivity/resistivity.hpp
+  resistivity/resistivity_equation.hpp
+  resistivity/resistivity_eta.cpp
+  resistivity/resistivity_model.hpp
+
   riot_pgen/conduction_analytic.cpp
   riot_pgen/conduction_analytic.hpp
   riot_pgen/ei_relax.cpp
@@ -141,6 +148,7 @@ set (SRC_LIST
   riot_utils/sparse_update.cpp
   riot_utils/sparse_update.hpp
   riot_utils/ray_trace.hpp
+  riot_utils/discrete_operators.hpp
   riot_utils/riot_loops.hpp
   riot_utils/riot_utils.hpp
   riot_utils/riot_utils.cpp
