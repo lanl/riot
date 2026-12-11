@@ -51,28 +51,21 @@ def make_input():
     parser.add_argument(
         "--fixed_fluid", action="store_true", help="Hold the gas at rest (implicit)"
     )
-    parser.add_argument(
-        "--mixed",
-        choices=["constant", "spitzer"],
-        nargs="?",
-        const="constant",
-        help="Use two frozen materials with the chosen resistivity",
-    )
     args = parser.parse_args()
 
     riot.input("riot", problem="region_pgen")
     riot.input("parthenon/job", problem_id="resistive_heating")
     riot.input("parthenon/output0", file_type="hst", dt=-1, dn=1)
-    variables = [
-        "c.c.bulk.bfield",
-        "c.c.bulk.internal_energy",
-        "c.c.bulk.total_material_energy",
-    ]
-    if args.mixed:
-        variables.append("c.c.mat.total_material_energy")
-    if args.mixed == "spitzer":
-        variables.extend(["c.c.bulk.electron_internal_energy", "c.c.bulk.Deta"])
-    riot.input("parthenon/output1", variables=variables, file_type="hdf5", dt=args.tlim)
+    riot.input(
+        "parthenon/output1",
+        variables=[
+            "c.c.bulk.bfield",
+            "c.c.bulk.internal_energy",
+            "c.c.bulk.total_material_energy",
+        ],
+        file_type="hdf5",
+        dt=args.tlim,
+    )
     time = dict(nlim=-1, tlim=args.tlim, integrator="rk2", ncycle_out=100)
     if args.fixed_fluid:
         time.update(dt_ceil=args.tlim / args.nsteps)
@@ -112,46 +105,6 @@ def make_input():
         file=__file__,
     )
     riot.input("resistive_heating/params", rho=args.rho, b0=args.b0, b1=args.b1)
-    if args.mixed:
-        riot.input("material1", eos_type="IdealGas", Gamma=5.0 / 3.0, Cv=1.0)
-        riot.input("closure", pressure="frozen", thermal="frozen")
-        riot.input("regions", apply_closure=False)
-        riot.input("hydro", temp_floor=1.0e-12)
-        riot.input(
-            "region0",
-            matid=[0, 1],
-            c_c_mat_volume_fraction_0=0.25,
-            c_c_mat_volume_fraction_1=0.75,
-            c_m_rho_1=3.0 * args.rho,
-            c_m_pressure_1=1.0,
-        )
-
-    if args.mixed == "spitzer":
-        riot.input("physics", ionization=True)
-        riot.input(
-            "ionization",
-            fully_ionized=True,
-            coulomb_logarithm="lee_moore",
-            electron_ion_coupling=False,
-            ion_thermal_conduction=False,
-            electron_thermal_conduction=False,
-        )
-        riot.input("resistivity", model="spitzer", eta=1.0, eta_max=args.eta)
-        te = 2.0e5
-        cv = 1.0e8
-        riot.input("electrons", eos_type="IdealGas", Gamma=5.0 / 3.0, Cv=cv)
-        riot.input("region0", c_c_bulk_electron_temperature=te)
-        for m, z, rho, ti in [(0, 1, args.rho, te), (1, 4, 3.0 * args.rho, 3.0 * te)]:
-            riot.input(
-                f"material{m}",
-                Cv=cv,
-                electron_eos="electrons",
-                mean_atomic_mass=2.0 * z,
-                mean_atomic_number=z,
-            )
-            riot.input(
-                "region0", **{f"c_m_pressure_{m}": (2.0 / 3.0) * rho * cv * (ti + te)}
-            )
 
 
 class resistive_heating:
