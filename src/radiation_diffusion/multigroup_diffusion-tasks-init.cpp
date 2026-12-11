@@ -72,12 +72,11 @@ parthenon::TaskStatus MultiGroupTasks<temperature>::InitializeRadiationQuantitie
   static const auto desc_rhs = parthenon::MakePackDescriptor<Egroup>(md_rhs.get());
   auto pack_rhs = desc_rhs.GetPack(md_rhs.get());
 
-  static const auto desc_base =
-      parthenon::MakePackDescriptor<temperature, ccbulk::internal_energy, ccbulk::rho,
-                                    ccmat::rho, cm::rho, ccmat::volume_fraction, Egroup,
-                                    Fgroup, kappa_cell, kappa_face, dTc, dSdT,
-                                    cm::ionization_zbar, cm::lr_cache, cm::lT_cache>(
-          md_base.get());
+  static const auto desc_base = parthenon::MakePackDescriptor<
+      temperature, ccbulk::internal_energy, ccbulk::rho, ccmat::rho, cm::rho,
+      ccmat::volume_fraction, Egroup, Fgroup, kappa_cell, kappa_face, dTc, dSdT,
+      cm::ionization_zbar, cm::lr_cache, cm::lT_cache, cm::abar_cache, cm::znuc_cache>(
+      md_base.get());
   auto pack_base = desc_base.GetPack(md_base.get());
 
   static const auto desc_star =

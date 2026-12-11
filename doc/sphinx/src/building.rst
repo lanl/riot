@@ -248,3 +248,18 @@ documentation.
      - unset
      - Path to a Parthenon machine-configuration file for compiler and platform
        defaults.
+
+.. _`sec:build-helmholtz`:
+
+Helmholtz EOS
+-------------
+
+The ``Helmholtz`` EOS (Section :ref:`sec:helmholtz-eos`) is a
+``singularity-eos`` option that is off by default. Enable it with
+``-DSINGULARITY_USE_HELMHOLTZ=ON``; it requires ``RIOT_ENABLE_HDF5=ON``.
+
+While the corresponding change is not yet in ``singularity-eos``, RIOT
+carries it as ``riot_singularity_helmholtz.patch`` (a default composition
+for Helmholtz, so per-cell :math:`\bar A`, :math:`\bar Z` in the lambda
+are optional). With ``RIOT_BUILD_SINGULARITY=ON``, CMake applies it to
+``external/singularity-eos`` at configure time.

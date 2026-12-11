@@ -174,6 +174,10 @@ if(RIOT_ENABLE_HDF5)
   set(SINGULARITY_USE_SPINER_WITH_HDF5 ON CACHE BOOL "" FORCE)
   set(PARTHENON_DISABLE_HDF5 OFF CACHE BOOL "" FORCE)
 else()
+  if(SINGULARITY_USE_HELMHOLTZ)
+    message(FATAL_ERROR "Helmholtz EOS requested from Singularity,
+      but HDF5 is off. Enable HDF5 with -DRIOT_ENABLE_HDF5=ON.")
+  endif()
   set(SINGULARITY_USE_SPINER OFF CACHE BOOL "" FORCE)
   set(SINGULARITY_USE_SPINER_WITH_HDF5 OFF CACHE BOOL "" FORCE)
   set(SINGULARITY_USE_HDF5 OFF CACHE BOOL "" FORCE)
@@ -324,6 +328,34 @@ if(RIOT_BUILD_SINGULARITY)
     set(KokkosKernels_INST_ORDINAL_INT OFF CACHE BOOL "" FORCE)
     set(KokkosKernels_INST_ORDINAL_INT OFF CACHE BOOL "" FORCE)
     add_subdirectory(external/kokkos-kernels kokkos-kernels)
+  endif()
+
+  # Apply the Helmholtz default-composition patch to singularity-eos (until merged
+  # upstream). An already applied patch is detected by a reverse check, so manual
+  # application or an updated submodule containing the change are fine.
+  set(SINGULARITY_DIR "${CMAKE_CURRENT_SOURCE_DIR}/external/singularity-eos")
+  set(SINGULARITY_PATCH "${CMAKE_CURRENT_SOURCE_DIR}/riot_singularity_helmholtz.patch")
+  if(EXISTS "${SINGULARITY_PATCH}")
+    execute_process(
+      COMMAND git apply --reverse --check "${SINGULARITY_PATCH}"
+      WORKING_DIRECTORY "${SINGULARITY_DIR}"
+      RESULT_VARIABLE SG_PATCH_APPLIED
+      OUTPUT_QUIET ERROR_QUIET)
+    if(SG_PATCH_APPLIED EQUAL 0)
+      message(STATUS "singularity-eos patch already applied")
+    else()
+      execute_process(
+        COMMAND git apply "${SINGULARITY_PATCH}"
+        WORKING_DIRECTORY "${SINGULARITY_DIR}"
+        RESULT_VARIABLE SG_PATCH_RESULT
+        ERROR_VARIABLE SG_PATCH_ERROR)
+      if(SG_PATCH_RESULT EQUAL 0)
+        message(STATUS "Applied riot_singularity_helmholtz.patch to singularity-eos")
+      else()
+        message(FATAL_ERROR "Failed to apply riot_singularity_helmholtz.patch to "
+                            "${SINGULARITY_DIR}:\n${SG_PATCH_ERROR}")
+      endif()
+    endif()
   endif()
 
   # singularity eos

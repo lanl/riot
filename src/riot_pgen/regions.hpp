@@ -657,6 +657,37 @@ class BlockInitData {
   int num_mask, num_state;
   parthenon::Coordinates_t *coords;
   bool do_3t, fully_ionized;
+  // Flat isotope tables (materials "h.Isotope A/Z/offset"); empty if not needed
+  std::vector<Real> iso_A, iso_Z;
+  std::vector<int> iso_offset;
+
+  // Mean atomic mass/number of material mat_id at sample n, from the isotope mass
+  // fractions in ss (same formulas as the fill of cm::abar_cache/znuc_cache), so the
+  // initial state matches the composition the first PTE sees. Falls back to the EOS
+  // default composition if the material has no isotopes.
+  template <typename EOS_t>
+  RiotEOS::LambdaIndexerAZ
+  cell_composition(const int mat_id, const EOS_t &eos,
+                   std::unordered_map<std::string, VectorOfArrays> &ss, const int n) {
+    Real abar = eos.MeanAtomicMass();
+    Real znuc = eos.MeanAtomicNumber();
+    const auto it = ss.find(var_name<cell_variables::cell_averaged::mat::iso>({mat_id}));
+    const int i0 = iso_offset[mat_id];
+    const int i1 = iso_offset[mat_id + 1];
+    if (it != ss.end() && i1 > i0 && i1 <= static_cast<int>(iso_A.size())) {
+      Real s1 = 0.0, s2 = 0.0;
+      for (int i = i0; i < i1; i++) {
+        const Real x = std::max(it->second(n, i - i0), 0.0);
+        s1 += x / iso_A[i];
+        s2 += x * iso_Z[i] / iso_A[i];
+      }
+      if (s1 > 0.0) {
+        abar = 1.0 / s1;
+        znuc = s2 / s1;
+      }
+    }
+    return RiotEOS::LambdaIndexerAZ(abar, znuc);
+  }
 
   inline auto coordinate_velocities(Real *v) {
     if constexpr (parthenon::IsCoord<parthenon::UniformCylindrical>()) {
@@ -672,23 +703,23 @@ class BlockInitData {
 
   template <typename EOS_t>
   void set_cell_conserved(InitType inputs, Real region_frac, Real *v, EOS_t &eos,
-                          Real &vfrac, Real &density, Real &mx, Real &my, Real &mz,
-                          Real &energy) {
+                          const RiotEOS::LambdaIndexerAZ &lambda, Real &vfrac,
+                          Real &density, Real &mx, Real &my, Real &mz, Real &energy) {
     enum InputIndex { ivfrac, iu0, iu1, ivx, ivy, ivz };
     Real rho, sie;
     if (inputs == InitType::rhoT) {
       rho = v[iu0];
-      sie = eos.InternalEnergyFromDensityTemperature(rho, v[iu1]);
+      sie = eos.InternalEnergyFromDensityTemperature(rho, v[iu1], lambda);
     } else if (inputs == InitType::rhoe) {
       rho = v[iu0];
       sie = v[iu1];
     } else if (inputs == InitType::rhoP) {
       rho = v[iu0];
-      sie = eos.InternalEnergyFromDensityTemperature(rho, 300.0); // just a guess
-      sie = RiotEOS::energy_from_rho_P(eos, rho, v[iu1], sie) / rho;
+      sie = eos.InternalEnergyFromDensityTemperature(rho, 300.0, lambda); // guess
+      sie = RiotEOS::energy_from_rho_P(eos, rho, v[iu1], sie, lambda) / rho;
     } else if (inputs == InitType::PT) {
-      rho = RiotEOS::rho_from_P_T(eos, v[iu0], v[iu1], 20.0);
-      sie = eos.InternalEnergyFromDensityTemperature(rho, v[iu1]);
+      rho = RiotEOS::rho_from_P_T(eos, v[iu0], v[iu1], 20.0, lambda);
+      sie = eos.InternalEnergyFromDensityTemperature(rho, v[iu1], lambda);
     } else {
       PARTHENON_THROW("Invalid InitType for region");
     }
@@ -950,7 +981,8 @@ class BlockInitData {
                     u_e(k, j, i), rhozbar(p, k, j, i));
               } else {
                 set_cell_conserved(regions[r].init_type[mat_id], phase_frac(n, p),
-                                   local_state.data(), eos, vfrac(p, k, j, i),
+                                   local_state.data(), eos,
+                                   cell_composition(mat_id, eos, ss, n), vfrac(p, k, j, i),
                                    rho(p, k, j, i), rhov(0, k, j, i), rhov(1, k, j, i),
                                    rhov(2, k, j, i), E(k, j, i));
               }
@@ -1228,7 +1260,7 @@ class BlockInitData {
             } else {
               set_cell_conserved(
                   regions[r].init_type[mat_id], vol_moments[r][0] * phase_frac(0, p),
-                  local_state.data(), eos,
+                  local_state.data(), eos, cell_composition(mat_id, eos, ss, 0),
                   var_mirror_map[var_name<ccmat::volume_fraction>({mat_id})](p, k, j, i),
                   var_mirror_map[rho_mat_name](p, k, j, i),
                   var_mirror_map[ccbulk::momentum::name()](0, k, j, i),

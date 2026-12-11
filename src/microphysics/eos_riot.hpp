@@ -60,6 +60,9 @@ static constexpr const auto zsplitable =
 // EOS's that should not be zsplit
 static constexpr const auto not_splitable =
     tl<singularity::JWL, singularity::DavisProducts, singularity::DavisReactants,
+#ifdef SINGULARITY_USE_HELMHOLTZ
+       singularity::Helmholtz,
+#endif
        singularity::IdealElectrons>{};
 // A list of EOS's of the form ZSplitE<eos>...
 static constexpr const auto zsplite =
@@ -95,6 +98,35 @@ class LambdaIndexerSimple {
   Real zbar_;
 };
 
+// Composition-only lambda indexer, e.g. for the pgen with cell-dependent isotopes.
+// Provides mean atomic mass/number to EOSs that read them from the lambda (Helmholtz);
+// all other EOSs ignore it.
+class LambdaIndexerAZ {
+ public:
+  static constexpr bool is_type_indexable = true;
+  KOKKOS_INLINE_FUNCTION
+  LambdaIndexerAZ(const Real abar, const Real znuc) : abar_(abar), znuc_(znuc) {}
+
+  KOKKOS_FORCEINLINE_FUNCTION Real
+  operator[](const singularity::IndexableTypes::MeanAtomicMass &) const {
+    return abar_;
+  }
+  KOKKOS_FORCEINLINE_FUNCTION Real
+  operator[](const singularity::IndexableTypes::MeanAtomicNumber &) const {
+    return znuc_;
+  }
+  // Needed to compile with EOSs that require the ionization state (IdealElectrons,
+  // ZSplit). Those are rejected without ionization (materials check_lambdas), so this
+  // is never used at runtime; full ionization is the consistent value.
+  KOKKOS_FORCEINLINE_FUNCTION Real
+  operator[](const singularity::IndexableTypes::MeanIonizationState &) const {
+    return znuc_;
+  }
+
+ private:
+  Real abar_, znuc_;
+};
+
 // (sparse pack view, kji)-driven lambda indexer for the loop abstraction. operator[]
 // returns a live reference into the lr/lT/zbar cache fields in grid memory, so EOS
 // write-backs (root-find guesses, solved zbar) persist across calls.
@@ -117,6 +149,16 @@ class LambdaIndexerSingle {
   KOKKOS_FORCEINLINE_FUNCTION Real &
   operator[](const singularity::IndexableTypes::MeanIonizationState &) const {
     return (*pv_)(cell_variables::material_averaged::ionization_zbar(), kji_);
+  }
+  // NOTE(AH): Read-only: returned by value so that an EOS cannot write back into
+  // the cache. Values are filled by FillAZCacheBlock.
+  KOKKOS_FORCEINLINE_FUNCTION Real
+  operator[](const singularity::IndexableTypes::MeanAtomicMass &) const {
+    return (*pv_)(cell_variables::material_averaged::abar_cache(), kji_);
+  }
+  KOKKOS_FORCEINLINE_FUNCTION Real
+  operator[](const singularity::IndexableTypes::MeanAtomicNumber &) const {
+    return (*pv_)(cell_variables::material_averaged::znuc_cache(), kji_);
   }
 
  private:
@@ -150,6 +192,16 @@ class LambdaIndexerSingleCoord {
   operator[](const singularity::IndexableTypes::MeanIonizationState &) const {
     return (*pack_)(b_, cell_variables::material_averaged::ionization_zbar(m_), k_, j_,
                     i_);
+  }
+  // NOTE(AH): Read-only: returned by value so that an EOS cannot write back into
+  // the cache. Values are filled by FillAZCacheBlock.
+  KOKKOS_FORCEINLINE_FUNCTION Real
+  operator[](const singularity::IndexableTypes::MeanAtomicMass &) const {
+    return (*pack_)(b_, cell_variables::material_averaged::abar_cache(m_), k_, j_, i_);
+  }
+  KOKKOS_FORCEINLINE_FUNCTION Real
+  operator[](const singularity::IndexableTypes::MeanAtomicNumber &) const {
+    return (*pack_)(b_, cell_variables::material_averaged::znuc_cache(m_), k_, j_, i_);
   }
 
  private:

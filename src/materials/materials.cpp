@@ -210,6 +210,11 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
   // JMM: Caching for root finds used by some equations of state
   auto cm_lT_cache = SparsePool::Make<cm::lT_cache>(m, control_field);
   auto cm_lr_cache = SparsePool::Make<cm::lr_cache>(m, control_field);
+  auto cm_abar_cache = SparsePool::Make<cm::abar_cache>(m, control_field);
+  // AH: Using znuc as name to avoid ambiguity with _zbar used for ionization state.
+  // Currently, this is used for the Helmholtz EOS, which assumes a fully ionized plasma
+  // and is therefore incompatible with ionization.
+  auto cm_znuc_cache = SparsePool::Make<cm::znuc_cache>(m, control_field);
 
   // THINC interface profile states
   auto ccmat_thinc_states = SparsePool::Make<ccmat::thinc_states>(m, control_field);
@@ -746,12 +751,18 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
 
   bool add_lR = false;
   bool add_lT = false;
+  bool add_abar = false;
+  bool add_znuc = false;
   auto check_lambdas = [&](auto &eos_vec) {
     for (auto &eos : eos_vec) {
       if (eos.template NeedsLambda<singularity::IndexableTypes::LogDensity>())
         add_lR = true;
       if (eos.template NeedsLambda<singularity::IndexableTypes::LogTemperature>())
         add_lT = true;
+      if (eos.template NeedsLambda<singularity::IndexableTypes::MeanAtomicMass>())
+        add_abar = true;
+      if (eos.template NeedsLambda<singularity::IndexableTypes::MeanAtomicNumber>())
+        add_znuc = true;
       if (!do_ionization &&
           eos.template NeedsLambda<singularity::IndexableTypes::MeanIonizationState>()) {
         PARTHENON_THROW(
@@ -761,10 +772,45 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
   };
   check_lambdas(eos_host);
   check_lambdas(electron_eos_host);
+
+  // NOTE(AH): This guard is rather restrictive and currently only relevant for the
+  // Helmholtz EOS. In the future this guard might need adjustment if an EOS
+  // is added where the guard does not apply.
+  for (const auto matid : matids) {
+    for (int p = 0; p < nphase[matid]; p++) {
+      const auto &eos = eos_host[eos_from_matid[matid] + p];
+      if (eos.template NeedsLambda<singularity::IndexableTypes::MeanAtomicMass>() ||
+          eos.template NeedsLambda<singularity::IndexableTypes::MeanAtomicNumber>()) {
+        const std::string mat_name = "material" + std::to_string(matid);
+        PARTHENON_REQUIRE_THROWS(nphase[matid] == 1,
+                                 mat_name + ": EOS requiring mean atomic mass/number "
+                                            "is not supported for multiphase materials.");
+        PARTHENON_REQUIRE_THROWS(!do_ionization,
+                                 mat_name + ": EOS requiring mean atomic mass/number "
+                                            "is not compatible with ionization.");
+      }
+    }
+  }
+
   for (const auto matid : matids) {
     std::vector<int> phase_size = {nphase[matid]};
     if (add_lR) AddMatId(matid, phase_size, cm_lr_cache);
     if (add_lT) AddMatId(matid, phase_size, cm_lT_cache);
+    if (add_abar) AddMatId(matid, phase_size, cm_abar_cache);
+    if (add_znuc) AddMatId(matid, phase_size, cm_znuc_cache);
+  }
+
+  // Isotope advection reconstructs cm::iso = ccmat::iso / ccmat::phase_rho_sum. TNBurn
+  // allocates phase_rho_sum (and phase fractions) and fills cm::iso itself; without TN,
+  // allocate phase_rho_sum for all materials whenever isotopes are tracked and fill
+  // cm::iso in the materials FillDerived.
+  const bool track_iso_without_tn =
+      !do_tn && std::any_of(num_iso_per_mat.begin(), num_iso_per_mat.end(),
+                            [](const int n) { return n > 0; });
+  if (track_iso_without_tn) {
+    for (const auto matid : matids) {
+      AddMatId(matid, {1, 1}, phase_rho_sum);
+    }
   }
 
   // ...and opacity objects on device
@@ -781,7 +827,7 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
            cm_bulk_modulus, cm_cv, mat_stress, stress, mat_eps, eps, gmod, strength_j2,
            mat_iso, iso, phase_rho_sum, phase_fraction, ccmat_ionization_zbar,
            cm_ionization_zbar, cm_ue, cm_sie_e, cm_electron_internal_energy, cm_lr_cache,
-           cm_lT_cache, ccmat_thinc_states);
+           cm_lT_cache, cm_abar_cache, cm_znuc_cache, ccmat_thinc_states);
 
   // Instantiate device ParArray1D of EOS and Opacity objects, setup PTE list vector
   const int num_eos = eos_host.size();
@@ -836,6 +882,7 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
   params.Add("num_eos", eos_host.size());
   params.Add("d.EOS_from_matid", eos_from_matid_d);
   params.Add("h.EOS_from_matid", eos_from_matid);
+  params.Add("EOS_needs_az_cache", add_abar || add_znuc);
   // Electron EOS
   if (do_ionization) {
     params.Add("d.d.electron_EOS", electron_eos_device);
@@ -892,36 +939,67 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
   params.Add("d.Isotope Fractions", iso_fractions_d);
   params.Add("num_iso_per_mat", num_iso_per_mat_d);
 
-  // Read isotope masses and charges from HDF5 if requested
+  // Read isotope masses and charges from HDF5 if requested. As a fallback
+  // masses and charges are infered from ZAIDs if an EOS needs them.
   // This happens during initialization since masses/charges are fixed material properties
-  if (read_isotope_data) {
+  const bool need_iso_az = read_isotope_data || add_abar || add_znuc;
+  std::vector<std::vector<Real>> iso_masses_per_mat;
+  std::vector<std::vector<int>> iso_charges_per_mat;
+  bool used_zaid_fallback = false;
+  // Read data for each material
+  for (const auto &mat_zaids : iso_zaids) {
+    std::vector<Real> mat_masses;
+    std::vector<int> mat_charges;
+    if (need_iso_az && !mat_zaids.empty()) {
+      if (read_isotope_data) {
 #ifdef SPINER_USE_HDF
-    std::vector<std::vector<Real>> iso_masses_per_mat;
-    std::vector<std::vector<int>> iso_charges_per_mat;
-
-    // Read data for each material
-    for (const auto &mat_zaids : iso_zaids) {
-      if (mat_zaids.empty()) {
-        iso_masses_per_mat.push_back(std::vector<Real>());
-        iso_charges_per_mat.push_back(std::vector<int>());
-        continue;
+        read_isotope_data_from_hdf5(isotope_filename, mat_zaids, mat_masses, mat_charges);
+#else
+        PARTHENON_THROW(
+            "read_isotope_data=true requires HDF5 support (SPINER_USE_HDF). "
+            "Rebuild with HDF5 enabled or set read=false in <isotope_data> block.");
+#endif
+      } else {
+        for (const int zaid : mat_zaids) {
+          const int Z = zaid / 1000;
+          const int A = zaid % 1000;
+          PARTHENON_REQUIRE_THROWS(
+              A > 0 && A < 300, "Cannot infer mass of isotope " + std::to_string(zaid) +
+                                    " from its ZAID. Provide an <isotope_data> block.");
+          mat_masses.push_back(static_cast<Real>(A));
+          mat_charges.push_back(Z);
+        }
+        used_zaid_fallback = true;
       }
-
-      std::vector<Real> mat_masses;
-      std::vector<int> mat_charges;
-      read_isotope_data_from_hdf5(isotope_filename, mat_zaids, mat_masses, mat_charges);
-      iso_masses_per_mat.push_back(mat_masses);
-      iso_charges_per_mat.push_back(mat_charges);
     }
-
-    // Store in params for access by other packages
+    iso_masses_per_mat.push_back(std::move(mat_masses));
+    iso_charges_per_mat.push_back(std::move(mat_charges));
+  }
+  if (used_zaid_fallback && global_rank0) {
+    fprintf(stderr, "No <isotope_data> block: using ZAID mass numbers as isotope masses "
+                    "for mean atomic mass. Provide isotope data for exact masses.\n");
+  }
+  // Flatten to the layout of iso_fractions and store per-material offsets
+  std::vector<Real> iso_A_flat, iso_Z_flat;
+  std::vector<int> iso_offset{0};
+  for (std::size_t m = 0; m < iso_zaids.size(); m++) {
+    for (std::size_t i = 0; i < iso_masses_per_mat[m].size(); i++) {
+      iso_A_flat.push_back(iso_masses_per_mat[m][i]);
+      // Convert charge to Real to avoid typecasting during cache update
+      iso_Z_flat.push_back(static_cast<Real>(iso_charges_per_mat[m][i]));
+    }
+    iso_offset.push_back(iso_offset.back() + num_iso_per_mat[m]);
+  }
+  // Store in params for access by other packages
+  params.Add("d.Isotope A", RiotUtils::VectorToDevice(iso_A_flat, "isotope A"));
+  params.Add("d.Isotope Z", RiotUtils::VectorToDevice(iso_Z_flat, "isotope Z"));
+  params.Add("d.Isotope offset", RiotUtils::VectorToDevice(iso_offset, "isotope offset"));
+  params.Add("h.Isotope A", iso_A_flat);
+  params.Add("h.Isotope Z", iso_Z_flat);
+  params.Add("h.Isotope offset", iso_offset);
+  if (read_isotope_data) {
     params.Add("Isotope Masses", iso_masses_per_mat);
     params.Add("Isotope Charges", iso_charges_per_mat);
-#else
-    PARTHENON_THROW(
-        "read_isotope_data=true requires HDF5 support (SPINER_USE_HDF). "
-        "Rebuild with HDF5 enabled or set read=false in <isotope_data> block.");
-#endif
   }
 
   // Alert user if invoking ideal gas PTE solver
@@ -1018,6 +1096,8 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
   params.Add("pte_stats_avg_fields", pte_stats_avg_fields);
   params.Add("pte_stats_reset_fields", pte_stats_reset_fields);
 
+  if (track_iso_without_tn) materials->FillDerivedMesh = FillIsotopeFractions;
+
   return materials;
 }
 
@@ -1089,4 +1169,111 @@ void read_isotope_data_from_hdf5(const std::string &filename,
   H5Fclose(file);
 }
 #endif
+
+//----------------------------------------------------------------------------------------
+//! \fn  void Materials::FillIsotopeFractions
+//! \brief Material density summed over phases, phase fractions (if allocated), and
+//! isotope mass fractions cm::iso = ccmat::iso / ccmat::phase_rho_sum. cm::iso is the
+//! primitive reconstructed for isotope advection. Called by TNBurn::FillDerived, and
+//! registered as the materials FillDerived when isotopes are tracked without TN.
+void FillIsotopeFractions(MeshData<Real> *md) {
+  namespace ccmat = cell_variables::cell_averaged::mat;
+  namespace cm = cell_variables::material_averaged;
+  using RiotLimits::MAX_MATERIALS;
+
+  Mesh *pm = md->GetMeshPointer();
+  auto &materials = pm->packages.Get("materials");
+  const int max_array_size = materials->Param<int>("max_array_size");
+  const auto &nphase = materials->Param<parthenon::ParArray1D<int>>("d.nphase");
+  PARTHENON_REQUIRE(max_array_size <= MAX_MATERIALS,
+                    "Number of materials exceeds MAX_MATERIALS compile-time limit");
+
+  auto v = riot::MakePack<ccmat::rho, ccmat::phase_rho_sum, ccmat::iso, cm::iso,
+                          cm::phase_fraction>(md);
+
+  const int nblocks = md->NumBlocks();
+  if (nblocks == 0) return;
+
+  using lt = RiotUtils::LoopType<>;
+  auto idx_space = lt::GetIndexSpace(IndexDomain::entire, 0, nblocks, md,
+                                     parthenon::TopologicalElement::CC);
+  RiotLoop::outer(
+      idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
+        // sparse_id -> dense material index; identical for every cell of the block, so
+        // it lives on the stack (bounded by MAX_MATERIALS) rather than in team scratch.
+        std::array<int, MAX_MATERIALS> mat_map;
+        const int nmat = v.GetSize(b, ccmat::phase_rho_sum());
+        const int niso = v.GetSize(b, ccmat::iso());
+
+        // TODO(JMM): Should the phases stuff be its own fill
+        // derived? I think for now it belongs in TN. But if we were
+        // able to add ordering to the per-package fill derived
+        // calls... maybe phases should be their own thing.
+
+        // Fill in phase rho sum
+        int iphase = 0;
+        for (int m = 0; m < nmat; m++) {
+          const int sparse_id = v(b, ccmat::rho(iphase)).sparse_id;
+          mat_map[sparse_id] = m;
+          auto phase_rho_sum =
+              RiotLoop::make_var_view(idx_range, v, ccmat::phase_rho_sum(m));
+          auto phase_rho = RiotLoop::make_var_view(idx_range, v, ccmat::rho(iphase));
+          RiotLoop::inner(idx_range,
+                          [&](const auto kji) { phase_rho_sum(kji) = phase_rho(kji); });
+          iphase++;
+          idx_range.TeamBarrier();
+          // if the material is multiphase, add in those as well
+          for (int p = 1; p < nphase(m); p++) {
+            idx_range.TeamBarrier(); // Should only need the barrier in multiphase
+            auto phase_rho_p = RiotLoop::make_var_view(idx_range, v, ccmat::rho(iphase));
+            RiotLoop::inner(idx_range, [&](const auto kji) {
+              phase_rho_sum(kji) += phase_rho_p(kji);
+            });
+            iphase++;
+            idx_range.TeamBarrier();
+          }
+        }
+
+        // Now fill in phase fractions (only allocated with TN)
+        const bool has_phase_fraction = v.GetSize(b, cm::phase_fraction()) > 0;
+        for (int p = 0; has_phase_fraction && p < nmat; p++) {
+          const int m = mat_map[v(b, ccmat::rho(p)).sparse_id];
+          auto cons = RiotLoop::make_var_view(idx_range, v, ccmat::rho(p));
+          auto prim = RiotLoop::make_var_view(idx_range, v, cm::phase_fraction(p));
+          auto rho = RiotLoop::make_var_view(idx_range, v, ccmat::phase_rho_sum(m));
+          RiotLoop::inner(idx_range, [&](const auto kji) {
+            prim(kji) = cons(kji) * (rho(kji) > 0.0 ? 1.0 / rho(kji) : 0.0);
+          });
+        }
+
+        // Fill in isotopic information
+        for (int iso = 0; iso < niso; iso++) {
+          const int m = mat_map[v(b, ccmat::iso(iso)).sparse_id];
+          auto cons = RiotLoop::make_var_view(idx_range, v, ccmat::iso(iso));
+          auto prim = RiotLoop::make_var_view(idx_range, v, cm::iso(iso));
+          auto rho = RiotLoop::make_var_view(idx_range, v, ccmat::phase_rho_sum(m));
+          RiotLoop::inner(idx_range, [&](const auto kji) {
+            prim(kji) = cons(kji) * (rho(kji) > 0.0 ? 1.0 / rho(kji) : 0.0);
+          });
+        }
+      });
+}
+
+IsoPropsParams GetIsoPropsParams(Mesh *pm) {
+  auto &materials = pm->packages.Get("materials");
+  IsoPropsParams p;
+  p.active = materials->Param<bool>("EOS_needs_az_cache");
+  // NOTE(AH): Currently, the full set of iso props is only
+  // needed when the az_cache needs to be updated. This needs to be
+  // removed if an application needs the full set up properties
+  // without a cache update.
+  if (!p.active) return p;
+  p.eos = materials->Param<RiotEOS::EOS_Array_t>("d.d.EOS");
+  p.eos_from_matid = materials->Param<parthenon::ParArray1D<int>>("d.EOS_from_matid");
+  p.num_iso_per_mat = materials->Param<parthenon::ParArray1D<int>>("num_iso_per_mat");
+  p.iso_offset = materials->Param<parthenon::ParArray1D<int>>("d.Isotope offset");
+  p.iso_A = materials->Param<parthenon::ParArray1D<Real>>("d.Isotope A");
+  p.iso_Z = materials->Param<parthenon::ParArray1D<Real>>("d.Isotope Z");
+  return p;
+}
 } // namespace Materials
