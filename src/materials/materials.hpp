@@ -52,6 +52,7 @@ void AddPools(StateDescriptor *s, SparsePool &p, Args &&...args) {
 }
 
 int CountMaterials(ParameterInput *pin);
+void FillIsotopeFractions(MeshData<Real> *md);
 
 // NOTE(AH): Currently, this is only needed during the fill_shared_derived routines,
 // but future functions might need these properties as well. Therefore this is made

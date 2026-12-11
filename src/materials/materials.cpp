@@ -800,6 +800,19 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
     if (add_znuc) AddMatId(matid, phase_size, cm_znuc_cache);
   }
 
+  // Isotope advection reconstructs cm::iso = ccmat::iso / ccmat::phase_rho_sum. TNBurn
+  // allocates phase_rho_sum (and phase fractions) and fills cm::iso itself; without TN,
+  // allocate phase_rho_sum for all materials whenever isotopes are tracked and fill
+  // cm::iso in the materials FillDerived.
+  const bool track_iso_without_tn =
+      !do_tn && std::any_of(num_iso_per_mat.begin(), num_iso_per_mat.end(),
+                            [](const int n) { return n > 0; });
+  if (track_iso_without_tn) {
+    for (const auto matid : matids) {
+      AddMatId(matid, {1, 1}, phase_rho_sum);
+    }
+  }
+
   // ...and opacity objects on device
   for (auto opac : opac_a_host) {
     opac_a_dvec.push_back(opac.GetOnDevice());
@@ -1083,6 +1096,8 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
   params.Add("pte_stats_avg_fields", pte_stats_avg_fields);
   params.Add("pte_stats_reset_fields", pte_stats_reset_fields);
 
+  if (track_iso_without_tn) materials->FillDerivedMesh = FillIsotopeFractions;
+
   return materials;
 }
 
@@ -1154,6 +1169,95 @@ void read_isotope_data_from_hdf5(const std::string &filename,
   H5Fclose(file);
 }
 #endif
+
+//----------------------------------------------------------------------------------------
+//! \fn  void Materials::FillIsotopeFractions
+//! \brief Material density summed over phases, phase fractions (if allocated), and
+//! isotope mass fractions cm::iso = ccmat::iso / ccmat::phase_rho_sum. cm::iso is the
+//! primitive reconstructed for isotope advection. Called by TNBurn::FillDerived, and
+//! registered as the materials FillDerived when isotopes are tracked without TN.
+void FillIsotopeFractions(MeshData<Real> *md) {
+  namespace ccmat = cell_variables::cell_averaged::mat;
+  namespace cm = cell_variables::material_averaged;
+  using RiotLimits::MAX_MATERIALS;
+
+  Mesh *pm = md->GetMeshPointer();
+  auto &materials = pm->packages.Get("materials");
+  const int max_array_size = materials->Param<int>("max_array_size");
+  const auto &nphase = materials->Param<parthenon::ParArray1D<int>>("d.nphase");
+  PARTHENON_REQUIRE(max_array_size <= MAX_MATERIALS,
+                    "Number of materials exceeds MAX_MATERIALS compile-time limit");
+
+  auto v = riot::MakePack<ccmat::rho, ccmat::phase_rho_sum, ccmat::iso, cm::iso,
+                          cm::phase_fraction>(md);
+
+  const int nblocks = md->NumBlocks();
+  if (nblocks == 0) return;
+
+  using lt = RiotUtils::LoopType<>;
+  auto idx_space = lt::GetIndexSpace(IndexDomain::entire, 0, nblocks, md,
+                                     parthenon::TopologicalElement::CC);
+  RiotLoop::outer(
+      idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
+        // sparse_id -> dense material index; identical for every cell of the block, so
+        // it lives on the stack (bounded by MAX_MATERIALS) rather than in team scratch.
+        std::array<int, MAX_MATERIALS> mat_map;
+        const int nmat = v.GetSize(b, ccmat::phase_rho_sum());
+        const int niso = v.GetSize(b, ccmat::iso());
+
+        // TODO(JMM): Should the phases stuff be its own fill
+        // derived? I think for now it belongs in TN. But if we were
+        // able to add ordering to the per-package fill derived
+        // calls... maybe phases should be their own thing.
+
+        // Fill in phase rho sum
+        int iphase = 0;
+        for (int m = 0; m < nmat; m++) {
+          const int sparse_id = v(b, ccmat::rho(iphase)).sparse_id;
+          mat_map[sparse_id] = m;
+          auto phase_rho_sum =
+              RiotLoop::make_var_view(idx_range, v, ccmat::phase_rho_sum(m));
+          auto phase_rho = RiotLoop::make_var_view(idx_range, v, ccmat::rho(iphase));
+          RiotLoop::inner(idx_range,
+                          [&](const auto kji) { phase_rho_sum(kji) = phase_rho(kji); });
+          iphase++;
+          idx_range.TeamBarrier();
+          // if the material is multiphase, add in those as well
+          for (int p = 1; p < nphase(m); p++) {
+            idx_range.TeamBarrier(); // Should only need the barrier in multiphase
+            auto phase_rho_p = RiotLoop::make_var_view(idx_range, v, ccmat::rho(iphase));
+            RiotLoop::inner(idx_range, [&](const auto kji) {
+              phase_rho_sum(kji) += phase_rho_p(kji);
+            });
+            iphase++;
+            idx_range.TeamBarrier();
+          }
+        }
+
+        // Now fill in phase fractions (only allocated with TN)
+        const bool has_phase_fraction = v.GetSize(b, cm::phase_fraction()) > 0;
+        for (int p = 0; has_phase_fraction && p < nmat; p++) {
+          const int m = mat_map[v(b, ccmat::rho(p)).sparse_id];
+          auto cons = RiotLoop::make_var_view(idx_range, v, ccmat::rho(p));
+          auto prim = RiotLoop::make_var_view(idx_range, v, cm::phase_fraction(p));
+          auto rho = RiotLoop::make_var_view(idx_range, v, ccmat::phase_rho_sum(m));
+          RiotLoop::inner(idx_range, [&](const auto kji) {
+            prim(kji) = cons(kji) * (rho(kji) > 0.0 ? 1.0 / rho(kji) : 0.0);
+          });
+        }
+
+        // Fill in isotopic information
+        for (int iso = 0; iso < niso; iso++) {
+          const int m = mat_map[v(b, ccmat::iso(iso)).sparse_id];
+          auto cons = RiotLoop::make_var_view(idx_range, v, ccmat::iso(iso));
+          auto prim = RiotLoop::make_var_view(idx_range, v, cm::iso(iso));
+          auto rho = RiotLoop::make_var_view(idx_range, v, ccmat::phase_rho_sum(m));
+          RiotLoop::inner(idx_range, [&](const auto kji) {
+            prim(kji) = cons(kji) * (rho(kji) > 0.0 ? 1.0 / rho(kji) : 0.0);
+          });
+        }
+      });
+}
 
 IsoPropsParams GetIsoPropsParams(Mesh *pm) {
   auto &materials = pm->packages.Get("materials");
