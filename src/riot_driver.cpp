@@ -229,6 +229,8 @@ TaskCollection RiotDriver::RiotStepTasks() {
   TaskID none(0);
   const auto any = parthenon::BoundaryType::any;
   const int num_partitions = pmesh->DefaultNumPartitions();
+  const bool do_plasma_viscosity =
+      do_ionization && ion_pkg->Param<bool>("plasma_viscosity");
 
   if (!stage_fields) SelectStageFields();
 
@@ -268,6 +270,12 @@ TaskCollection RiotDriver::RiotStepTasks() {
         hydro_flx = tl.AddTask(thinc_states, Hydro::CalculateFluxes, mu0.get());
       }
 
+      auto strain_rate = none;
+      if (do_strength || do_plasma_viscosity) {
+        strain_rate = tl.AddTask(hydro_flx, Hydro::CalculateStrainRate, mu0.get(),
+                                 do_plasma_viscosity);
+      }
+
       // calculate mix fluxes (before doing flux correction)
       auto mix_flx = none;
       if (do_mix) {
@@ -282,9 +290,9 @@ TaskCollection RiotDriver::RiotStepTasks() {
       }
 
       TaskID plasma_viscosity_flx = none;
-      if (do_ionization) {
+      if (do_plasma_viscosity) {
         plasma_viscosity_flx = tl.AddTask(
-            hydro_flx | mix_flx, Ionization::ComputePlasmaViscousFluxes, mu0.get());
+            strain_rate | mix_flx, Ionization::ComputePlasmaViscousFluxes, mu0.get());
       }
 
       // integrate the face EMFs from the Riemann solve to cell edges (constrained
@@ -308,7 +316,8 @@ TaskCollection RiotDriver::RiotStepTasks() {
       auto geom_source = none;
       if (curvilinear) {
         geom_source = tl.AddTask(
-            none, Hydro::CalculateGeometricSource, mu0.get(),
+            do_plasma_viscosity ? strain_rate : none, Hydro::CalculateGeometricSource,
+            mu0.get(),
             RiotUtils::GetOrAddSubsetPartition(pmesh, hydro_pkg, "dudt", i).get());
       }
 
@@ -316,7 +325,7 @@ TaskCollection RiotDriver::RiotStepTasks() {
       auto strength_source = none;
       if (do_strength) {
         strength_source = tl.AddTask(
-            hydro_flx | mix_flx, Strength::CalculateStrengthSource, mu0.get(),
+            strain_rate | mix_flx, Strength::CalculateStrengthSource, mu0.get(),
             RiotUtils::GetOrAddSubsetPartition(pmesh, strength_pkg, "dudt", i).get());
       }
 
@@ -353,7 +362,7 @@ TaskCollection RiotDriver::RiotStepTasks() {
       auto ionization_source = none;
       if (do_ionization) {
         ionization_source = tl.AddTask(
-            none, Ionization::CalculateElectronPDVWork, mu0.get(),
+            hydro_flx, Ionization::CalculateElectronPDVWork, mu0.get(),
             RiotUtils::GetOrAddSubsetPartition(pmesh, ion_pkg, "dudt", i).get());
         // TODO(JMM): Add heat exchange sources
       }

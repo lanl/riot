@@ -1532,9 +1532,6 @@ TaskStatus ComputePlasmaViscousFluxes(MeshData<Real> *md) {
 
   const Real bulk_viscosity = ionization_params.Get<Real>("ion_bulk_viscosity");
 
-  // Calculate the strain rate tensor.
-  Hydro::CalculateStrainRate(md, vb);
-
   const int ndim = pm->ndim;
 
   using lt = RiotUtils::LoopType<>;

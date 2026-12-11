@@ -74,9 +74,6 @@ TaskStatus CalculateStrengthSource(MeshData<Real> *state, MeshData<Real> *src) {
   const int nblocks = vb.GetNBlocks();
   if (nblocks == 0 || dv.GetMaxNumberOfVars() == 0) return TaskStatus::complete;
 
-  // Calculate strain rate
-  Hydro::CalculateStrainRate(state, vb);
-
   const int ndim = pm->ndim;
   const int dj = (ndim > 1);
   const int dk = (ndim > 2);
