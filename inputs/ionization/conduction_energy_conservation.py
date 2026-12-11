@@ -96,6 +96,9 @@ def make_input():
         electron_thermal_conduction=True,
         electron_conductivity_model="constant",
         electron_conductivity=5.0e5,
+        conduction_nonlinear_max_iterations=50,
+        conduction_nonlinear_tolerance=1.0e-6,
+        conduction_line_search=True,
     )
 
     riot.input(

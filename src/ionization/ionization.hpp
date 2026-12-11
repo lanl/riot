@@ -30,6 +30,8 @@
 #include "variables.hpp"
 
 namespace Ionization {
+
+struct ConductionPicardControl;
 using namespace parthenon::package::prelude;
 
 ElectronThermalConductivityModel
@@ -71,12 +73,38 @@ TaskStatus CalculateIonThermalDiffusionCoefficient(MeshData<Real> *md_base,
                                                    MeshData<Real> *md, Real dt);
 
 template <TransportSpecies Species>
-TaskStatus UpdateTemperatureFromConduction(MeshData<Real> *md_base,
-                                           MeshData<Real> *md_u, const Real dt);
+TaskStatus SaveConductionPicardState(MeshData<Real> *md_base, MeshData<Real> *md);
 
 template <TransportSpecies Species>
-TaskStatus UpdateEnergyFromConductionFlux(MeshData<Real> *md_base,
-                                          MeshData<Real> *md_flux_divergence);
+TaskStatus RestoreConductionStarTemperature(MeshData<Real> *md_base, MeshData<Real> *md);
+
+template <TransportSpecies Species>
+TaskStatus ApplyConductionPicardTemperature(MeshData<Real> *md_base,
+                                            MeshData<Real> *md, MeshData<Real> *md_u,
+                                            std::shared_ptr<ConductionPicardControl> control);
+
+template <TransportSpecies Species>
+TaskStatus AddConductionEnergyResidual(MeshData<Real> *md_base, MeshData<Real> *md,
+                                       MeshData<Real> *md_rhs);
+
+template <TransportSpecies Species>
+TaskStatus ReplaceEnergyFromConductionFlux(MeshData<Real> *md_base, MeshData<Real> *md,
+                                           MeshData<Real> *md_flux_divergence);
+
+template <TransportSpecies Species>
+TaskStatus MeasureConductionPicardUpdate(MeshData<Real> *md_base, MeshData<Real> *md,
+                                         MeshData<Real> *md_update);
+
+template <TransportSpecies Species>
+TaskStatus ApplyConductionPicardDamping(MeshData<Real> *md_base, MeshData<Real> *md,
+                                        std::shared_ptr<Real> step);
+
+template <TransportSpecies Species>
+TaskStatus SaveConductionPicardIterate(MeshData<Real> *md_base, MeshData<Real> *md);
+
+template <TransportSpecies Species>
+TaskStatus FinalizeConductionTimestepCriterion(MeshData<Real> *md_base,
+                                               MeshData<Real> *md, Real dt);
 
 template <TransportSpecies Species>
 TaskStatus SetLocal(MeshData<Real> *md, MeshData<Real> *md_out);

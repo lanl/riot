@@ -70,6 +70,57 @@ CalculateFluxes(std::shared_ptr<parthenon::MeshData<Real>> &md_mat,
 }
 
 //----------------------------------------------------------------------------------------
+//! \brief Apply the conductivity-aware Jacobian flux
+//!
+//! For F = -D(T) grad(T), the linearized face flux is
+//!   dF = -D grad(dT) - 0.5 (D'_R dT_R + D'_L dT_L) grad(T).
+//! Dresponse_high/low store the two coefficients multiplying dT_R/dT_L.
+template <class var_t, class D_t, class response_low_t, class response_high_t>
+inline parthenon::TaskStatus CalculateLinearizedConductionFluxes(
+    std::shared_ptr<parthenon::MeshData<Real>> &md_mat,
+    std::shared_ptr<parthenon::MeshData<Real>> &md) {
+  using namespace parthenon;
+  using TE = parthenon::TopologicalElement;
+
+  const int ndim = md->GetMeshPointer()->ndim;
+  static auto desc =
+      parthenon::MakePackDescriptor<var_t>(md.get(), {}, {PDOpt::WithFluxes});
+  static auto desc_mat =
+      parthenon::MakePackDescriptor<D_t, response_low_t, response_high_t>(md_mat.get());
+  auto pack = desc.GetPack(md.get());
+  auto pack_mat = desc_mat.GetPack(md_mat.get());
+
+  for (int dim = 0; dim < ndim; ++dim) {
+    const auto te = dim == 0 ? TE::F1 : (dim == 1 ? TE::F2 : TE::F3);
+    const int ioff = dim == 0;
+    const int joff = dim == 1;
+    const int koff = dim == 2;
+    const int dir = dim + 1;
+    using lt = RiotUtils::LoopType<LoopConstraint::NoGhost>;
+    auto idx_space =
+        lt::GetIndexSpace(IndexDomain::interior, 0, pack.GetNBlocks(), md.get(), te);
+    RiotLoop::outer(
+        idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
+          const auto &coords = pack.GetCoordinates(b);
+          RiotLoop::inner(idx_range, [&](const int k, const int j, const int i) {
+            const int kl = k - koff;
+            const int jl = j - joff;
+            const int il = i - ioff;
+            const Real correction_high = pack(b, var_t(), k, j, i);
+            const Real correction_low = pack(b, var_t(), kl, jl, il);
+            pack.flux(b, dir, var_t(), k, j, i) =
+                -pack_mat(b, te, D_t(), k, j, i) *
+                    (correction_high - correction_low) /
+                    coords.Dxc(dim + 1, k, j, i) -
+                pack_mat(b, te, response_high_t(), k, j, i) * correction_high -
+                pack_mat(b, te, response_low_t(), k, j, i) * correction_low;
+          });
+        });
+  }
+  return TaskStatus::complete;
+}
+
+//----------------------------------------------------------------------------------------
 //! \fn  parthenon::TaskStatus CalculateLocalLinear
 //! \brief
 template <class var_t, class diag_loc_t>
@@ -96,6 +147,34 @@ CalculateLocalLinear(std::shared_ptr<parthenon::MeshData<Real>> &md_mat,
         auto pout = RiotLoop::make_pack_view(idx_range, pack_out);
         RiotLoop::inner(idx_range, [&](const auto kji) {
           pout(var_t(), kji) = pmat(diag_loc_t(), kji) * pin(var_t(), kji);
+        });
+      });
+  return TaskStatus::complete;
+}
+
+template <class var_t, class diag_loc_t, class pseudo_diag_t>
+inline parthenon::TaskStatus CalculateAugmentedLocalLinear(
+    std::shared_ptr<parthenon::MeshData<Real>> &md_mat,
+    std::shared_ptr<parthenon::MeshData<Real>> &md_in,
+    std::shared_ptr<parthenon::MeshData<Real>> &md_out) {
+  using namespace parthenon;
+  using TE = parthenon::TopologicalElement;
+  static auto desc_mat =
+      MakePackDescriptor<diag_loc_t, pseudo_diag_t>(md_mat.get());
+  static auto desc = MakePackDescriptor<var_t>(md_in.get());
+  auto mat = desc_mat.GetPack(md_mat.get());
+  auto in = desc.GetPack(md_in.get());
+  auto out = desc.GetPack(md_out.get());
+  using lt = RiotUtils::LoopType<>;
+  auto idx_space = lt::GetIndexSpace(IndexDomain::interior, 0, in.GetNBlocks(),
+                                     md_in.get(), TE::CC);
+  RiotLoop::outer(
+      idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
+        RiotLoop::inner(idx_range, [&](const int k, const int j, const int i) {
+          out(b, var_t(), k, j, i) =
+              (mat(b, diag_loc_t(), k, j, i) +
+               mat(b, pseudo_diag_t(), k, j, i)) *
+              in(b, var_t(), k, j, i);
         });
       });
   return TaskStatus::complete;
@@ -258,7 +337,10 @@ AddFluxContribution(parthenon::TaskList &tl, parthenon::TaskID depends_on,
         tl.AddTask(flux_res, parthenon::StartReceiveFluxCorrections, md_in);
     auto send_flxcor = tl.AddTask(flux_res, parthenon::LoadAndSendFluxCorrections, md_in);
     auto recv_flxcor = tl.AddTask(start_flxcor, parthenon::ReceiveFluxCorrections, md_in);
-    flux_res = tl.AddTask(recv_flxcor, parthenon::SetFluxCorrections, md_in);
+    // Do not allow a subsequent matrix application to overwrite the face fluxes until
+    // both sides of the correction exchange have finished using their buffers.
+    flux_res =
+        tl.AddTask(recv_flxcor | send_flxcor, parthenon::SetFluxCorrections, md_in);
   }
   return tl.AddTask(flux_res, FluxMultiplyMatrix<var_t>, md_in, md_out);
 }
@@ -274,9 +356,14 @@ class LinearizedDiffusionEquation {
                        std::shared_ptr<parthenon::MeshData<Real>> &md_mat,
                        std::shared_ptr<parthenon::MeshData<Real>> &md_in,
                        std::shared_ptr<parthenon::MeshData<Real>> &md_out) {
-    auto diag = tl.AddTask(depends_on, CalculateLocalLinear<var_t, diag_loc>, md_mat,
-                           md_in, md_out);
-    auto flux = tl.AddTask(depends_on, CalculateFluxes<var_t, D>, md_mat, md_in);
+    auto diag = tl.AddTask(
+        depends_on,
+        CalculateAugmentedLocalLinear<var_t, diag_loc, pseudo_transient_diag>, md_mat,
+        md_in, md_out);
+    auto flux = tl.AddTask(
+        depends_on,
+        CalculateLinearizedConductionFluxes<var_t, D, Dresponse_low, Dresponse_high>,
+        md_mat, md_in);
     flux = tl.AddTask(flux, CorrectRefinementBoundaryFluxes<var_t>, md_in);
     return AddFluxContribution<var_t>(tl, diag | flux, md_in, md_out);
   }
@@ -290,7 +377,9 @@ class LinearizedDiffusionEquation {
     using namespace parthenon;
     const int ndim = md_mat->GetMeshPointer()->ndim;
 
-    static auto desc_mat = parthenon::MakePackDescriptor<D, D, diag_loc>(md_mat.get());
+    static auto desc_mat =
+        parthenon::MakePackDescriptor<D, Dresponse_low, Dresponse_high, diag_loc,
+                                     pseudo_transient_diag>(md_mat.get());
     static auto desc = parthenon::MakePackDescriptor<var_t>(md_diag.get());
     auto pack = desc.GetPack(md_diag.get());
     auto pack_mat = desc_mat.GetPack(md_mat.get());
@@ -329,7 +418,33 @@ class LinearizedDiffusionEquation {
                               coords.template FaceArea<X3DIR>(k + (ndim > 2), j, i) /
                               coords.template Dxc<X3DIR>(k + (ndim > 2), j, i)) /
                          coords.CellVolume(k, j, i);
-            pout(var_t(), k, j, i) = pack_mat(b, diag_loc(), k, j, i) + diag_elem;
+            // Add the exact cell-diagonal contribution from
+            // -0.5 (D'_R dT_R + D'_L dT_L) grad(T). The full nonsymmetric
+            // response remains in Ax; including its diagonal here improves the
+            // multigrid/Jacobi preconditioner when conductivity is strongly nonlinear.
+            diag_elem +=
+                (pack_mat(b, TE::F1, Dresponse_high(), k, j, i) *
+                     coords.template FaceArea<X1DIR>(k, j, i) -
+                 pack_mat(b, TE::F1, Dresponse_low(), k, j, i + 1) *
+                     coords.template FaceArea<X1DIR>(k, j, i + 1)) /
+                coords.CellVolume(k, j, i);
+            diag_elem +=
+                (ndim > 1) *
+                (pack_mat(b, TE::F2, Dresponse_high(), k, j, i) *
+                     coords.template FaceArea<X2DIR>(k, j, i) -
+                 pack_mat(b, TE::F2, Dresponse_low(), k, j + 1, i) *
+                     coords.template FaceArea<X2DIR>(k, j + 1, i)) /
+                coords.CellVolume(k, j, i);
+            diag_elem +=
+                (ndim > 2) *
+                (pack_mat(b, TE::F3, Dresponse_high(), k, j, i) *
+                     coords.template FaceArea<X3DIR>(k, j, i) -
+                 pack_mat(b, TE::F3, Dresponse_low(), k + 1, j, i) *
+                     coords.template FaceArea<X3DIR>(k + 1, j, i)) /
+                coords.CellVolume(k, j, i);
+            pout(var_t(), k, j, i) = pack_mat(b, diag_loc(), k, j, i) +
+                                     pack_mat(b, pseudo_transient_diag(), k, j, i) +
+                                     diag_elem;
           });
         });
 
