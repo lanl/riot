@@ -150,10 +150,16 @@ TaskListStatus RiotDriver::Step() {
   RiotStepInit();
 
   if (do_lasers) {
-    auto status = Laser::LaserUpdateTasks(pmesh, tm.time, integrator->dt).Execute();
-    if (status != TaskListStatus::complete) return status;
-    bool reset_dt = Laser::CheckDt(pmesh, &integrator->dt);
-    if (reset_dt) tm.dt = integrator->dt;
+    int laser_attempt = 0;
+    bool reset_dt;
+    do {
+      PARTHENON_REQUIRE(laser_attempt++ < 16,
+                        "Laser timestep failed to converge after 16 attempts.");
+      auto status = Laser::LaserUpdateTasks(pmesh, tm.time, integrator->dt).Execute();
+      if (status != TaskListStatus::complete) return status;
+      reset_dt = Laser::CheckDt(pmesh, &integrator->dt);
+      tm.dt = integrator->dt;
+    } while (reset_dt);
   }
 
   auto status = RiotStepTasks().Execute();

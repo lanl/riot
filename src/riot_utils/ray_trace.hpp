@@ -43,6 +43,19 @@ constexpr Real kStepOvershoot = 1.e-8;
 KOKKOS_FORCEINLINE_FUNCTION
 Real sign(const Real val) { return (val > 0) - (val < 0); };
 
+KOKKOS_INLINE_FUNCTION
+Real radial_in(const Real aq, const Real bq, const Real r2, const Real rlo) {
+  const Real disc = bq * bq - aq * (r2 - rlo * rlo);
+  if (bq < 0.0 && disc >= 0.0) return (r2 - rlo * rlo) / (-bq + std::sqrt(disc));
+  return std::numeric_limits<Real>::max();
+}
+
+KOKKOS_INLINE_FUNCTION
+Real radial_out(const Real aq, const Real bq, const Real r2, const Real rhi) {
+  const Real sq = std::sqrt(std::max(bq * bq - aq * (r2 - rhi * rhi), 0.0));
+  return bq > 0.0 ? (rhi * rhi - r2) / (bq + sq) : (sq - bq) / aq;
+}
+
 struct CellInfo {
   KOKKOS_FUNCTION
   CellInfo(const Coordinates_t &coords, const int b, const int numdim)
@@ -103,6 +116,8 @@ class IntegratorBase : public CellInfo {
         context(context) {
     init_cell(xc[0], xc[1], xc[2]);
     x = coord_to_cart(xc[0], xc[1], xc[2]);
+    snap_to_face();
+    init_cell(xc[0], xc[1], xc[2]);
   }
 
   KOKKOS_INLINE_FUNCTION
@@ -177,15 +192,12 @@ class IntegratorBase : public CellInfo {
   // largest Real if it never gets that low.
   KOKKOS_INLINE_FUNCTION
   static Real radial_in(const Real aq, const Real bq, const Real r2, const Real rlo) {
-    const Real disc = bq * bq - aq * (r2 - rlo * rlo);
-    if (bq < 0.0 && disc >= 0.0) return (r2 - rlo * rlo) / (-bq + std::sqrt(disc));
-    return std::numeric_limits<Real>::max();
+    return RayTrace::radial_in(aq, bq, r2, rlo);
   }
   // The distance to where it rises to rhi^2
   KOKKOS_INLINE_FUNCTION
   static Real radial_out(const Real aq, const Real bq, const Real r2, const Real rhi) {
-    const Real sq = std::sqrt(std::max(bq * bq - aq * (r2 - rhi * rhi), 0.0));
-    return bq > 0.0 ? (rhi * rhi - r2) / (bq + sq) : (sq - bq) / aq;
+    return RayTrace::radial_out(aq, bq, r2, rhi);
   }
 
   // The distance along the ray to just past where it leaves the block, or a negative
