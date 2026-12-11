@@ -23,6 +23,7 @@
 
 #include <ports-of-call/robust_utils.hpp>
 
+#include "closure/closure.hpp"
 #include "diagnostics/masses.hpp"
 #include "materials/materials.hpp"
 #include "riot_driver.hpp"
@@ -186,6 +187,10 @@ TaskStatus EnergySources(MeshData<Real> *md, parthenon::SimTime &tm, const Real 
   // Pack material densities (sparse) and the bulk energy this package sources into
   auto v = riot::MakePack<ccmat::rho, ccbulk::total_material_energy>(md);
   if (v.GetNBlocks() == 0) return TaskStatus::complete;
+  // In relaxation mode the source of each material also goes to its E_m, since the bulk
+  // total energy is the sum of E_m there
+  const bool relaxation_mode = Closure::RelaxationMode(pm);
+  auto vE = riot::MakePack<ccmat::total_material_energy>(md);
 
   using lt = RiotUtils::LoopType<>;
   auto idx_space = lt::GetIndexSpace(IndexDomain::interior, 0, v.GetNBlocks(), md,
@@ -211,6 +216,11 @@ TaskStatus EnergySources(MeshData<Real> *md, parthenon::SimTime &tm, const Real 
           }
           RiotLoop::inner(idx_range, [&](const auto kji) {
             pv(ccbulk::total_material_energy(), kji) += pv_m(ccmat::rho(), kji) * dE;
+            if (relaxation_mode) {
+              const auto [k, j, i] = idx_range.GetKJI(kji);
+              vE(b, ccmat::total_material_energy(m), k, j, i) +=
+                  pv_m(ccmat::rho(), kji) * dE;
+            }
           });
           idx_range.TeamBarrier();
         }

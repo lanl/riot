@@ -322,9 +322,8 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin,
                                "Below this mass fraction, materials are excluded from "
                                "PTE in a cell and deleted."));
 
-  // Temperature floor used in general PTE
   params.Add("temp_floor", pin->GetOrAddReal("hydro", "temp_floor", 1.0,
-                                             "The minimum temperature alllowed."));
+                                             "The minimum allowed temperature (K)."));
 
   // History for total kinetic energy
   bool history_tot_ke =
@@ -604,6 +603,125 @@ TaskStatus GuessCellVolumeFractions(MeshData<Real> *md) {
           // it is overwritten.
           idx_range.TeamBarrier();
         }
+      });
+  return TaskStatus::complete;
+}
+
+//----------------------------------------------------------------------------------------
+//! \fn  TaskStatus Hydro::CalculateStrainRate
+//! \brief
+TaskStatus CalculateStrainRate(MeshData<Real> *state, const bool do_plasma_viscosity) {
+  namespace ccbulk = cell_variables::cell_averaged::bulk;
+  namespace ccmat = cell_variables::cell_averaged::mat;
+
+  if (state->NumBlocks() == 0) return TaskStatus::complete;
+  if (!do_plasma_viscosity) {
+    auto stress = riot::MakePack<ccmat::deviatoric_stress>(state);
+    if (stress.GetMaxNumberOfVars() == 0) return TaskStatus::complete;
+  }
+  auto vb = riot::MakePack<ccbulk::face_velocity, ccbulk::strain_rate>(state);
+  const int nblocks = vb.GetNBlocks();
+  if (nblocks == 0) return TaskStatus::complete;
+
+  const int ndim = state->GetParentPointer()->ndim;
+  const int dj = (ndim > 1);
+  const int dk = (ndim > 2);
+
+  using lt = RiotUtils::LoopType<LoopConstraint::NoGhost>;
+  const int nhalo = do_plasma_viscosity ? 1 : 0;
+  auto idx_space = lt::GetIndexSpace(IndexDomain::interior, nhalo, nblocks, state,
+                                     parthenon::TopologicalElement::CC);
+  RiotLoop::outer(
+      idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
+        auto &coords = vb.GetCoordinates(b);
+        // assume these are constants
+        const Real dx = coords.template Dx<X1DIR>();
+        const Real dy = coords.template Dx<X2DIR>();
+        const Real dz = coords.template Dx<X3DIR>();
+
+        auto pvb = RiotLoop::make_pack_view(idx_range, vb);
+
+        // first get the velocity gradient
+        RiotLoop::inner(idx_range, [&](const auto k, const auto j, const auto i) {
+          const Real ivol = 1.0 / coords.CellVolume(k, j, i);
+          const Real area1 = coords.template FaceArea<X1DIR>(k, j, i);
+          const Real area1p = coords.template FaceArea<X1DIR>(k, j, i + 1);
+          const Real area2_lo = coords.template FaceArea<X2DIR>(k, j, i);
+          const Real area2_hi = coords.template FaceArea<X2DIR>(k, j + dj, i);
+          const Real area3_lo = coords.template FaceArea<X3DIR>(k, j, i);
+          const Real area3_hi = coords.template FaceArea<X3DIR>(k + dk, j, i);
+          const Real vdiv = (1.0 / 3.0) *
+                            ((pvb(ccbulk::face_velocity(0), k, j, i + 1) * area1p -
+                              pvb(ccbulk::face_velocity(0), k, j, i) * area1) +
+                             (pvb(ccbulk::face_velocity(4), k, j + dj, i) * area2_hi -
+                              pvb(ccbulk::face_velocity(4), k, j, i) * area2_lo) +
+                             (pvb(ccbulk::face_velocity(8), k + dk, j, i) * area3_hi -
+                              pvb(ccbulk::face_velocity(8), k, j, i) * area3_lo)) *
+                            ivol;
+
+          // Velocity gradient
+          const Real dvxx = (pvb(ccbulk::face_velocity(0), k, j, i + 1) -
+                             pvb(ccbulk::face_velocity(0), k, j, i)) /
+                            dx;
+          const Real dvyx = (pvb(ccbulk::face_velocity(1), k, j, i + 1) -
+                             pvb(ccbulk::face_velocity(1), k, j, i)) /
+                            dx;
+          const Real dvzx = (pvb(ccbulk::face_velocity(2), k, j, i + 1) -
+                             pvb(ccbulk::face_velocity(2), k, j, i)) /
+                            dx;
+          const Real dvxy = (pvb(ccbulk::face_velocity(3), k, j + dj, i) -
+                             pvb(ccbulk::face_velocity(3), k, j, i)) /
+                            dy;
+          Real dvyy = (pvb(ccbulk::face_velocity(4), k, j + dj, i) -
+                       pvb(ccbulk::face_velocity(4), k, j, i)) /
+                      dy;
+          const Real dvzy = (pvb(ccbulk::face_velocity(5), k, j + dj, i) -
+                             pvb(ccbulk::face_velocity(5), k, j, i)) /
+                            dy;
+          const Real dvxz = (pvb(ccbulk::face_velocity(6), k + dk, j, i) -
+                             pvb(ccbulk::face_velocity(6), k, j, i)) /
+                            dz;
+          const Real dvyz = (pvb(ccbulk::face_velocity(7), k + dk, j, i) -
+                             pvb(ccbulk::face_velocity(7), k, j, i)) /
+                            dz;
+          Real dvzz = (pvb(ccbulk::face_velocity(8), k + dk, j, i) -
+                       pvb(ccbulk::face_velocity(8), k, j, i)) /
+                      dz;
+          if constexpr (parthenon::IsCoord<parthenon::UniformSpherical>() ||
+                        parthenon::IsCoord<parthenon::UniformCylindrical>()) {
+
+            const Real r0 = coords.template Xf<X1DIR>(i);
+            const Real r1 = coords.template Xf<X1DIR>(i + 1);
+
+            const Real avg_vr =
+                (2.0 * r0 * r1 *
+                     (pvb(ccbulk::face_velocity(0), k, j, i) +
+                      pvb(ccbulk::face_velocity(0), k, j, i + 1)) +
+                 SQR(r0) * (3.0 * pvb(ccbulk::face_velocity(0), k, j, i) +
+                            pvb(ccbulk::face_velocity(0), k, j, i + 1)) +
+                 SQR(r1) * (pvb(ccbulk::face_velocity(0), k, j, i) +
+                            3.0 * pvb(ccbulk::face_velocity(0), k, j, i + 1))) /
+                (4.0 * (SQR(r0) + r0 * r1 + SQR(r1)));
+
+            const Real vr_over_r = avg_vr / coords.template Xc<X1DIR>(i);
+
+            if constexpr (parthenon::IsCoord<parthenon::UniformSpherical>()) {
+              // theta-theta and phi-phi
+              dvyy = vr_over_r;
+              dvzz = vr_over_r;
+            } else {
+              // cylindrical phi-phi
+              dvzz = vr_over_r;
+            }
+          }
+
+          pvb(ccbulk::strain_rate(0), k, j, i) = dvxx - vdiv;
+          pvb(ccbulk::strain_rate(1), k, j, i) = 0.5 * (dvxy + dvyx);
+          pvb(ccbulk::strain_rate(2), k, j, i) = 0.5 * (dvxz + dvzx);
+          pvb(ccbulk::strain_rate(3), k, j, i) = dvyy - vdiv;
+          pvb(ccbulk::strain_rate(4), k, j, i) = 0.5 * (dvyz + dvzy);
+          pvb(ccbulk::strain_rate(5), k, j, i) = dvzz - vdiv;
+        });
       });
   return TaskStatus::complete;
 }

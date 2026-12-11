@@ -29,6 +29,7 @@
 #include <solvers/solver_base.hpp>
 
 // Local Includes
+#include "closure/closure.hpp"
 #include "gravity/gravity.hpp"
 #include "hydro/hydro.hpp"
 #include "ionization/ionization.hpp"
@@ -103,7 +104,6 @@ RiotDriver::RiotDriver(ParameterInput *pin, ApplicationInput *app_in, Mesh *pm)
   if (do_mix) mix_pkg = pm->packages.Get("mix").get();
   if (do_levelsets) lset_pkg = pm->packages.Get("levelsets").get();
   if (do_tn) tn_pkg = pm->packages.Get("TNBurn").get();
-  if (do_lasers) laser_pkg = pm->packages.Get("laser").get();
   if (do_gravity) gravity_pkg = pm->packages.Get("gravity").get();
   if (do_strength) strength_pkg = pm->packages.Get("strength").get();
   if (do_ionization) ion_pkg = pm->packages.Get("ionization").get();
@@ -113,6 +113,7 @@ RiotDriver::RiotDriver(ParameterInput *pin, ApplicationInput *app_in, Mesh *pm)
   sparse_dealloc = riot_pkg->Param<bool>("sparse_dealloc");
   use_general_pte = (do_hydro) ? mat_pkg->Param<bool>("use_general_pte") : false;
   do_mhd = (do_hydro) ? hydro_pkg->Param<bool>("do_mhd") : false;
+  do_relaxation_closure = do_hydro && Closure::RelaxationMode(pm);
   do_explicit_resistivity = riot_pkg->Param<bool>("do_resistivity") &&
                             !pm->packages.Get("resistivity")->Param<bool>("implicit");
 }
@@ -169,6 +170,38 @@ TaskListStatus RiotDriver::Step() {
   return status;
 }
 
+// Called after Parthenon has resolved each package's dudt subset. The field
+// descriptors are common to all stages and partitions, including after remeshing.
+void RiotDriver::SelectStageFields() {
+  const bool kinematic = riot_pkg->Param<bool>("kinematic_advection");
+  const auto closure_update = Metadata::GetOrAddFlag(metadata::ClosureUpdate);
+  Metadata::FlagCollection flags(
+      Metadata::Cell, kinematic ? Metadata::GetUserFlag(metadata::KinematicAdvected)
+                                : Metadata::WithFluxes);
+  flags.Exclude(Metadata::Flux, closure_update);
+
+  // One group preserves Parthenon's field order for the cell_delta sum.
+  auto stage_field = [&](int, const parthenon::VarID &, const Metadata &md) {
+    return parthenon::MetadataUtils::MatchFlags(flags, md);
+  };
+  stage_fields.emplace(parthenon::impl::PackDescriptor(
+      pmesh->resolved_packages.get(), std::vector<std::string>{"stage"}, stage_field,
+      {parthenon::PDOpt::WithFluxes}));
+
+  if (kinematic) return;
+  for (const auto &[label, pkg] : pmesh->packages.AllPackagesWithSubMeshData("dudt")) {
+    std::vector<parthenon::Uid_t> ids;
+    for (auto uid : pkg->GetAllMeshDataSubsets().at("dudt").GetUids()) {
+      if (!pmesh->resolved_packages->GetFieldMetadata(uid).IsSet(closure_update)) {
+        ids.push_back(uid);
+      }
+    }
+    if (!ids.empty()) {
+      stage_sources.emplace_back(pkg.get(), parthenon::MakePackDescriptor(pmesh, ids));
+    }
+  }
+}
+
 //----------------------------------------------------------------------------------------
 //! \fn  TaskCollection RiotDriver::RiotStepTasks
 //! \brief
@@ -177,16 +210,29 @@ TaskCollection RiotDriver::RiotStepTasks() {
   // Return empty TaskCollection if hydro disabled
   if (!(do_hydro)) return tc;
 
-  if (fixed_fluid && do_lasers)
-    return Laser::LaserDepositionTasks(pmesh, integrator->dt);
-  else if (fixed_fluid)
+  if (fixed_fluid) {
+    const Real dt = integrator->dt;
+    if (do_relaxation_closure) {
+      if (do_lasers) {
+        return Closure::FixedFluidRelaxationTasks(
+            pmesh, dt,
+            {Laser::UpdateMatEnergy, Ionization::AddElectronEnergyToMaterials});
+      }
+      return Closure::FixedFluidRelaxationTasks(pmesh, dt);
+    }
+    if (do_lasers) return Laser::LaserDepositionTasks(pmesh, dt);
     return tc;
+  }
 
   using namespace ::parthenon::Update;
   namespace mdname = container_names;
   TaskID none(0);
   const auto any = parthenon::BoundaryType::any;
   const int num_partitions = pmesh->DefaultNumPartitions();
+  const bool do_plasma_viscosity =
+      do_ionization && ion_pkg->Param<bool>("plasma_viscosity");
+
+  if (!stage_fields) SelectStageFields();
 
   // first deep copy u1 <-- u0
   auto &init_region = tc.AddRegion(num_partitions);
@@ -204,7 +250,6 @@ TaskCollection RiotDriver::RiotStepTasks() {
     const Real gam0 = integrator->gam0[stage - 1];
     const Real gam1 = integrator->gam1[stage - 1];
     const Real dt = integrator->dt;
-    const Real stage_time = tm.time + integrator->c[stage - 1] * dt;
 
     TaskRegion &tr = tc.AddRegion(num_partitions);
     for (int i = 0; i < num_partitions; i++) {
@@ -225,6 +270,12 @@ TaskCollection RiotDriver::RiotStepTasks() {
         hydro_flx = tl.AddTask(thinc_states, Hydro::CalculateFluxes, mu0.get());
       }
 
+      auto strain_rate = none;
+      if (do_strength || do_plasma_viscosity) {
+        strain_rate = tl.AddTask(hydro_flx, Hydro::CalculateStrainRate, mu0.get(),
+                                 do_plasma_viscosity);
+      }
+
       // calculate mix fluxes (before doing flux correction)
       auto mix_flx = none;
       if (do_mix) {
@@ -239,9 +290,9 @@ TaskCollection RiotDriver::RiotStepTasks() {
       }
 
       TaskID plasma_viscosity_flx = none;
-      if (do_ionization) {
+      if (do_plasma_viscosity) {
         plasma_viscosity_flx = tl.AddTask(
-            hydro_flx | mix_flx, Ionization::ComputePlasmaViscousFluxes, mu0.get());
+            strain_rate | mix_flx, Ionization::ComputePlasmaViscousFluxes, mu0.get());
       }
 
       // integrate the face EMFs from the Riemann solve to cell edges (constrained
@@ -265,7 +316,8 @@ TaskCollection RiotDriver::RiotStepTasks() {
       auto geom_source = none;
       if (curvilinear) {
         geom_source = tl.AddTask(
-            none, Hydro::CalculateGeometricSource, mu0.get(),
+            do_plasma_viscosity ? strain_rate : none, Hydro::CalculateGeometricSource,
+            mu0.get(),
             RiotUtils::GetOrAddSubsetPartition(pmesh, hydro_pkg, "dudt", i).get());
       }
 
@@ -273,7 +325,7 @@ TaskCollection RiotDriver::RiotStepTasks() {
       auto strength_source = none;
       if (do_strength) {
         strength_source = tl.AddTask(
-            hydro_flx | mix_flx, Strength::CalculateStrengthSource, mu0.get(),
+            strain_rate | mix_flx, Strength::CalculateStrengthSource, mu0.get(),
             RiotUtils::GetOrAddSubsetPartition(pmesh, strength_pkg, "dudt", i).get());
       }
 
@@ -310,7 +362,7 @@ TaskCollection RiotDriver::RiotStepTasks() {
       auto ionization_source = none;
       if (do_ionization) {
         ionization_source = tl.AddTask(
-            none, Ionization::CalculateElectronPDVWork, mu0.get(),
+            hydro_flx, Ionization::CalculateElectronPDVWork, mu0.get(),
             RiotUtils::GetOrAddSubsetPartition(pmesh, ion_pkg, "dudt", i).get());
         // TODO(JMM): Add heat exchange sources
       }
@@ -322,31 +374,37 @@ TaskCollection RiotDriver::RiotStepTasks() {
           tl.AddTask(recv_flx | hydro_flx | plasma_viscosity_flx | mix_flx | ct_emf,
                      parthenon::SetFluxCorrections, mu0);
 
-      // one giant update kernel to rule them all
-      // JMM: UpdateToNextStage sums every source term in dudt_args into the state
-      // (weighted by beta*dt) as part of the update, so we hand it all the individual
-      // source MeshData objects directly rather than pre-accumulating them into a
-      // separate dudt_all object. Build the list generically from every package that
-      // registered a "dudt" SubMeshData subset. The UIDs were cached when the base
-      // driver allocated the subsets before this step; they are identical across
-      // partitions, so the cached value is valid for this partition i.
       sparse_update::dudt_vec_t dudt_args;
-      for (auto &[label, pkg] : pmesh->packages.AllPackagesWithSubMeshData("dudt")) {
+      for (const auto &[pkg, fields] : stage_sources) {
         auto *smd = RiotUtils::GetOrAddSubsetPartition(pmesh, pkg, "dudt", i).get();
-        const auto &uids = pkg->GetAllMeshDataSubsets().at("dudt").GetUids();
-        dudt_args.emplace_back(smd, uids);
+        dudt_args.emplace_back(smd, &fields);
       }
-      auto update = tl.AddTask(hydro_flx | mix_flx | set_flx | geom_source |
-                                   strength_source | gravity_source | plugin_sources |
-                                   mix_source | tn_shared_source | ionization_source,
-                               sparse_update::UpdateToNextStage, mu0.get(), mu1.get(),
-                               gam0, gam1, beta * dt, dudt_args);
-
-      // constrained-transport update of the face magnetic field
+      auto before_update = hydro_flx | mix_flx | set_flx | geom_source | strength_source |
+                           gravity_source | plugin_sources | mix_source |
+                           tn_shared_source | ionization_source;
+      auto field_deps = ct_emf | set_flx;
+      // Use the stage densities before UpdateToNextStage advances them.
+      if (do_relaxation_closure) {
+        before_update = tl.AddTask(before_update, Closure::UpdateMaterialState, mu0.get(),
+                                   mu1.get(), gam0, gam1, beta * dt);
+        if (do_explicit_resistivity) {
+          before_update = tl.AddTask(before_update, Resistivity::ExplicitCorrection,
+                                     mu0.get(), beta * dt);
+          field_deps = before_update;
+        }
+      }
       auto update_b = none;
       if (do_mhd) {
-        update_b = tl.AddTask(ct_emf | set_flx, Hydro::UpdateFaceFields, mu0.get(),
-                              mu1.get(), gam0, gam1, beta * dt);
+        update_b = tl.AddTask(field_deps, Hydro::UpdateFaceFields, mu0.get(), mu1.get(),
+                              gam0, gam1, beta * dt);
+      }
+      auto update =
+          tl.AddTask(before_update, sparse_update::UpdateToNextStage, mu0.get(),
+                     mu1.get(), gam0, gam1, beta * dt, &*stage_fields, dudt_args);
+      auto update_mat = update;
+      if (do_relaxation_closure) {
+        update_mat = Closure::AddMaterialSourceTasks(tl, update, update_b, mu0.get(),
+                                                     mu1.get(), i, beta * dt);
       }
 
       // Set maximum signal speeds
@@ -382,9 +440,16 @@ TaskCollection RiotDriver::RiotStepTasks() {
                        mu0.get(), IndexDomain::interior);
       }
 
+      auto relax = none;
+      if (do_relaxation_closure) {
+        relax =
+            tl.AddTask(update_mat | radial_return | electron_entropy_to_energy,
+                       Closure::Relax, mu0.get(), Closure::MakeStage(*integrator, stage));
+      }
+
       // set initial guesses for volume fractions for general PTE
       auto set_vfrac = none;
-      if (use_general_pte) {
+      if (use_general_pte && !do_relaxation_closure) {
         // need to get an initial guess for volume fractions
         set_vfrac = tl.AddTask(update | radial_return | electron_entropy_to_energy,
                                Hydro::GuessCellVolumeFractions, mu0.get());
@@ -392,7 +457,7 @@ TaskCollection RiotDriver::RiotStepTasks() {
 
       // set required fields before communication
       auto int_derived = tl.AddTask(update | update_b | radial_return |
-                                        electron_entropy_to_energy | set_vfrac,
+                                        electron_entropy_to_energy | set_vfrac | relax,
                                     PreCommFillDerived<MeshData<Real>>, mu0.get());
 
       // communicate boundaries

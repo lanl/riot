@@ -425,19 +425,7 @@ TaskCollection LaserUpdateTasks(Mesh *pm, const Real t0, const Real dt) {
 }
 
 TaskCollection LaserDepositionTasks(Mesh *pm, const Real dt) {
-  TaskID none;
-  const int num_partitions = pm->DefaultNumPartitions();
-  TaskCollection tc;
-  auto &reg = tc.AddRegion(num_partitions);
-  for (int i = 0; i < num_partitions; i++) {
-    auto &tl = reg[i];
-    auto &md_sp = pm->mesh_data.GetOrAdd("base", i);
-    auto md = md_sp.get();
-    auto update_mat_energies = tl.AddTask(none, UpdateMatEnergy, md, dt);
-    // probably don't need to send/recv _everything_
-    RiotUtils::AddOperatorSplitFinalizeTasks(tl, update_mat_energies, md_sp, md_sp);
-  }
-  return tc;
+  return RiotUtils::FixedFluidTasks(pm, "base", dt, UpdateMatEnergy);
 }
 
 TaskStatus SetElectrons(MeshData<Real> *md) {

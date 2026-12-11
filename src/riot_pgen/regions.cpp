@@ -95,6 +95,20 @@ Region::Region(ParameterInput *pin, const std::string &block, const int id,
 
   set_bulk_init_funcs<ccbulk::velocity>(bulk_state, pin, block, py, default_py);
 
+  // relaxation mode with material velocities: the velocity of each material, by default
+  // the bulk velocity.  Velocities that differ are a state out of equilibrium, which the
+  // closure of the initial state would not keep.
+  for (auto mid : matid) {
+    auto func = set_init_func(safe_name<cm::velocity>({mid}), pin, block, py, default_py);
+    if (!func) continue;
+    PARTHENON_REQUIRE_THROWS(Closure::MaterialVelocities(pin) &&
+                                 !pin->GetOrAddBoolean("regions", "apply_closure", true),
+                             safe_name<cm::velocity>({mid}) +
+                                 " needs closure/velocity other than equilibrium and "
+                                 "regions/apply_closure = false");
+    mat_velocity[mid] = func;
+  }
+
   // and set the init_type using the map
   for (auto mid : matid) {
     try {
@@ -279,6 +293,14 @@ void BlockInitData::InitBlock(MeshBlock *pmb, ParameterInput *pin) {
     independent_init_vars.erase(ccmat::electron_internal_energy::name());
   }
 
+  // Without the closure of the initial state (relaxation mode only), the material states
+  // the regions set are evolved as given, and the regions set E_m too
+  // (Closure::SeedState)
+  const bool apply_closure = pin->GetOrAddBoolean("regions", "apply_closure", true);
+  PARTHENON_REQUIRE_THROWS(apply_closure || Closure::RelaxationMode(pin),
+                           "regions/apply_closure = false needs closure relaxation mode");
+  seed_material_energy = !apply_closure;
+
   block_loop<mask>([&](const int k, const int j, const int i) {
     region_id(k, j, i) = -1;
     vol_frac_sum(k, j, i) = 0.0;
@@ -290,7 +312,10 @@ void BlockInitData::InitBlock(MeshBlock *pmb, ParameterInput *pin) {
   std::map<std::string, host_mirror_t> var_mirror_map;
   for (auto &var : rc->GetVariableVector()) {
 
-    if (independent_init_vars.count(var->base_name())) {
+    if (independent_init_vars.count(var->base_name()) ||
+        (seed_material_energy &&
+         var->base_name() == ccmat::total_material_energy::name()) ||
+        var->base_name() == ccmat::momentum::name()) {
       var_map[var->label()] = rc->GetVarPtr(var->label());
       // only get host mirrors of non-sparse fields since we'll deallocate all of them
       if (!var->IsSparse()) {
@@ -371,7 +396,7 @@ void BlockInitData::InitBlock(MeshBlock *pmb, ParameterInput *pin) {
   }
   var_mirror_map.clear();
 
-  Multiphysics::FillInteriorBlockDerived(rc);
+  Multiphysics::FillInteriorBlockDerived(rc, apply_closure);
 
   std::map<std::string, host_mirror_t> readonly_mirror_map;
 

@@ -40,6 +40,7 @@
 #endif
 
 // other Riot includes
+#include "closure/closure.hpp"
 #include "microphysics/eos_riot.hpp"
 #include "microphysics/opacity_models.hpp"
 #include "microphysics/strength_models.hpp"
@@ -174,6 +175,7 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
 
   // Material Density
   // TODO(JCD): how should these thresholds really be set?
+  const bool relaxation_mode = Closure::RelaxationMode(pin);
   Metadata m = Metadata({Metadata::Cell, Metadata::Independent, Metadata::Intensive,
                          Metadata::Conserved, Metadata::Sparse, Metadata::FillGhost,
                          Metadata::WithFluxes, MetadataKinematicAdvected});
@@ -182,9 +184,16 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
   auto ccmat_rho = SparsePool::Make<ccmat::rho>(m, control_field);
 
   // Material Volume Fraction
-  m = Metadata({Metadata::Cell, Metadata::Intensive, Metadata::Sparse, Metadata::Derived,
-                Metadata::OneCopy, Metadata::FillGhost, Metadata::ForceRemeshComm,
-                Metadata::Restart});
+  if (relaxation_mode) {
+    m = Metadata({Metadata::Cell, Metadata::Independent, Metadata::Intensive,
+                  Metadata::Conserved, Metadata::Sparse, Metadata::FillGhost,
+                  Metadata::WithFluxes, Metadata::Restart,
+                  Metadata::GetOrAddFlag(riot::metadata::ClosureUpdate)});
+  } else {
+    m = Metadata({Metadata::Cell, Metadata::Intensive, Metadata::Sparse,
+                  Metadata::Derived, Metadata::OneCopy, Metadata::FillGhost,
+                  Metadata::ForceRemeshComm, Metadata::Restart});
+  }
   m.SetSparseThresholds(0.0, 0.0, 0.0);
   auto ccmat_volume_fraction = SparsePool::Make<ccmat::volume_fraction>(m, control_field);
 
@@ -402,9 +411,7 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
 
   // -------------------------------------------------------------------------------------
   // Construct materials
-  bool use_general_pte = pin->GetOrAddBoolean(
-      "materials", "use_general_pte", false,
-      "Force the full PTE solver, even if an analytic (ideal gas) solver will do.");
+  bool all_materials_ideal = true;
   const bool do_ionization = pin->GetBoolean("physics", "ionization");
   const bool do_tn = pin->GetOrAddBoolean("physics", "tn", false);
   const bool do_thinc = pin->GetBoolean("physics", "thinc");
@@ -478,12 +485,11 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
     num_iso_per_mat.push_back(niso);
 
     // For adding EOS...
-    auto valid_eos_types = RiotEOS::GetEOSNames(RiotEOS::EOS());
     auto add_eos = [&](const std::string &eos_block) {
-      auto eos_type = pin->GetString(eos_block, "eos_type");
-      bool is_ideal = (eos_type.compare(singularity::IdealGas::EosType()) == 0) ||
-                      (eos_type.compare(singularity::IdealElectrons::EosType()) == 0);
-      if (!is_ideal) use_general_pte = true;
+      const auto eos_type = pin->GetString(eos_block, "eos_type");
+      if (eos_type != singularity::IdealGas::EosType() &&
+          eos_type != singularity::IdealElectrons::EosType())
+        all_materials_ideal = false;
 
       // NOTE(JMM): 1 rank stash pointers into params.  Anything output by HDF5 as an
       // attribute needs to be identical on every rank. This includes the ParameterInput
@@ -872,6 +878,11 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
   params.Add("nummat", nummat);
   params.Add("all_mats", all_mats);
   params.Add("matids", matids);
+  const bool use_general_pte =
+      pin->GetOrAddBoolean(
+          "materials", "use_general_pte", false,
+          "Force the full PTE solver, even if an analytic (ideal gas) solver will do.") ||
+      !all_materials_ideal;
   params.Add("use_general_pte", use_general_pte);
 
   // Isotope data configuration

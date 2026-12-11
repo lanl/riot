@@ -15,6 +15,7 @@
 // This file was made in part with generative AI.
 
 #include <algorithm>
+#include <initializer_list>
 #include <memory>
 #include <ranges>
 #include <string>
@@ -32,6 +33,11 @@
 using namespace parthenon::package::prelude;
 
 namespace RiotUtils {
+
+using FixedFluidTask = parthenon::TaskStatus (*)(MeshData<Real> *, Real);
+parthenon::TaskCollection
+FixedFluidTasks(Mesh *pm, const std::string &state, Real dt, FixedFluidTask update,
+                std::initializer_list<FixedFluidTask> sources = {});
 
 using VarNamePairList = std::pair<std::vector<std::string>, std::vector<std::string>>;
 

@@ -20,6 +20,7 @@
 #include <kokkos_abstraction.hpp>
 
 // Riot incldues
+#include "closure/closure.hpp"
 #include "materials/materials.hpp"
 #include "ratelib/read_isotope_data.hpp"
 #include "riot_utils/riot_loops.hpp"
@@ -387,14 +388,19 @@ TaskStatus CalculateTNBurnSource(MeshData<Real> *state, MeshData<Real> *src,
 
   // RHS variables; the inputs.  The reaction rates do not depend on much!
   auto v = riot::MakePack<ccbulk::temperature, ccmat::iso, ccmat::volume_fraction,
-                          ccmat::rho, cm::phase_fraction>(state);
+                          ccmat::rho, cm::phase_fraction, cm::temperature>(state);
+  // In relaxation mode a material burns at its own temperature, and the energy of its
+  // reactants is taken from it (ccmat::total_material_energy, see
+  // Closure::AddMaterialSources)
+  const bool relaxation_mode = Closure::RelaxationMode(pm);
   // All variables in this package's source subset (zeroed before accumulating)
   static auto desc_src_all = riot::MakePackDescriptor(
       std::vector<parthenon::MetadataFlag>{Metadata::Independent}, src);
   auto dv_all = riot::GetPack(desc_src_all, src);
   // Variables for which this package produces source terms
   auto dv = riot::MakePack<ccbulk::total_material_energy, ccmat::iso,
-                           ccmat::tn_reaction_density, ccmat::rho>(src);
+                           ccmat::tn_reaction_density, ccmat::rho,
+                           ccmat::total_material_energy>(src);
 
   using lt = RiotUtils::LoopType<>;
   auto idx_space = lt::GetIndexSpace(IndexDomain::interior, 0, nblocks, state,
@@ -434,13 +440,18 @@ TaskStatus CalculateTNBurnSource(MeshData<Real> *state, MeshData<Real> *src,
                 RiotLoop::make_var_view(idx_range, v, cm::phase_fraction(m));
             auto vfrac = RiotLoop::make_var_view(idx_range, v, ccmat::volume_fraction(m));
             auto temp = RiotLoop::make_var_view(idx_range, v, ccbulk::temperature());
+            auto temp_m = RiotLoop::make_var_view(idx_range, v, cm::temperature(m));
             const auto &rd = reaction_data(reaction_list_per_mat(globalmatid, r));
 
             // Now we're ready to get the rate
             // First take the logarithm of the temperature
             // Maybe this should be a fastlog?
-            RiotLoop::inner(idx_range,
-                            [&](const auto kji) { logt(kji) = std::log(temp(kji)); });
+            // An absent material does not burn (the rate below is zero); its log T is
+            // that of the cell only to keep it finite
+            RiotLoop::inner(idx_range, [&](const auto kji) {
+              const bool own = relaxation_mode && vfrac(kji) > vol_frac_thresh;
+              logt(kji) = std::log(own ? temp_m(kji) : temp(kji));
+            });
             idx_range.TeamBarrier();
 
             // Second, get sigmavbar from the table (function of temperature)
@@ -466,6 +477,11 @@ TaskStatus CalculateTNBurnSource(MeshData<Real> *state, MeshData<Real> *src,
             auto dreactant2 =
                 RiotLoop::make_var_view(idx_range, dv, ccmat::iso(offset_iso + r_id_2));
             auto drho = RiotLoop::make_var_view(idx_range, dv, ccmat::rho(m));
+            // The reactant energy of material m, in relaxation mode
+            auto dreact_eng =
+                relaxation_mode ? RiotLoop::make_var_view(idx_range, dv,
+                                                          ccmat::total_material_energy(m))
+                                : int_eng;
             auto dtnr = RiotLoop::make_var_view(
                 idx_range, dv,
                 ccmat::tn_reaction_density(offset_tnr +
@@ -477,7 +493,13 @@ TaskStatus CalculateTNBurnSource(MeshData<Real> *state, MeshData<Real> *src,
             // Source terms related to reactants
             // There is an interpolation here, which perhaps could be split out
             RiotLoop::inner(idx_range, [&](const auto kji) {
-              int_eng(kji) -= rate(kji) * rd.InputEnergy.interpToReal(logt(kji));
+              if (relaxation_mode) {
+                const Real react_eng = rate(kji) * rd.InputEnergy.interpToReal(logt(kji));
+                int_eng(kji) -= react_eng;
+                dreact_eng(kji) -= react_eng;
+              } else {
+                int_eng(kji) -= rate(kji) * rd.InputEnergy.interpToReal(logt(kji));
+              }
               const Real drho1 = rate(kji) * atomic_mass_reactant_1;
               const Real drho2 = rate(kji) * atomic_mass_reactant_2;
               dreactant1(kji) -= drho1;

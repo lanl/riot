@@ -36,6 +36,20 @@ void ApplyIdealGasClosure(MeshData<Real> *md, IndexDomain domain);
 namespace closure_impl {
 using parthenon::ParArray1D;
 
+struct IdealGasCoefficients {
+  Real cv, gm1_cv;
+};
+
+template <typename EOS, typename Lambda>
+KOKKOS_INLINE_FUNCTION IdealGasCoefficients GetIdealGasCoefficients(const EOS &eos,
+                                                                    Lambda &&lambda) {
+  constexpr Real rho = 1.0, T = 300.0;
+  const Real cv = eos.SpecificHeatFromDensityTemperature(rho, T, lambda);
+  const Real K = eos.BulkModulusFromDensityTemperature(rho, T, lambda);
+  const Real p = eos.PressureFromDensityTemperature(rho, T, lambda);
+  return {cv, (K / p - 1.0) * cv};
+}
+
 // EOS indexer for the per-cell PTE solve, driven by raw index arrays living on the stack
 // (the local pte2slice/eos_map arrays). PTE slice index m maps through pte2slice to a
 // material index, then through eos_map to the EOS array slot.

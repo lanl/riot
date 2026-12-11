@@ -13,6 +13,7 @@
 // This file was made in part with generative AI.
 
 // Local Includes
+#include "closure/closure.hpp"
 #include "diagnostics/diagnostics.hpp"
 #include "gravity/gravity.hpp"
 #include "hydro/hydro.hpp"
@@ -201,6 +202,7 @@ Packages_t RiotDriver::ProcessPackages(std::unique_ptr<ParameterInput> &pin) {
   if (do_hydro) {
     auto mat_pkg = Materials::Initialize(pin.get());
     packages.Add(mat_pkg);
+    packages.Add(Closure::Initialize(pin.get(), mat_pkg.get()));
     if (do_thinc) packages.Add(THINC::Initialize(pin.get()));
     auto hydro_pkg = Hydro::Initialize(pin.get(), mat_pkg.get());
     packages.Add(hydro_pkg);
@@ -212,8 +214,7 @@ Packages_t RiotDriver::ProcessPackages(std::unique_ptr<ParameterInput> &pin) {
       OperatorSplitTasks.push_back(Resistivity::ResistiveStep);
     }
   }
-  if (do_strength)
-    packages.Add(Strength::Initialize(pin.get(), packages.Get("materials").get()));
+  if (do_strength) packages.Add(Strength::Initialize());
   if (do_mix) packages.Add(Mix::Initialize(pin.get()));
   if (do_tn) {
     auto isozaids =

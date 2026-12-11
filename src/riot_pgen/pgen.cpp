@@ -21,6 +21,8 @@
 
 #include <singularity-eos/eos/eos.hpp>
 
+#include "closure/closure.hpp"
+
 namespace riot {
 
 namespace internal {
@@ -106,6 +108,7 @@ void ProblemGenerator(MeshBlock *pmb, ParameterInput *pin) {
   ClipMaterials(pmb, pin);
   ValidateTemperature(pmb);
   ValidateVfracs(pmb);
+  if (Closure::RelaxationMode(pmb->pmy_mesh)) Closure::SeedState(pmb, pin);
 }
 
 //----------------------------------------------------------------------------------------

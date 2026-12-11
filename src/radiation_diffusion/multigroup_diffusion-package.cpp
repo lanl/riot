@@ -20,6 +20,7 @@
 #include <bvals/boundary_conditions_generic.hpp>
 
 // Riot includes
+#include "closure/closure.hpp"
 #include "hydro/hydro.hpp"
 #include "microphysics/eos_riot.hpp"
 #include "microphysics/opacity_models.hpp"
@@ -441,6 +442,46 @@ MultiGroup<temperature>::Initialize(ParameterInput *pin, StateDescriptor *materi
   auto m_cell =
       Metadata({Metadata::Cell, Metadata::Derived, Metadata::OneCopy, OperatorSplit});
   pkg->AddField<volume>(m_cell);
+
+  // relaxation mode (see Closure::RelaxationMode): every material absorbs and emits at
+  // its own temperature.  Per material: the temperature of the Newton iteration,
+  // MultiGroupVars::material_temperature, and the parts of its linearized update
+  // dT_m = rad_dT_m + sum_g rad_sigma_mg dE_g.  With ionization the radiation couples to
+  // the one electron temperature of the cell, so the solve is that of pte, and
+  // CorrectTotalEnergy shares the change of u_e among the E_m (split_electrons).
+  constexpr bool electrons =
+      std::is_same_v<temperature,
+                     cell_variables::cell_averaged::bulk::electron_temperature>;
+  const bool material_temperatures = Closure::RelaxationMode(pin) && !electrons;
+  pkg->AddParam<>("material_temperatures", material_temperatures);
+  pkg->AddParam<>("split_electrons", Closure::RelaxationMode(pin) && electrons);
+  if (material_temperatures) {
+    namespace ccmat = cell_variables::cell_averaged::mat;
+    using parthenon::SparsePool;
+    PARTHENON_REQUIRE_THROWS(local_nriter == 0, "diffusion: local_nriter > 0 is not "
+                                                "supported in relaxation mode");
+    Metadata m({Metadata::Cell, Metadata::Derived, Metadata::OneCopy, Metadata::Sparse,
+                OperatorSplit});
+    const auto &matids = materials->Param<std::vector<int>>("matids");
+    auto material_temperature =
+        SparsePool::Make<MultiGroupVars::material_temperature>(m, ccmat::rho::name());
+    for (const int matid : matids)
+      material_temperature.Add(matid);
+    pkg->AddSparsePool(material_temperature);
+    if (update_temperature) {
+      auto rad_dT = SparsePool::Make<MultiGroupVars::rad_dT>(m, ccmat::rho::name());
+      m = Metadata({Metadata::Cell, Metadata::Derived, Metadata::OneCopy,
+                    Metadata::Sparse, OperatorSplit},
+                   sol_shape);
+      auto rad_sigma = SparsePool::Make<MultiGroupVars::rad_sigma>(m, ccmat::rho::name());
+      for (const int matid : matids) {
+        rad_dT.Add(matid);
+        rad_sigma.Add(matid, sol_shape);
+      }
+      pkg->AddSparsePool(rad_dT);
+      pkg->AddSparsePool(rad_sigma);
+    }
+  }
 
   return pkg;
 }

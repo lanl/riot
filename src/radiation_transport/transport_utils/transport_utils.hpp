@@ -44,6 +44,7 @@
 #include "microphysics/eos_riot.hpp"
 #include "microphysics/opacity_models.hpp"
 #include "radiation_transport/angular_grids/angular_grid_utils.hpp"
+#include "riot_limits.hpp"
 #include "riot_utils/riot_loops.hpp"
 #include "variables.hpp"
 
@@ -638,9 +639,11 @@ struct EmissivitySweep {
 //! derivative of the band integral reduces to the integrand at the band edges -- no
 //! polylogarithms.  The integral part reuses Emissivity(); boundary is:
 //!   deps_dT = 4 eps_g / T - (a_r T^3)(15/pi^4)[ x_hi^4/(e^x_hi-1) - x_lo^4/(e^x_lo-1) ].
+//! This form takes eps_g = Emissivity(gg, T) already evaluated.
 KOKKOS_FORCEINLINE_FUNCTION static Real
-EmissivityDT(const int gg, const Real temp, const parthenon::ParArray1D<Real> fbnd,
-             const int ngroups, const UnitUtils uu) {
+EmissivityDT(const int gg, const Real temp, const Real emiss,
+             const parthenon::ParArray1D<Real> fbnd, const int ngroups,
+             const UnitUtils uu) {
   const Real arT3 = uu.arad * temp * temp * temp;
   if (ngroups == 1) return 4.0 * arT3; // gray: d(a_r T^4)/dT
 
@@ -660,8 +663,14 @@ EmissivityDT(const int gg, const Real temp, const parthenon::ParArray1D<Real> fb
   const Real bnd = fac * (edge(xhi) - edge(xlo));
 
   // deps_g/dT = 4 eps_g / T - a_r T^3 * bnd
-  const Real emiss = Emissivity(gg, temp, fbnd, ngroups, uu);
   return 4.0 * emiss / temp - arT3 * bnd;
+}
+
+KOKKOS_FORCEINLINE_FUNCTION static Real
+EmissivityDT(const int gg, const Real temp, const parthenon::ParArray1D<Real> fbnd,
+             const int ngroups, const UnitUtils uu) {
+  return EmissivityDT(gg, temp, Emissivity(gg, temp, fbnd, ngroups, uu), fbnd, ngroups,
+                      uu);
 }
 
 //----------------------------------------------------------------------------------------
@@ -745,20 +754,18 @@ PolyRoot(const Real tp1, const Real ubulk, const UnitUtils uu, const Real cdt,
 //! \fn  Real AdvancedTemperature
 //! \brief Computes advanced temperature for radiation source term, the root of the
 //! energy exchange with the stored internal energy field (see CoupledFields)
-template <class internal_energy, typename V1, typename EOS, typename EOSMAP, typename V2>
-KOKKOS_FORCEINLINE_FUNCTION static bool AdvancedTemperature(
-    Real &temp, [[maybe_unused]] const Real &tbase, const bool &verbose, const Real &tflr,
-    // Utils and timestep
-    const RootUtils ru, const UnitUtils uu, const Real cdt,
-    // Radiation
-    const int ngroups, const parthenon::ParArray1D<Real> fbnd, const V1 vr,
-    // Fluid
-    const int nm1, const EOS eos, const EOSMAP map, const V2 vu,
-    // Indexing
-    const int b, const int k, const int j, const int i) {
-  // Stored internal energy, which the feedback updates
-  const Real ubase = vu(b, internal_energy(), k, j, i);
-
+template <typename V1, typename EOS, typename EOSMAP, typename V2>
+KOKKOS_FORCEINLINE_FUNCTION static bool
+AdvancedTemperature(Real &temp, const Real ubase, const bool &verbose, const Real &tflr,
+                    // Utils and timestep
+                    const RootUtils ru, const UnitUtils uu, const Real cdt,
+                    // Radiation
+                    const int ngroups, const parthenon::ParArray1D<Real> fbnd,
+                    const V1 vr,
+                    // Fluid
+                    const int nm1, const EOS eos, const EOSMAP map, const V2 vu,
+                    // Indexing
+                    const int b, const int k, const int j, const int i) {
   // Residual at temperature tt
   auto residual = [&](const Real tt) -> RootResidual {
     return PolyRoot(tt, ubase, uu, cdt, ngroups, fbnd, vr, nm1, eos, map, vu, b, k, j, i);
@@ -848,6 +855,260 @@ KOKKOS_FORCEINLINE_FUNCTION static bool AdvancedTemperature(
     if (std::abs(tb - ta) <= ru.tol * 0.5 * (ta + tb)) return accept(0.5 * (ta + tb));
   }
   if (verbose) PARTHENON_WARN("Radiation temperature root find cannot converge!");
+  return false;
+}
+
+//----------------------------------------------------------------------------------------
+//! \fn  Real MaterialEmissivity
+//! \brief relaxation mode: the emission of a cell whose materials emit at their own
+//! temperatures T_m (ccrad::material_temperature), eps*_g = sum_m sigma_a,m,g eps_g(T_m)
+//! / sigma_a,g with sigma_a,m,g the parts of the cell opacity (ccrad::rad_absorption).  A
+//! pure cell emits eps_g(T_m).
+template <typename V1, typename V2>
+KOKKOS_FORCEINLINE_FUNCTION static Real
+MaterialEmissivity(const int gg, const parthenon::ParArray1D<Real> fbnd,
+                   const int ngroups, const UnitUtils uu, const V1 vr, const int nm1,
+                   const V2 vu, const int b, const int k, const int j, const int i) {
+  namespace ccmat = cell_variables::cell_averaged::mat;
+  namespace ccrad = cell_variables::cell_averaged::rad;
+
+  int n = 0, pure = 0;
+  for (int m = 0; m <= nm1; ++m) {
+    if (vu(b, ccmat::rho(m), k, j, i) > 0.0) {
+      pure = m;
+      n++;
+    }
+  }
+  if (n == 1) {
+    return Emissivity(gg, vu(b, ccrad::material_temperature(pure), k, j, i), fbnd,
+                      ngroups, uu);
+  }
+
+  const Real siga = vr(b, ccrad::aa(gg), k, j, i);
+  if (!(siga > 0.0)) return 0.0;
+  Real esum = 0.0;
+  for (int m = 0; m <= nm1; ++m) {
+    if (!(vu(b, ccmat::rho(m), k, j, i) > 0.0)) continue;
+    const Real sigam = vu(b, ccrad::rad_absorption(ngroups * m + gg), k, j, i);
+    esum += sigam * Emissivity(gg, vu(b, ccrad::material_temperature(m), k, j, i), fbnd,
+                               ngroups, uu);
+  }
+  return esum / siga;
+}
+
+//----------------------------------------------------------------------------------------
+//! \fn  bool AdvancedMaterialTemperatures
+//! \brief relaxation mode: the advanced temperatures T_m of the materials of a cell, each
+//! absorbing and emitting at its own temperature.  With J_g = (aa1 eps*_g + aa2) aa3 the
+//! mean intensity of the local solve (eps*_g as in MaterialEmissivity), material m
+//! satisfies
+//!   r_m = cdt sum_g sigma_a,m,g (J_g - eps_g(T_m)) + U_m - rhobar_m e_m(rho_m, T_m) = 0,
+//! with U_m its energy at the start (Jacobi: ccmat::internal_energy; explicit: at its
+//! current temperature).  The materials are coupled only through J_g.  The guess, and on
+//! success the result, is ccrad::material_temperature.  A pure cell takes the single root
+//! of AdvancedTemperature.  Otherwise the system is solved by Newton's method, halving
+//! any step that would take a temperature to or below tflr.  As for the single root,
+//! whose test is its Newton step r / (dr/dT), it has converged once the Newton step of
+//! the system moves no T_m by more than tol T_m (the step is then taken), or once every
+//! r_m is at round-off.  The diagonal estimate r_m / (dr_m/dT_m) is not a test: in an
+//! opaque cell the exchange between the materials through J_g is stiff, and a residual
+//! along the slow mode (equal temperatures) needs a step far larger than that estimate.
+//! For c_v,m > 0 the Jacobian has positive off-diagonal entries and negative column sums
+//! (the field returns less than a material emits), so Gaussian elimination needs no
+//! pivoting.
+template <bool jacobi = true, typename V1, typename EOS, typename EOSMAP, typename V2>
+KOKKOS_FORCEINLINE_FUNCTION static bool
+AdvancedMaterialTemperatures(const bool &verbose, const Real &tflr,
+                             // Utils and timestep
+                             const RootUtils ru, const UnitUtils uu, const Real cdt,
+                             // Radiation
+                             const int ngroups, const parthenon::ParArray1D<Real> fbnd,
+                             const V1 vr,
+                             // Fluid
+                             const int nm1, const EOS eos, const EOSMAP map, const V2 vu,
+                             // Indexing
+                             const int b, const int k, const int j, const int i) {
+  namespace ccmat = cell_variables::cell_averaged::mat;
+  namespace cm = cell_variables::material_averaged;
+  namespace ccrad = cell_variables::cell_averaged::rad;
+  constexpr Real eps = std::numeric_limits<Real>::epsilon();
+
+  // The materials present
+  std::array<int, RiotLimits::MAX_MATERIALS> mat;
+  int n = 0;
+  for (int m = 0; m <= nm1; ++m) {
+    if (vu(b, ccmat::rho(m), k, j, i) > 0.0) mat[n++] = m;
+  }
+  if (n == 0) return false;
+
+  // A pure cell: the single temperature root
+  if (n == 1) {
+    Real &tm = vu(b, ccrad::material_temperature(mat[0]), k, j, i);
+    Real troot = tm;
+    Real ubase;
+    if constexpr (jacobi) {
+      ubase = vu(b, ccmat::internal_energy(mat[0]), k, j, i);
+    } else {
+      ubase = InternalEnergy(tm, nm1, eos, map, vu, b, k, j, i);
+    }
+    const bool success =
+        AdvancedTemperature(troot, ubase, verbose, tflr, ru, uu, cdt, ngroups, fbnd, vr,
+                            nm1, eos, map, vu, b, k, j, i);
+    if (success) tm = troot;
+    return success;
+  }
+
+  // Material states and energies at the start
+  std::array<Real, RiotLimits::MAX_MATERIALS> rho, rhob, ubase, temp;
+  for (int s = 0; s < n; ++s) {
+    const int m = mat[s];
+    rho[s] = vu(b, cm::rho(m), k, j, i);
+    rhob[s] = vu(b, ccmat::rho(m), k, j, i);
+    temp[s] = vu(b, ccrad::material_temperature(m), k, j, i);
+    if constexpr (jacobi) {
+      ubase[s] = vu(b, ccmat::internal_energy(m), k, j, i);
+    } else {
+      auto &eosm = eos(map(vu(b, ccmat::rho(m)).sparse_id));
+      ubase[s] = rhob[s] * eosm.InternalEnergyFromDensityTemperature(rho[s], temp[s]);
+    }
+  }
+
+  // Newton iterations
+  std::array<Real, RiotLimits::MAX_MATERIALS> res, diag, scale, sig, emis, demis, dtemp;
+  auto physical = [&]() -> bool {
+    for (int s = 0; s < n; ++s) {
+      if (!(temp[s] > tflr)) return false;
+    }
+    return true;
+  };
+  auto accept = [&]() -> bool {
+    for (int s = 0; s < n; ++s) {
+      vu(b, ccrad::material_temperature(mat[s]), k, j, i) = temp[s];
+    }
+    return true;
+  };
+  std::array<Real, RiotLimits::MAX_MATERIALS * RiotLimits::MAX_MATERIALS> jac;
+  for (int iter = 0; iter <= ru.titer; ++iter) {
+    for (int s = 0; s < n; ++s) {
+      res[s] = 0.0;
+      diag[s] = 0.0;
+      scale[s] = 0.0;
+      for (int q = 0; q < n; ++q) {
+        jac[s * n + q] = 0.0;
+      }
+    }
+
+    // Absorption less emission, cdt sigma_a,m,g (J_g - eps_g(T_m)), with
+    // aa1 eps*_g = (aa1 / sigma_a,g) sum_q sigma_a,q,g eps_g(T_q)
+    for (int gg = 0; gg < ngroups; ++gg) {
+      const Real siga = vr(b, ccrad::aa(gg), k, j, i);
+      if (!(siga > 0.0)) continue;
+      const Real &aa1 = vr(b, ccrad::s1(gg), k, j, i);
+      const Real &aa2 = vr(b, ccrad::s2(gg), k, j, i);
+      const Real &aa3 = vr(b, ccrad::s3(gg), k, j, i);
+      Real esum = 0.0;
+      for (int s = 0; s < n; ++s) {
+        sig[s] = vu(b, ccrad::rad_absorption(ngroups * mat[s] + gg), k, j, i);
+        emis[s] = Emissivity(gg, temp[s], fbnd, ngroups, uu);
+        demis[s] = EmissivityDT(gg, temp[s], emis[s], fbnd, ngroups, uu);
+        esum += sig[s] * emis[s];
+      }
+      const Real gam = aa1 * aa3 / siga;
+      const Real jj = gam * esum + aa2 * aa3;
+      for (int s = 0; s < n; ++s) {
+        const Real cs = cdt * sig[s];
+        res[s] += cs * (jj - emis[s]);
+        scale[s] += cs * (std::abs(jj) + emis[s]);
+        diag[s] += cs * demis[s];
+        for (int q = 0; q < n; ++q) {
+          jac[s * n + q] += cs * gam * sig[q] * demis[q];
+        }
+      }
+    }
+
+    // Energy change
+    for (int s = 0; s < n; ++s) {
+      auto &eosm = eos(map(vu(b, ccmat::rho(mat[s])).sparse_id));
+      const Real cc =
+          rhob[s] * eosm.InternalEnergyFromDensityTemperature(rho[s], temp[s]);
+      const Real cv = eosm.SpecificHeatFromDensityTemperature(rho[s], temp[s]);
+      res[s] += ubase[s] - cc;
+      scale[s] += std::abs(ubase[s]) + std::abs(cc);
+      diag[s] += rhob[s] * cv;
+      jac[s * n + s] -= diag[s];
+    }
+
+    // Every residual at round-off
+    bool roundoff = true;
+    for (int s = 0; s < n; ++s) {
+      roundoff = roundoff && (std::abs(res[s]) <= 64.0 * eps * scale[s]);
+    }
+    if (roundoff) {
+      if (iter == 0 || physical()) return accept();
+      if (verbose) PARTHENON_WARN("Radiation material temperatures unphysical!");
+      return false;
+    }
+
+    // Newton step: Gaussian elimination of jac dtemp = -res without pivoting
+    for (int s = 0; s < n; ++s) {
+      dtemp[s] = -res[s];
+    }
+    for (int p = 0; p < n; ++p) {
+      const Real piv = jac[p * n + p];
+      if (piv == 0.0) {
+        if (verbose) PARTHENON_WARN("Radiation material temperatures singular!");
+        return false;
+      }
+      for (int r = p + 1; r < n; ++r) {
+        const Real f = jac[r * n + p] / piv;
+        for (int c = p + 1; c < n; ++c) {
+          jac[r * n + c] -= f * jac[p * n + c];
+        }
+        dtemp[r] -= f * dtemp[p];
+      }
+    }
+    for (int p = n - 1; p >= 0; --p) {
+      for (int c = p + 1; c < n; ++c) {
+        dtemp[p] -= jac[p * n + c] * dtemp[c];
+      }
+      dtemp[p] /= jac[p * n + p];
+    }
+
+    // Convergence test on the Newton step, which is then taken
+    bool converged = true;
+    for (int s = 0; s < n; ++s) {
+      converged = converged && (std::abs(dtemp[s]) <= ru.tol * temp[s]);
+    }
+    if (converged) {
+      for (int s = 0; s < n; ++s) {
+        temp[s] += dtemp[s];
+      }
+      if (physical()) return accept();
+      if (verbose) PARTHENON_WARN("Radiation material temperatures unphysical!");
+      return false;
+    }
+    if (iter == ru.titer) break;
+
+    // Halve the step until every temperature that falls stays above tflr
+    Real lam = 1.0;
+    bool admissible = false;
+    for (int h = 0; h < 64 && !admissible; ++h, lam *= 0.5) {
+      admissible = true;
+      for (int s = 0; s < n; ++s) {
+        admissible = admissible && (dtemp[s] >= 0.0 || temp[s] + lam * dtemp[s] > tflr);
+      }
+      if (admissible) {
+        for (int s = 0; s < n; ++s) {
+          temp[s] += lam * dtemp[s];
+        }
+      }
+    }
+    if (!admissible) {
+      if (verbose) PARTHENON_WARN("Radiation material temperatures unphysical!");
+      return false;
+    }
+  }
+  if (verbose) PARTHENON_WARN("Radiation material temperatures cannot converge!");
   return false;
 }
 

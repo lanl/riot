@@ -14,7 +14,8 @@
 #define RIOT_UTILS_SPARSE_UPDATE_HPP_
 // This file was made in part with generative AI.
 
-#include <algorithm>
+#include <utility>
+#include <vector>
 
 #include <kokkos_abstraction.hpp>
 #include <parthenon/package.hpp>
@@ -28,35 +29,17 @@ using namespace parthenon::package::prelude;
 using parthenon::MetadataFlag;
 using parthenon::Uid_t;
 
-using dudt_pair_t = std::pair<MeshData<Real> *, std::vector<Uid_t>>;
+using dudt_pair_t = std::pair<MeshData<Real> *, const SparsePack<>::Descriptor *>;
 using dudt_vec_t = std::vector<dudt_pair_t>;
 
 namespace impl {
 using PackView_t = Kokkos::View<SparsePack<> *>;
 
 //----------------------------------------------------------------------------------------
-//! \fn  auto sparse_update::impl::MakePairDescriptors
-//! \brief
-inline auto MakePairDescriptors(MeshData<Real> *md, const dudt_vec_t &dudt_array) {
-  std::vector<SparsePack<>::Descriptor> descriptors;
-  for (const auto &[smd, uids] : dudt_array) {
-    if (smd == nullptr) continue;
-    descriptors.emplace_back(riot::MakePackDescriptor(uids, md));
-  }
-  return descriptors;
-}
-
-//----------------------------------------------------------------------------------------
 //! \fn  auto sparse_update::impl::MakeDudtPacks
 //! \brief
 inline auto MakeDudtPacks(MeshData<Real> *md, const dudt_vec_t &dudt_array) {
-  auto descriptors = MakePairDescriptors(md, dudt_array);
-
-  // Count active sources at runtime
-  int num_dudt = 0;
-  for (const auto &[smd, uids] : dudt_array) {
-    if (smd != nullptr) num_dudt++;
-  }
+  const int num_dudt = dudt_array.size();
 
   // SparsePack derives from SparsePackBase, which has a `virtual
   // ~SparsePackBase()`. The default ViewOfViewAlloc<DevMemSpace>
@@ -93,13 +76,10 @@ inline auto MakeDudtPacks(MeshData<Real> *md, const dudt_vec_t &dudt_array) {
       Kokkos::create_mirror(Kokkos::view_alloc(Kokkos::SequentialHostInit), dudt_packs);
 
   // Fill on host
-  int idx = 0;
-  for (const auto &[smd, uids] : dudt_array) {
-    if (smd == nullptr) continue;
-    auto &desc = descriptors[idx];
-    upacks_h(idx) = riot::GetPack(desc, md);
-    dudt_packs_h(idx) = riot::GetPack(desc, smd);
-    idx++;
+  for (int idx = 0; idx < num_dudt; ++idx) {
+    const auto &[smd, fields] = dudt_array[idx];
+    upacks_h(idx) = riot::GetPack(*fields, md);
+    dudt_packs_h(idx) = riot::GetPack(*fields, smd);
   }
 
   // Validation
@@ -134,6 +114,7 @@ SumTermsHelper(const IndexRangeType &idx_range, const int b, const PackView_t up
     }
   }
 }
+
 } // namespace impl
 
 //----------------------------------------------------------------------------------------
@@ -142,10 +123,9 @@ SumTermsHelper(const IndexRangeType &idx_range, const int b, const PackView_t up
 //!        dudt sources are applied, freezing the bulk state.
 inline TaskStatus UpdateToNextStage(MeshData<Real> *umd, MeshData<Real> *u0md,
                                     const Real gam0, const Real gam1, const Real beta_dt,
+                                    const SparsePack<>::Descriptor *stage_fields,
                                     const dudt_vec_t &dudt_array) {
   namespace ccbulk = cell_variables::cell_averaged::bulk;
-  using parthenon::PDOpt;
-  using parthenon::variable_names::any;
 
   auto pm = umd->GetParentPointer();
   const int ndim = pm->ndim;
@@ -153,24 +133,13 @@ inline TaskStatus UpdateToNextStage(MeshData<Real> *umd, MeshData<Real> *u0md,
   const bool three_d = (ndim > 2);
   auto &riot_pkg = pm->packages.Get("riot");
   bool sparse_physics = riot_pkg->template Param<bool>("sparse_physics");
-  const bool kinematic = riot_pkg->template Param<bool>("kinematic_advection");
-
-  // Cell fields only: face fields with fluxes (the CT magnetic field) have node memory
-  // layout and are updated separately (Hydro::UpdateFaceFields).
-  std::vector<MetadataFlag> flags(
-      {kinematic ? Metadata::GetUserFlag(riot::metadata::KinematicAdvected)
-                 : Metadata::WithFluxes,
-       Metadata::Cell});
-
-  // make packs for the full state vector
-  auto desc = parthenon::MakePackDescriptor<any>(umd, flags, {PDOpt::WithFluxes});
-  auto v = riot::GetPack(desc, umd);
-  const auto v0 = riot::GetPack(desc, u0md);
+  auto v = riot::GetPack(*stage_fields, umd);
+  const auto v0 = riot::GetPack(*stage_fields, u0md);
   if (v.GetNBlocks() == 0) return TaskStatus::complete;
 
   auto delta = riot::MakePack<ccbulk::cell_delta>(umd);
 
-  auto pack_data = impl::MakeDudtPacks(umd, kinematic ? dudt_vec_t{} : dudt_array);
+  auto pack_data = impl::MakeDudtPacks(umd, dudt_array);
   auto upacks = std::get<0>(pack_data);
   auto dudt_packs = std::get<1>(pack_data);
   const int num_dudt = std::get<2>(pack_data);

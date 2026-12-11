@@ -19,7 +19,9 @@
 #include <singularity-eos/eos/eos.hpp>
 #include <utils/constants.hpp>
 
+#include "closure/closure.hpp"
 #include "diffusion_equation.hpp"
+#include "ionization/ionization.hpp"
 #include "material_helpers.hpp"
 #include "microphysics/eos_riot.hpp"
 #include "microphysics/opacity_models.hpp"
@@ -32,6 +34,133 @@
 using namespace parthenon::package::prelude;
 
 namespace RadiationDiffusion {
+
+namespace {
+namespace ccmat = cell_variables::cell_averaged::mat;
+namespace cm = cell_variables::material_averaged;
+
+//----------------------------------------------------------------------------------------
+// relaxation mode: the Newton iteration starts each material at its temperature T_m^*
+void SaveMaterialTemperatures(std::shared_ptr<parthenon::MeshData<Real>> md) {
+  using TE = parthenon::TopologicalElement;
+  static const auto desc =
+      parthenon::MakePackDescriptor<ccmat::rho, cm::temperature,
+                                    MultiGroupVars::material_temperature>(md.get());
+  auto pack = desc.GetPack(md.get());
+  using lt = RiotUtils::LoopType<>;
+  auto idx_space = lt::GetIndexSpace(parthenon::IndexDomain::entire, 0, pack.GetNBlocks(),
+                                     md.get(), TE::CC);
+  RiotLoop::outer(
+      idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
+        const int nmat = pack.GetSize(b, ccmat::rho());
+        RiotLoop::inner(idx_range, [&](const int k, const int j, const int i) {
+          for (int m = 0; m < nmat; ++m) {
+            pack(b, MultiGroupVars::material_temperature(m), k, j, i) =
+                pack(b, cm::temperature(m), k, j, i);
+          }
+        });
+      });
+}
+
+//----------------------------------------------------------------------------------------
+// relaxation mode: dT_m = rad_dT_m + sum_g rad_sigma_mg dE_g for every material, with the
+// update and the normalized change of pte; dTc, the norm of the Newton iteration, is the
+// largest normalized change among the materials of the cell
+void UpdateMaterialTemperatures(std::shared_ptr<parthenon::MeshData<Real>> md_u,
+                                std::shared_ptr<parthenon::MeshData<Real>> md_base) {
+  using namespace MultiGroupVars;
+  using TE = parthenon::TopologicalElement;
+  static const auto desc_u = parthenon::MakePackDescriptor<Egroup>(md_u.get());
+  auto pack_u = desc_u.GetPack(md_u.get());
+  static const auto desc_base = parthenon::MakePackDescriptor<
+      ccmat::rho, cm::temperature, MultiGroupVars::material_temperature,
+      MultiGroupVars::rad_sigma, MultiGroupVars::rad_dT, dTc>(md_base.get());
+  auto pack_base = desc_base.GetPack(md_base.get());
+
+  auto pkg = md_u->GetMeshPointer()->packages.Get("multigroup_diffusion_package");
+  const int ngroup = pkg->Param<int>("ngroup");
+
+  using lt = RiotUtils::LoopType<>;
+  auto idx_space = lt::GetIndexSpace(parthenon::IndexDomain::interior, 0,
+                                     pack_u.GetNBlocks(), md_u.get(), TE::CC);
+  RiotLoop::outer(
+      idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
+        const int nmat = pack_base.GetSize(b, ccmat::rho());
+        RiotLoop::inner(idx_range, [&](const int k, const int j, const int i) {
+          Real dtc = 0.0;
+          for (int m = 0; m < nmat; ++m) {
+            if (pack_base(b, ccmat::rho(m), k, j, i) <= 0.0) continue;
+            Real &T = pack_base(b, MultiGroupVars::material_temperature(m), k, j, i);
+            const Real Told = T;
+            const Real T0 = pack_base(b, cm::temperature(m), k, j, i);
+
+            Real fac = pack_base(b, MultiGroupVars::rad_dT(m), k, j, i);
+            for (int g = 0; g < ngroup; ++g) {
+              fac += pack_u(b, Egroup(g), k, j, i) *
+                     pack_base(b, MultiGroupVars::rad_sigma(ngroup * m + g), k, j, i);
+            }
+
+            // Treat this as a logarithmic temperature update if it would push the
+            // temperature to be negative
+            if (fac < -T * 0.9) {
+              T *= exp(fac / T);
+            } else {
+              T += fac;
+            }
+            Real scale = std::max(std::abs(T - T0), 1.e-2 * T);
+            scale = std::max(scale, 1.e2);
+            const Real dtcm = (T - Told) / scale;
+            if (!(std::abs(dtcm) <= std::abs(dtc))) dtc = dtcm;
+          }
+          pack_base(b, dTc(), k, j, i) = dtc;
+        });
+      });
+}
+
+//----------------------------------------------------------------------------------------
+// relaxation mode: the internal energy sum_m rhobar_m e_m(rho_m, T_m) at the temperatures
+// of the Newton iteration, which Closure::Apply then deposits into the material state
+void CorrectMaterialEnergies(std::shared_ptr<parthenon::MeshData<Real>> md_base) {
+  namespace ccbulk = cell_variables::cell_averaged::bulk;
+  using TE = parthenon::TopologicalElement;
+  static const auto desc_base = parthenon::MakePackDescriptor<
+      ccbulk::internal_energy, ccbulk::total_material_energy, ccmat::rho, cm::rho,
+      ccmat::volume_fraction, MultiGroupVars::material_temperature, cm::ionization_zbar,
+      cm::lr_cache, cm::lT_cache>(md_base.get());
+  auto pack_base = desc_base.GetPack(md_base.get());
+
+  MaterialHelpers mat_helpers(md_base->GetMeshPointer(), "multigroup_diffusion_package",
+                              ccbulk::temperature());
+
+  // Interior plus one ghost layer, as in pte
+  using lt = RiotUtils::LoopType<>;
+  auto idx_space = lt::GetIndexSpace(parthenon::IndexDomain::interior, 1,
+                                     pack_base.GetNBlocks(), md_base.get(), TE::CC);
+  RiotLoop::outer(
+      idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
+        const int nmat = pack_base.GetSize(b, ccmat::rho());
+        RiotLoop::inner(idx_range, [&](const int k, const int j, const int i) {
+          Real eint_new = 0.0;
+          for (int m = 0; m < nmat; ++m) {
+            if (pack_base(b, ccmat::rho(m), k, j, i) <= 0.0) continue;
+            Real ee, cc;
+            mat_helpers.MaterialEnergy(
+                pack_base, b, m, k, j, i,
+                pack_base(b, MultiGroupVars::material_temperature(m), k, j, i), ee, cc);
+            eint_new += ee;
+          }
+          Real &eint = pack_base(b, ccbulk::internal_energy(), k, j, i);
+          pack_base(b, ccbulk::total_material_energy(), k, j, i) += eint_new - eint;
+          eint = eint_new;
+        });
+      });
+
+  // The derived fill of relaxation mode does not pass through Closure::Apply.  The E_m of
+  // the ghost layer above are left to the next exchange.
+  Closure::Apply<MultiGroupVars::material_temperature>(md_base.get(),
+                                                       parthenon::IndexDomain::interior);
+}
+} // namespace
 
 template <class temperature>
 parthenon::TaskStatus
@@ -96,6 +225,7 @@ parthenon::TaskStatus MultiGroupTasks<temperature>::SaveStarState(
           }
         });
       });
+  if (pkg->Param<bool>("material_temperatures")) SaveMaterialTemperatures(md);
   return TaskStatus::complete;
 }
 
@@ -137,7 +267,10 @@ parthenon::TaskStatus MultiGroupTasks<temperature>::ApplyUpdate(
         });
       });
 
-  if (pkg->Param<bool>("update_temperature")) {
+  if (pkg->Param<bool>("update_temperature") &&
+      pkg->Param<bool>("material_temperatures")) {
+    UpdateMaterialTemperatures(md_u, md_base);
+  } else if (pkg->Param<bool>("update_temperature")) {
     RiotLoop::outer(
         idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
           RiotLoop::inner(idx_range, [&](const int k, const int j, const int i) {
@@ -318,6 +451,10 @@ parthenon::TaskStatus MultiGroupTasks<temperature>::CorrectTotalEnergy(
 
   auto pkg = pmesh->packages.Get("multigroup_diffusion_package");
   const int ngroup = pkg->Param<int>("ngroup");
+  if (pkg->Param<bool>("material_temperatures")) {
+    CorrectMaterialEnergies(md_base);
+    return TaskStatus::complete;
+  }
 
   // Select which internal energy to update based on the type of the temperature, either
   // the electron internal energy or the ion internal energy
@@ -335,6 +472,25 @@ parthenon::TaskStatus MultiGroupTasks<temperature>::CorrectTotalEnergy(
   MaterialHelpers mat_helpers(md_base->GetMeshPointer(), "multigroup_diffusion_package",
                               temperature());
 
+  // relaxation mode with ionization: the change of u_e goes to the E_m, shared by the
+  // electron heat capacities at the new T_e (Ionization::SplitEnergyToMaterials)
+  // (the electron EOS exists only with ionization)
+  const bool split_electrons = pkg->Param<bool>("split_electrons");
+  RiotEOS::EOS_Array_t electron_eos;
+  parthenon::ParArray1D<int> eos_from_matid, nphase;
+  if (split_electrons) {
+    auto &materials = pmesh->packages.Get("materials");
+    electron_eos = materials->Param<RiotEOS::EOS_Array_t>("d.d.electron_EOS");
+    eos_from_matid = materials->Param<parthenon::ParArray1D<int>>("d.EOS_from_matid");
+    nphase = materials->Param<parthenon::ParArray1D<int>>("d.nphase");
+  }
+  static const auto desc_split = parthenon::MakePackDescriptor<
+      cm::rho, cm::lr_cache, cm::lT_cache, cm::ionization_zbar, cm::specific_heat,
+      ccmat::rho, ccmat::total_material_energy, ccbulk::electron_temperature>(
+      md_base.get());
+  decltype(desc_split.GetPack(md_base.get())) pack_split;
+  if (split_electrons) pack_split = desc_split.GetPack(md_base.get());
+
   // Interior plus one ghost layer, matching the old RawMemoryIndexer halo of 1.
   using lt = RiotUtils::LoopType<>;
   auto idx_space = lt::GetIndexSpace(IndexDomain::interior, 1, pack_base.GetNBlocks(),
@@ -346,12 +502,26 @@ parthenon::TaskStatus MultiGroupTasks<temperature>::CorrectTotalEnergy(
         mat_helpers.CalculateEos<temperature>(idx_range, pack_base, pack_base, b,
                                               MaterialHelpers::EgasScratch(eint_new));
 
+        std::array<int, RiotLimits::MAX_MATERIALS> eos_map;
+        if (split_electrons) {
+          RiotEOS::FillEosMap<ccmat::rho>(pack_split, b,
+                                          pack_split.GetSize(b, ccmat::rho()),
+                                          eos_from_matid, nphase, eos_map);
+        }
+
         idx_range.TeamBarrier();
         RiotLoop::inner(idx_range, [&](const int k, const int j, const int i) {
           // Update the conserved energy density
           Real &eint = pack_base(b, internal_energy(), k, j, i);
           pack_base(b, ccbulk::total_material_energy(), k, j, i) +=
               eint_new(k, j, i) - eint;
+          if (split_electrons) {
+            RiotEOS::LambdaIndexerMulti<decltype(pack_split)> lambda(pack_split, b, k, j,
+                                                                     i);
+            Ionization::SplitEnergyToMaterials(electron_eos, eos_map, lambda,
+                                               eint_new(k, j, i) - eint, 0.0, pack_split,
+                                               b, k, j, i);
+          }
           eint = eint_new(k, j, i);
         });
       });

@@ -229,6 +229,63 @@ struct MaterialHelpers {
       }
     }
   }
+
+  // relaxation mode: rhobar_m e_m(rho_m, tm) and rhobar_m c_v,m(rho_m, tm) of material m
+  // (the index in the sparse pack) of one cell
+  template <class pack_t>
+  KOKKOS_INLINE_FUNCTION void MaterialEnergy(const pack_t &pack, const int b, const int m,
+                                             const int k, const int j, const int i,
+                                             const Real tm, Real &ee, Real &cc) const {
+    namespace ccmat = cell_variables::cell_averaged::mat;
+    namespace cm = cell_variables::material_averaged;
+    const int eos_id =
+        eos_from_matid(pack(b, cm::rho(m)).sparse_id) + pack(b, cm::rho(m)).v;
+    const auto &eosm = eos(eos_id);
+    RiotEOS::LambdaIndexerSingleCoord lambda(pack, b, m, k, j, i);
+    const Real rhom = pack(b, cm::rho(m), k, j, i);
+    const Real rhobarm = pack(b, ccmat::rho(m), k, j, i);
+    ee = rhobarm * eosm.InternalEnergyFromDensityTemperature(rhom, tm, lambda);
+    cc = rhobarm * eosm.SpecificHeatFromDensityTemperature(rhom, tm, lambda);
+  }
+
+  // relaxation mode: the absorption alpha_m sigma_a,m(rho_m, tm) of material m in group g
+  // and its derivative in tm (daadT), with the floors of CalculateMultiGroupOpacities
+  template <class pack_t>
+  KOKKOS_INLINE_FUNCTION Real MaterialAbsorption(const pack_t &pack, const int b,
+                                                 const int m, const int k, const int j,
+                                                 const int i, const Real tm, const int g,
+                                                 Real &daadT) const {
+    namespace ccmat = cell_variables::cell_averaged::mat;
+    namespace cm = cell_variables::material_averaged;
+    const int opac_id =
+        opac_from_matid(pack(b, cm::rho(m)).sparse_id) + pack(b, cm::rho(m)).v;
+    const auto &opac_am = opac_a(opac_id);
+    const Real rrm = std::max(pack(b, cm::rho(m), k, j, i), rhomin);
+    const Real ttm = std::max(tm, tempmin);
+    const Real vfracm = pack(b, ccmat::volume_fraction(m), k, j, i);
+    const Real aa_am = opac_am.AbsorptionCoefficient(rrm, ttm, g);
+    const Real dlogadlogT = opac_am.DLogAbsorptionCoefficientDLogT(rrm, ttm, g);
+    daadT = vfracm * ((ttm > tempmin) ? aa_am / ttm * dlogadlogT : 0.0);
+    return vfracm * aa_am;
+  }
+
+  // relaxation mode: the total alpha_m (sigma_a,m + sigma_s,m)(rho_m, tm) of material m
+  // in group g
+  template <class pack_t>
+  KOKKOS_INLINE_FUNCTION Real MaterialTotalOpacity(const pack_t &pack, const int b,
+                                                   const int m, const int k, const int j,
+                                                   const int i, const Real tm,
+                                                   const int g) const {
+    namespace ccmat = cell_variables::cell_averaged::mat;
+    namespace cm = cell_variables::material_averaged;
+    const int opac_id =
+        opac_from_matid(pack(b, cm::rho(m)).sparse_id) + pack(b, cm::rho(m)).v;
+    const Real rrm = std::max(pack(b, cm::rho(m), k, j, i), rhomin);
+    const Real ttm = std::max(tm, tempmin);
+    return pack(b, ccmat::volume_fraction(m), k, j, i) *
+           (opac_a(opac_id).AbsorptionCoefficient(rrm, ttm, g) +
+            opac_s(opac_id).ScatteringCoefficient(rrm, ttm, g));
+  }
 };
 
 struct BlackBodyHelper {

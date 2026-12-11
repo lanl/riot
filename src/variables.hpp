@@ -172,6 +172,8 @@ VARIABLE_SCALAR(c.c.mat, rho_sh, true);
 VARIABLE_SCALAR(c.c.mat, tn_reaction_density, true);
 VARIABLE_VECTOR(c.c.mat, deviatoric_stress, true, 5);
 VARIABLE_VECTOR(c.c.mat, thinc_states, true, 6);
+VARIABLE_SCALAR(c.c.mat, total_material_energy, true);
+VARIABLE_VECTOR(c.c.mat, momentum, true, 3);
 VARIABLE_SCALAR(c.c.mat, equivalent_plastic_strain, true);
 VARIABLE_SCALAR(c.c.mat, ionization_zbar, true);
 VARIABLE_SCALAR(c.c.mat, electron_internal_energy, true);
@@ -196,6 +198,8 @@ VARIABLE_VECTOR(c.c.rad, s2, false, 1);        // ngroups
 VARIABLE_VECTOR(c.c.rad, s3, false, 1);        // ngroups
 VARIABLE_VECTOR(c.c.rad, divfa, false, 1);     // ngroups
 VARIABLE_SCALAR(c.c.rad, temperature, false);
+VARIABLE_VECTOR(c.c.mat, rad_absorption, true, 1);
+VARIABLE_SCALAR(c.c.rad, material_temperature, true);
 } // namespace rad
 
 } // namespace cell_averaged
@@ -209,6 +213,7 @@ VARIABLE_SCALAR(c.m, specific_heat, true); // TODO(JMM): Electrons?
 VARIABLE_SCALAR(c.m, electron_sie, true);
 VARIABLE_SCALAR(c.m, electron_internal_energy, true);
 VARIABLE_SCALAR(c.m, temperature, true);
+VARIABLE_VECTOR(c.m, velocity, true, 3);
 VARIABLE_SCALAR(c.m, pressure, true);
 VARIABLE_SCALAR(c.m, bulk_modulus, true);
 VARIABLE_SCALAR(c.m, iso, true);
@@ -333,6 +338,9 @@ VARIABLE_VECTOR(rmg, sigma, false, 1);      // ngroups
 VARIABLE_VECTOR(rmg, dSdT, false, 1);       // ngroups
 VARIABLE_SCALAR(rmg, dTc, false);
 VARIABLE_SCALAR(rmg, temperature0, false);
+VARIABLE_SCALAR(rmg, material_temperature, true);
+VARIABLE_VECTOR(c.c.mat, rad_sigma, true, 1);
+VARIABLE_SCALAR(rmg, rad_dT, true);
 VARIABLE_FACE(rmg, face_area, false);
 VARIABLE_SCALAR(rmg, volume, false);
 VARIABLE_FACE(rmg, DeltaX, false);
@@ -377,6 +385,7 @@ DNAME(u1);
 namespace metadata {
 constexpr char OperatorSplit[] = "OperatorSplit";
 constexpr char KinematicAdvected[] = "KinematicAdvected";
+constexpr char ClosureUpdate[] = "ClosureUpdate";
 
 // Some variables need to be tagged with the package they are relevant
 // for for the purpose of anonymous advection.

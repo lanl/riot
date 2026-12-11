@@ -109,19 +109,31 @@ EMF :math:`D_\eta\vec{J}` goes through the same constrained transport update
 and flux correction as the ideal EMF, and :math:`\nabla\!\cdot\!\vec{B}` stays at
 round-off. The total energy includes :math:`\tfrac{1}{2}B^2`, and its flux
 gains the resistive Poynting flux :math:`D_\eta\vec{J}\times\vec{B}`, so the
-total energy is conserved and the magnetic energy lost in each cell is
-deposited there as the Ohmic heating :math:`D_\eta J^2`. On each face the
+total energy is conserved. The internal energy gain includes both the loss of
+magnetic energy and the net Poynting flux into the cell. On each face the
 flux is built from the mean resistive EMF of the edges bounding the face and
-the mean cell-centered field of the two cells, as in Athena++. The heating
-goes to the bulk internal energy, not to the electrons. ``mode`` chooses the
-time integration:
+the mean cell-centered field of the two cells, as in Athena++.
+
+In relaxation mode the Spitzer model gives each material the same resistive
+electric field :math:`\vec{E}'`. Its Joule power per unit mixture volume is
+:math:`f_m\sigma_m |\vec{E}'|^2`, where :math:`\sigma_m\propto 1/D_{\eta,m}`.
+The material's share of the heat is therefore :math:`f_m\sigma_m / \sum_n f_n\sigma_n`.
+The constant and bulk-density models supply one diffusivity for the cell.
+Treating it as uniform gives each material its volume fraction of the heat.
+With ionization RIOT deposits this energy in the ions. The electron-ion
+coupling step can subsequently exchange it with the electrons.
+
+``mode`` chooses the time integration:
 
 - ``explicit`` (default) adds :math:`D_\eta\vec{J}` to the edge EMFs in each
   stage of the integrator. The time step is limited to
   :math:`\mathrm{cfl}/\sum_d 2D_\eta/\Delta x_d^2` in each cell, with the cell
   :math:`D_\eta` and the hydro ``cfl`` (the resistivity package's time step
   estimate), as well as by the fast speed. The Poynting flux is added to the
-  hydro energy fluxes in the same stage.
+  hydro energy fluxes in the same stage. In a mixed relaxation cell the
+  material update already carries magnetic work by mass. Each stage
+  redistributes its Joule power from those mass fractions to the shares above,
+  using the mean squared edge EMF in each cell divided by its diffusivity.
 - ``implicit`` takes an operator-split backward Euler step after each
   hydro step, with no resistive time step limit. It solves
 
@@ -134,7 +146,9 @@ time integration:
   edge EMF to :math:`D_\eta\nabla\!\times\!\vec{B}^*` and updates
   :math:`\vec{B}^{n+1} = \vec{B}^n - \Delta t\,\nabla\!\times\!(D_\eta\nabla\!\times\!\vec{B}^*)`
   by constrained transport, and the total energy with the Poynting flux
-  :math:`D_\eta\vec{J}^*\times\vec{B}^*`. The grad-div term vanishes for a divergence-free
+  :math:`D_\eta\vec{J}^*\times\vec{B}^*`. The heat shared between the
+  materials is the change in :math:`E-|\vec{B}|^2/2` over this step.
+  The grad-div term vanishes for a divergence-free
   field and makes the operator :math:`\mathsf{I} - D_\eta\Delta t\nabla^2` for
   constant :math:`D_\eta`, which multigrid handles well (this regularized
   system, including a spatially varying :math:`D_\eta`, follows Graves et al.,
