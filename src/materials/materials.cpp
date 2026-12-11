@@ -878,7 +878,6 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
   params.Add("nummat", nummat);
   params.Add("all_mats", all_mats);
   params.Add("matids", matids);
-  params.Add("all_ideal_gases", all_materials_ideal);
   const bool use_general_pte =
       pin->GetOrAddBoolean(
           "materials", "use_general_pte", false,
