@@ -113,11 +113,11 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin,
                              "closure: relaxation mode does not support multiphase EOS");
   }
 
-  // Equilibrium solver controls
   params.Add("tol", pin->GetOrAddReal("closure/pressure_solver", "tol", 1.0e-13,
-                                      "Tolerance on the strain residual |h_m|/K_m"));
-  params.Add("max_iter", pin->GetOrAddInteger("closure/pressure_solver", "max_iter", 100,
-                                              "Maximum equilibrium solver iterations"));
+                                      "Tolerance on dimensionless relaxation residuals"));
+  params.Add("max_iter",
+             pin->GetOrAddInteger("closure/pressure_solver", "max_iter", 100,
+                                  "Maximum iterations per relaxation solve attempt"));
 
   // The material state is alpha_m (ccmat::volume_fraction), rhobar_m (ccmat::rho) and
   // E_m.  alpha_m and E_m carry the ClosureUpdate flag: UpdateMaterialState updates them,
@@ -168,7 +168,12 @@ Stage MakeStage(const parthenon::LowStorageIntegrator &integrator, int stage) {
     start = integrator.gam0[i] * start + integrator.beta[i];
   }
   const Real end = integrator.gam0[s] * start + integrator.beta[s];
-  return {integrator.dt, integrator.gam0[s], integrator.gam1[s], start, end};
+  return {integrator.dt,
+          integrator.gam0[s],
+          integrator.gam1[s],
+          integrator.beta[s],
+          start,
+          end};
 }
 
 //----------------------------------------------------------------------------------------
@@ -188,7 +193,7 @@ parthenon::TaskCollection
 FixedFluidRelaxationTasks(Mesh *pm, Real dt,
                           std::initializer_list<RiotUtils::FixedFluidTask> sources) {
   auto relax = [](MeshData<Real> *md, Real dt) {
-    return Relax(md, Stage{dt, 1.0, 0.0, 0.0, 1.0});
+    return Relax(md, Stage{dt, 1.0, 0.0, 1.0, 0.0, 1.0});
   };
   return RiotUtils::FixedFluidTasks(pm, riot::container_names::u0, dt, relax, sources);
 }

@@ -265,17 +265,10 @@ TaskStatus AccumulateCellDelta(MeshData<Real> *umd, MeshData<Real> *u0md) {
 
 //----------------------------------------------------------------------------------------
 //! \fn  TaskStatus Closure::Relax
-//! \brief The relaxation terms R_m and Q_m over one integrator stage.  In each interior
-//! cell: threshold masking, then thermal relaxation toward T* at fixed volume fractions
-//! and pressure relaxation toward p*, each with the stage weight w of its tau (one for
-//! equilibrium, none for frozen). The volume moved does work at the common pressure.
-//! If relaxation fails, try PTE when pressure relaxation is active, then fall back to
-//! the advected state. Repair a below-floor advected temperature by exchanging energy.
-//! If repair fails or the advected fractions are invalid, delete the lightest material
-//! and retry.
+//! \brief Apply the material relaxation terms over one integrator stage.
 TaskStatus Relax(MeshData<Real> *md, const Stage stage) {
   using closure_impl::LocalEosIndexer;
-  using relaxation_impl::SolvePressureEquilibrium;
+  using relaxation_impl::PressureRelaxation;
   using relaxation_impl::SolveResult;
   using relaxation_impl::ThermalRelaxation;
   using relaxation_impl::ValidVolumeFraction;
@@ -285,27 +278,27 @@ TaskStatus Relax(MeshData<Real> *md, const Stage stage) {
   const Real tol = closure->Param<Real>("tol");
   const int max_iter = closure->Param<int>("max_iter");
 
-  // Stage weights of pressure and thermal relaxation
-  auto Weight = [&](const Relaxation x, const Real tau) {
-    if (x == Relaxation::equilibrium) return Real(1.0);
-    if (x == Relaxation::frozen) return Real(0.0);
-    return StageWeight(tau, stage);
-  };
   const Relaxation pressure = closure->Param<Relaxation>("pressure");
   const Relaxation thermal = closure->Param<Relaxation>("thermal");
-  const bool pressure_step = (pressure != Relaxation::frozen);
-  const bool thermal_step = (thermal != Relaxation::frozen);
   const TauP tau_p_model = closure->Param<TauP>("tau_p_model");
-  const Real w_p0 = tau_p_model == TauP::constant
-                        ? Weight(pressure, closure->Param<Real>("tau_p"))
-                        : Real(0.0);
-  const Real w_T = Weight(thermal, closure->Param<Real>("tau_T"));
+  const Real stage_dt = stage.beta * stage.dt;
+  // Backward Euler over beta * dt, after the RK register mix.
+  auto implicit_weight = KOKKOS_LAMBDA(const Real tau) {
+    return stage_dt / (stage_dt + tau);
+  };
+  const Real w_p0 = pressure == Relaxation::rate && tau_p_model == TauP::constant
+                        ? implicit_weight(closure->Param<Real>("tau_p"))
+                        : Real(pressure == Relaxation::equilibrium);
+  const Real w_T = thermal == Relaxation::rate
+                       ? StageWeight(closure->Param<Real>("tau_T"), stage)
+                       : Real(thermal == Relaxation::equilibrium);
 
   // Velocity relaxation, with the material momenta in ccmat::momentum
   const Relaxation velocity = closure->Param<Relaxation>("velocity");
   const bool has_material_momenta = (velocity != Relaxation::equilibrium);
-  const Real w_v =
-      has_material_momenta ? Weight(velocity, closure->Param<Real>("tau_v")) : Real(0.0);
+  const Real w_v = velocity == Relaxation::rate
+                       ? StageWeight(closure->Param<Real>("tau_v"), stage)
+                       : Real(0.0);
 
   // The per-cell tau_p models (closure.cpp)
   const Real c_tau = closure->Param<Real>("c_tau");
@@ -452,12 +445,9 @@ TaskStatus Relax(MeshData<Real> *md, const Stage stage) {
           // are conserved and material m is heated by rhobar_m (1 - (1 - w)^2) |v_m -
           // v*|^2 / 2.
           std::array<Real, MAX_MATERIALS> ke_m;
-          for (int m = 0; m < nmat; m++) {
-            ke_m[m] = ke;
-          }
-          if (has_material_momenta && n > 0) {
+          std::array<Real, 3> vstar = {0.0, 0.0, 0.0};
+          if (w_v > 0.0 && n > 0) {
             Real rsum = 0.0;
-            std::array<Real, 3> vstar = {0.0, 0.0, 0.0};
             for (int s = 0; s < n; s++) {
               rsum += S(slice[s], comp::rhobar);
               for (int d = 0; d < 3; d++) {
@@ -467,23 +457,30 @@ TaskStatus Relax(MeshData<Real> *md, const Stage stage) {
             for (int d = 0; d < 3; d++) {
               vstar[d] /= rsum;
             }
-            for (int s = 0; s < n; s++) {
-              const int m = slice[s];
-              const Real rb = S(m, comp::rhobar);
-              Real vv = 0.0;
-              for (int d = 0; d < 3; d++) {
-                const Real v_old = M(m, d) / rb;
-                const Real v_new = vstar[d] + (1.0 - w_v) * (v_old - vstar[d]);
+          }
+          for (int s = 0; s < n; s++) {
+            const int m = slice[s];
+            if (!has_material_momenta) {
+              ke_m[m] = ke;
+              continue;
+            }
+            const Real rb = S(m, comp::rhobar);
+            Real vv = 0.0;
+            for (int d = 0; d < 3; d++) {
+              const Real v_old = M(m, d) / rb;
+              Real v_new = v_old;
+              if (w_v > 0.0) {
+                v_new = vstar[d] + (1.0 - w_v) * (v_old - vstar[d]);
                 M(m, d) = rb * v_new;
                 S(m, comp::energy) += rb * vstar[d] * (v_new - v_old);
-                vv += v_new * v_new;
               }
-              ke_m[m] = 0.5 * vv;
+              vv += v_new * v_new;
             }
+            ke_m[m] = 0.5 * vv;
           }
 
-          std::array<Real, MAX_MATERIALS> rhobar_s, a_star_s, e_star_s, e_th_s, alpha_s,
-              sie_s, de_s, T_s, C_s;
+          std::array<Real, MAX_MATERIALS> rhobar_s, a_star_s, e_star_s, alpha_s, sie_s,
+              de_s, T_s, C_s;
           LocalEosIndexer<RiotEOS::EOS> eos_c(slice.data(), eos_map.data(), eos);
           LocalEosIndexer<RiotEOS::EOS> eos_e(slice.data(), eos_map.data(), electron_eos);
           LambdaIndexer_t lambda_c(v, slice.data(), b, k, j, i);
@@ -523,7 +520,7 @@ TaskStatus Relax(MeshData<Real> *md, const Stage stage) {
               r[s] = cs / (a_star_s[s] * h);
               iz[s] = 1.0 / (rho_m * cs);
             }
-            if (tau_p_model == TauP::pandare) return StageWeight(tau, stage);
+            if (tau_p_model == TauP::pandare) return implicit_weight(tau);
 
             // Bisection on the bracket (r_(1), r_(2)), where the secular function rises
             // monotonically from -infinity to +infinity, until the midpoint is no longer
@@ -553,16 +550,15 @@ TaskStatus Relax(MeshData<Real> *md, const Stage stage) {
                 hi = mid;
               }
             }
-            return StageWeight(1.0 / lo, stage);
+            return implicit_weight(1.0 / lo);
           };
 
-          // Blends pressure relaxation from (a*, e_base) by w_p
-          auto blend = [&](const Real *e_base) {
+          auto blend_pte_fallback = [&](const Real *energy_base) {
             if (w_p == 1.0) return true;
             for (int s = 0; s < n; s++) {
               alpha_s[s] = a_star_s[s] + w_p * (alpha_s[s] - a_star_s[s]);
               if (!ValidVolumeFraction(alpha_s[s])) return false;
-              sie_s[s] = e_base[s] + w_p * (sie_s[s] - e_base[s]);
+              sie_s[s] = energy_base[s] + w_p * (sie_s[s] - energy_base[s]);
             }
             return true;
           };
@@ -583,7 +579,6 @@ TaskStatus Relax(MeshData<Real> *md, const Stage stage) {
               e_star_s[s] = electrons
                                 ? (S(m, comp::energy) - share[m]) / rhobar_s[s] - ke_m[m]
                                 : S(m, comp::energy) / rhobar_s[s] - ke_m[m];
-              e_th_s[s] = e_star_s[s];
               rhoe += rhobar_s[s] * e_star_s[s];
             }
 
@@ -611,60 +606,44 @@ TaskStatus Relax(MeshData<Real> *md, const Stage stage) {
               sie_s[0] = e_star_s[0];
               accepted = accept_temperatures(true);
             } else if (valid_advected) {
-              if (pressure_step && tau_p_model != TauP::constant) w_p = tau_p_weight();
+              if (tau_p_model != TauP::constant) w_p = tau_p_weight();
 
-              // Thermal relaxation toward T* at a*, with C_m = rhobar_m c_v,m
-              bool thermal_ok = true;
-              if (thermal_step && w_T > 0.0) {
-                for (int s = 0; s < n; s++) {
-                  const Real rho_m = rhobar_s[s] / a_star_s[s];
-                  T_s[s] = eos_c[s].TemperatureFromDensityInternalEnergy(
-                      rho_m, e_star_s[s], lambda_c[s]);
-                  C_s[s] = rhobar_s[s] * eos_c[s].SpecificHeatFromDensityInternalEnergy(
-                                             rho_m, e_star_s[s], lambda_c[s]);
-                  if (!(C_s[s] > 0.0)) {
-                    thermal_ok = false;
-                    break;
-                  }
+              std::array<Real, MAX_MATERIALS> thermal_sie;
+              const Real *energy_base = e_star_s.data();
+              auto solve = [&]() {
+                if (w_T > 0.0) {
+                  if (!ThermalRelaxation(n, eos_c, lambda_c, rhobar_s.data(),
+                                         a_star_s.data(), energy_base, w_T,
+                                         thermal_sie.data(), T_s.data(), C_s.data(),
+                                         de_s.data()))
+                    return false;
+                  energy_base = thermal_sie.data();
                 }
-                if (thermal_ok) {
-                  ThermalRelaxation(n, C_s.data(), T_s.data(), w_T, de_s.data());
-                  for (int s = 0; s < n; s++) {
-                    e_th_s[s] = e_star_s[s] + de_s[s] / rhobar_s[s];
-                  }
-                }
-              }
-
-              // Then pressure relaxation toward p*
-              if (thermal_ok) {
-                if (pressure_step) {
+                if (w_p > 0.0) {
                   Real pi;
-                  const auto result = SolvePressureEquilibrium(
-                      n, eos_c, lambda_c, rhobar_s.data(), a_star_s.data(), e_th_s.data(),
-                      tol, max_iter, alpha_s.data(), de_s.data(), pi);
-                  if (result != SolveResult::failed) {
-                    for (int s = 0; s < n; s++) {
-                      sie_s[s] = e_th_s[s] + de_s[s] / rhobar_s[s];
-                    }
-                    accepted = blend(e_th_s.data());
+                  if (PressureRelaxation(n, eos_c, lambda_c, rhobar_s.data(),
+                                         a_star_s.data(), energy_base, w_p, tol, max_iter,
+                                         alpha_s.data(), de_s.data(),
+                                         pi) == SolveResult::failed)
+                    return false;
+                  for (int s = 0; s < n; ++s) {
+                    sie_s[s] = energy_base[s] + de_s[s] / rhobar_s[s];
                   }
                 } else {
-                  for (int s = 0; s < n; s++) {
+                  for (int s = 0; s < n; ++s) {
                     alpha_s[s] = a_star_s[s];
-                    sie_s[s] = e_th_s[s];
+                    sie_s[s] = energy_base[s];
                   }
-                  accepted = true;
                 }
-              }
-
-              if (accepted) accepted = accept_temperatures(true);
-              if (!accepted && pressure_step) {
+                return true;
+              };
+              accepted = solve() && accept_temperatures(true);
+              if (!accepted && w_p > 0.0) {
                 accepted = Fallback::RungOnePTE(n, eos_c, lambda_c, rhobar_s.data(),
                                                 a_star_s.data(), rhoe, Tguess, tfloor,
                                                 use_general_pte, pte_params,
                                                 alpha_s.data(), sie_s.data()) &&
-                           blend(thermal_ok ? e_th_s.data() : e_star_s.data()) &&
-                           accept_temperatures(true);
+                           blend_pte_fallback(energy_base) && accept_temperatures(true);
               }
               if (!accepted) {
                 Fallback::RungTwoAdvected(n, a_star_s.data(), e_star_s.data(),
@@ -685,7 +664,6 @@ TaskStatus Relax(MeshData<Real> *md, const Stage stage) {
                 }
               }
               if (repaired) {
-                // Reuse the finished thermal-step scratch for stored totals and minima.
                 auto &stored = de_s;
                 auto &minimum = T_s;
                 for (int s = 0; s < n; ++s) {
@@ -717,7 +695,7 @@ TaskStatus Relax(MeshData<Real> *md, const Stage stage) {
                 S(m, comp::alpha) = alpha_s[s];
                 if (repaired) {
                   S(m, comp::energy) = de_s[s];
-                } else if (n > 1) {
+                } else if (n > 1 && (w_p > 0.0 || w_T > 0.0 || electrons)) {
                   S(m, comp::energy) = rhobar_s[s] * (sie_s[s] + ke_m[m]);
                   if (electrons) S(m, comp::energy) += share[m];
                 }

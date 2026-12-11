@@ -39,15 +39,13 @@ enum class SolveResult { converged, bisected, failed };
 enum class VolumeResult { root, full, failed };
 
 //----------------------------------------------------------------------------------------
-//! \fn  void Closure::relaxation_impl::WorkPath
-//! \brief The pressure p and strain residual h = p - pi of a material at volume fraction
-//! a on its work path at pressure pi, with the path modulus Kh = K + (pi - p) Gamma and
-//! c = 1 + Gamma (1 - a*/a).
+//! \fn  bool Closure::relaxation_impl::WorkPath
+//! \brief Evaluate the pressure residual along the conservative work path at pi.
 template <typename EOS_t, typename Lambda_t>
-KOKKOS_INLINE_FUNCTION void WorkPath(const EOS_t &eos, Lambda_t &&lambda,
-                                     const Real rhobar, const Real a_star,
-                                     const Real e_star, const Real a, const Real pi,
-                                     Real &p, Real &h, Real &Kh, Real &c) {
+KOKKOS_INLINE_FUNCTION bool
+WorkPath(const EOS_t &eos, Lambda_t &&lambda, const Real rhobar, const Real a_star,
+         const Real e_star, const Real a, const Real pi, const Real weight, Real &p,
+         Real &h, Real &Kh, Real &c) {
   const Real rho = rhobar / a;
   const Real sie = e_star - pi * (a - a_star) / rhobar;
   p = eos.PressureFromDensityInternalEnergy(rho, sie, lambda);
@@ -56,23 +54,33 @@ KOKKOS_INLINE_FUNCTION void WorkPath(const EOS_t &eos, Lambda_t &&lambda,
   h = p - pi;
   Kh = K + (pi - p) * G;
   c = 1.0 + G * (1.0 - a_star / a);
+  if (weight < 1.0) {
+    if (!(K > 0.0)) return false;
+    // Eq. (3), backward Euler: w (p - pi) = (1 - w) K (a - a_star) / a.
+    // Evaluate K at every iterate, holding it fixed only in the Jacobian.
+    h = weight * h - (1.0 - weight) * K * ((a - a_star) / a);
+    Kh = weight * Kh + (1.0 - weight) * K * (a_star / a);
+    c *= weight;
+  }
+  return true;
 }
 
 //----------------------------------------------------------------------------------------
 //! \fn  VolumeResult Closure::relaxation_impl::VolumeCurve
-//! \brief Solves h(a, pi) = 0 for a at fixed pi, starting from a.  h decreases in a when
-//! Kh > 0, so the root is bracketed by doubling or halving a, then found by Newton steps,
-//! which are replaced by bisection when they leave the bracket.  A material with h > 0 at
-//! a = 1 would need more than the cell (full), as a gas does at pi <= 0.
+//! \brief Solves h(a, pi) = 0 for a at fixed pi. Bracket the root by doubling or halving
+//! a, then use Newton steps inside the bracket and bisection otherwise.
 template <typename EOS_t, typename Lambda_t>
 KOKKOS_INLINE_FUNCTION VolumeResult VolumeCurve(const EOS_t &eos, Lambda_t &&lambda,
                                                 const Real rhobar, const Real a_star,
                                                 const Real e_star, const Real pi,
-                                                const Real tol, const int max_iter,
-                                                Real &a) {
+                                                const Real weight, const Real tol,
+                                                const int max_iter, Real &a) {
   constexpr Real eps = std::numeric_limits<Real>::epsilon();
   Real p, h, Kh, c;
-  WorkPath(eos, lambda, rhobar, a_star, e_star, a, pi, p, h, Kh, c);
+  auto evaluate = [&](const Real volume) {
+    return WorkPath(eos, lambda, rhobar, a_star, e_star, volume, pi, weight, p, h, Kh, c);
+  };
+  if (!evaluate(a)) return VolumeResult::failed;
   if (Kh > 0.0 && std::abs(h) <= tol * Kh) return VolumeResult::root;
 
   // Bracket [lo, hi] with h(lo) >= 0 >= h(hi)
@@ -83,7 +91,7 @@ KOKKOS_INLINE_FUNCTION VolumeResult VolumeCurve(const EOS_t &eos, Lambda_t &&lam
     if (up && hi >= 1.0) return VolumeResult::full;
     const Real a_try = up ? std::min(2.0 * hi, 1.0) : 0.5 * lo;
     if (a_try == 0.0) return VolumeResult::failed;
-    WorkPath(eos, lambda, rhobar, a_star, e_star, a_try, pi, p, h, Kh, c);
+    if (!evaluate(a_try)) return VolumeResult::failed;
     if (up) {
       if (h > 0.0) lo = a_try;
       hi = a_try;
@@ -98,7 +106,7 @@ KOKKOS_INLINE_FUNCTION VolumeResult VolumeCurve(const EOS_t &eos, Lambda_t &&lam
   // Safeguarded Newton, da = a h / Kh
   a = 0.5 * (lo + hi);
   for (int it = 0; it < max_iter; it++) {
-    WorkPath(eos, lambda, rhobar, a_star, e_star, a, pi, p, h, Kh, c);
+    if (!evaluate(a)) return VolumeResult::failed;
     if (Kh > 0.0 && std::abs(h) <= tol * Kh) return VolumeResult::root;
     if (h > 0.0) {
       lo = a;
@@ -113,22 +121,22 @@ KOKKOS_INLINE_FUNCTION VolumeResult VolumeCurve(const EOS_t &eos, Lambda_t &&lam
 }
 
 //----------------------------------------------------------------------------------------
-//! \fn  SolveResult Closure::relaxation_impl::SolvePressureEquilibrium
-//! \brief Solves the pressure equilibrium problem, the tau_p -> 0 limit, for n materials
+//! \fn  SolveResult Closure::relaxation_impl::PressureRelaxation
+//! \brief Solves backward-Euler pressure relaxation (weight = dt / (tau_p + dt))
+//! or pressure equilibrium (weight = 1) for n materials
 //! with masses rhobar, volume fractions a_star (summing to one) and specific internal
 //! energies e_star. Returns the volume fractions alpha (summing to one), the changes de
 //! of the partial internal energies rhobar*e (summing to zero) and the pressure pi.
 //! Newton's method on the arrow system, with bisection on pi as the fallback.
 template <typename EosIndexer_t, typename LambdaIndexer_t>
-KOKKOS_INLINE_FUNCTION SolveResult SolvePressureEquilibrium(
+KOKKOS_INLINE_FUNCTION SolveResult PressureRelaxation(
     const int n, const EosIndexer_t &eos, const LambdaIndexer_t &lambda,
-    const Real *rhobar, const Real *a_star, const Real *e_star, const Real tol,
-    const int max_iter, Real *alpha, Real *de, Real &pi) {
+    const Real *rhobar, const Real *a_star, const Real *e_star, const Real weight,
+    const Real tol, const int max_iter, Real *alpha, Real *de, Real &pi) {
   constexpr Real eps = std::numeric_limits<Real>::epsilon();
   std::array<Real, MAX_MATERIALS> p, h, Kh, c, da;
 
-  // Advected pressures, the bracket I, and the Miller-Puckett starting pressure.  At
-  // pi = p* the path modulus is K.
+  // Advected pressures, the bracket I, and the Miller-Puckett starting pressure.
   Real lo = std::numeric_limits<Real>::max();
   Real hi = std::numeric_limits<Real>::lowest();
   for (int m = 0; m < n; m++) {
@@ -159,9 +167,9 @@ KOKKOS_INLINE_FUNCTION SolveResult SolvePressureEquilibrium(
     bool ok = true;
     Real res = 0.0, Khmax = 0.0, g = -1.0;
     for (int m = 0; m < n; m++) {
-      WorkPath(eos[m], lambda[m], rhobar[m], a_star[m], e_star[m], alpha[m], pi, p[m],
-               h[m], Kh[m], c[m]);
-      if (!(Kh[m] > 0.0)) {
+      if (!WorkPath(eos[m], lambda[m], rhobar[m], a_star[m], e_star[m], alpha[m], pi,
+                    weight, p[m], h[m], Kh[m], c[m]) ||
+          !(Kh[m] > 0.0)) {
         ok = false;
         break;
       }
@@ -223,7 +231,7 @@ KOKKOS_INLINE_FUNCTION SolveResult SolvePressureEquilibrium(
       bool full = false;
       for (int m = 0; m < n; m++) {
         const auto vr = VolumeCurve(eos[m], lambda[m], rhobar[m], a_star[m], e_star[m],
-                                    pi, tol, max_iter, alpha[m]);
+                                    pi, weight, tol, max_iter, alpha[m]);
         if (vr == VolumeResult::failed) return SolveResult::failed;
         if (vr == VolumeResult::full) {
           // Restart from a* at the next pressure
@@ -267,28 +275,34 @@ KOKKOS_INLINE_FUNCTION SolveResult SolvePressureEquilibrium(
 }
 
 //----------------------------------------------------------------------------------------
-//! \fn  void Closure::relaxation_impl::ThermalRelaxation
-//! \brief Thermal relaxation toward T* = sum C T / sum C at fixed volume fractions, for
-//! the scalar rate tau_T: heat capacities C = rhobar c_v and temperatures T give the
-//! changes de of the partial internal energies rhobar*e.  With w = 1 - exp(-dt/tau_T)
-//! each temperature moves toward T* as T_m - w (T_m - T*), the exact rate for fixed C; w
-//! = 1 is thermal equilibrium.  The pair exchanges w C_m C_n (T_n - T_m) / sum C are
-//! added and subtracted, so the changes sum to zero.
-KOKKOS_INLINE_FUNCTION void ThermalRelaxation(const int n, const Real *C, const Real *T,
-                                              const Real w, Real *de) {
-  Real csum = 0.0;
-  for (int m = 0; m < n; m++) {
-    csum += C[m];
+//! \fn  bool Closure::relaxation_impl::ThermalRelaxation
+//! \brief Apply pairwise heat exchanges at the incoming material volumes.
+template <typename EosIndexer_t, typename LambdaIndexer_t>
+KOKKOS_INLINE_FUNCTION bool
+ThermalRelaxation(const int n, const EosIndexer_t &eos, const LambdaIndexer_t &lambda,
+                  const Real *mass, const Real *alpha, const Real *sie, const Real weight,
+                  Real *thermal_sie, Real *temperature, Real *capacity, Real *de) {
+  Real sum_capacity = 0.0;
+  for (int m = 0; m < n; ++m) {
+    const Real rho = mass[m] / alpha[m];
+    temperature[m] = eos[m].TemperatureFromDensityInternalEnergy(rho, sie[m], lambda[m]);
+    capacity[m] =
+        mass[m] * eos[m].SpecificHeatFromDensityInternalEnergy(rho, sie[m], lambda[m]);
+    if (!(capacity[m] > 0.0)) return false;
+    sum_capacity += capacity[m];
     de[m] = 0.0;
   }
-  const Real f = w / csum;
-  for (int m = 0; m < n; m++) {
-    for (int q = m + 1; q < n; q++) {
-      const Real x = f * C[m] * C[q] * (T[q] - T[m]);
-      de[m] += x;
-      de[q] -= x;
+  const Real factor = weight / sum_capacity;
+  for (int m = 0; m < n; ++m) {
+    for (int q = m + 1; q < n; ++q) {
+      const Real heat =
+          factor * capacity[m] * capacity[q] * (temperature[q] - temperature[m]);
+      de[m] += heat;
+      de[q] -= heat;
     }
+    thermal_sie[m] = sie[m] + de[m] / mass[m];
   }
+  return true;
 }
 
 //----------------------------------------------------------------------------------------

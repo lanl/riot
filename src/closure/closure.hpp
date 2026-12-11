@@ -89,20 +89,19 @@ void Apply(MeshData<Real> *md, IndexDomain domain);
 void ApplyPTE(MeshData<Real> *md, IndexDomain domain);
 
 // The low-storage Runge-Kutta stage seen by the exchange: the step dt, the register
-// weights gam0 and gam1 of the stage, and the step fractions c_start and c_end at which
+// weights gam0 and gam1, the stage coefficient beta, and the step fractions at which
 // the stage begins and ends
 struct Stage {
-  Real dt, gam0, gam1, c_start, c_end;
+  Real dt, gam0, gam1, beta, c_start, c_end;
 };
 
 // Build the relaxation stage from the driver's one-based stage number.
 Stage MakeStage(const parthenon::LowStorageIntegrator &integrator, int stage);
 
-// The weight w of a relaxation with time tau over a stage.  The deviation from the
-// target after the stage is (1 - w) times its value in the stage's register mix
-// gam0 u0 + gam1 u1, where u1 holds the start of the step.  w = 1 - r_end / (gam0 r_start
-// + gam1), with r = exp(-c dt/tau), so that a linear relaxation decays as exp(-c_end
-// dt/tau), the exact rate, after every stage.
+// Exponential weight for finite-rate velocity and thermal relaxation. For linear decay
+// toward a fixed target, let r(c) = exp(-c * dt / tau) be the fraction remaining.
+// The RK stage combines the prior stage and the start of the step. Choose w so that
+// (1 - w) * (gam0 * r(c_start) + gam1 * r(0)) = r(c_end), clamping w to [0, 1] if needed.
 KOKKOS_INLINE_FUNCTION Real StageWeight(const Real tau, const Stage &stage) {
   const Real lambda = stage.dt / tau;
   // RK34 carries the preceding register directly on its forward half steps.
