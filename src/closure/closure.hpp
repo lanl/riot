@@ -127,22 +127,11 @@ TaskStatus Relax(MeshData<Real> *md, const Stage stage);
 TaskStatus UpdateMaterialState(MeshData<Real> *umd, MeshData<Real> *u0md, const Real gam0,
                                const Real gam1, const Real beta_dt);
 
-// Adds the stage change of alpha_m and E_m to ccbulk::cell_delta
-TaskStatus AccumulateCellDelta(MeshData<Real> *umd, MeshData<Real> *u0md);
-
-// Adds the material energy sources of a package's dudt (the TN burn) to
-// E_m, after UpdateToNextStage, which has added its mass sources to rhobar_m
-TaskStatus AddMaterialSources(MeshData<Real> *umd, MeshData<Real> *src,
-                              const Real beta_dt);
-
-// Adds a package's dudt ccmat::total_material_energy (the work of
-// gravity or strength) to E_m, after UpdateToNextStage
-TaskStatus AddMaterialEnergySources(MeshData<Real> *umd, MeshData<Real> *src,
-                                    const Real beta_dt);
-
-// relaxation mode with MHD: the work of the Lorentz force, shared by mass, after
-// UpdateToNextStage and the constrained-transport update
-TaskStatus AddMagneticWork(MeshData<Real> *umd);
+parthenon::TaskID AddMaterialSourceTasks(parthenon::TaskList &tl,
+                                         parthenon::TaskID update,
+                                         parthenon::TaskID update_b, MeshData<Real> *umd,
+                                         MeshData<Real> *u0md, int partition,
+                                         Real beta_dt);
 
 // Seeds E_m of a block from the problem generator's material
 // fields, after the PTE closure unless <regions>/apply_closure = false

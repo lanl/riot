@@ -1027,6 +1027,34 @@ TaskStatus AddMagneticWork(MeshData<Real> *umd) {
 }
 
 //----------------------------------------------------------------------------------------
+//! \fn  TaskID Closure::AddMaterialSourceTasks
+//! \brief Apply the stage sources to the material energies, then record the cell delta.
+parthenon::TaskID AddMaterialSourceTasks(parthenon::TaskList &tl,
+                                         parthenon::TaskID update,
+                                         parthenon::TaskID update_b, MeshData<Real> *umd,
+                                         MeshData<Real> *u0md, int partition,
+                                         Real beta_dt) {
+  auto *pm = umd->GetParentPointer();
+  const auto &packages = pm->packages.AllPackages();
+  // Each source writes the same material energies.
+  auto add_source = [&](const char *name, auto &task) {
+    const auto pkg = packages.find(name);
+    if (pkg == packages.end()) return;
+    auto *dudt =
+        RiotUtils::GetOrAddSubsetPartition(pm, pkg->second, "dudt", partition).get();
+    update = tl.AddTask(update, task, umd, dudt, beta_dt);
+  };
+  add_source("TNBurn", AddMaterialSources);
+  add_source("gravity", AddMaterialEnergySources);
+  add_source("strength", AddMaterialEnergySources);
+  add_source("laser", Ionization::AddSourcesToMaterials);
+  if (!update_b.empty()) {
+    update = tl.AddTask(update | update_b, AddMagneticWork, umd);
+  }
+  return tl.AddTask(update, AccumulateCellDelta, umd, u0md);
+}
+
+//----------------------------------------------------------------------------------------
 //! \fn  void Closure::SeedState
 //! \brief Seeds E_m (ccmat::total_material_energy) of a block over the interior, at the
 //! end of problem generation, from the material fields of the problem generator, after

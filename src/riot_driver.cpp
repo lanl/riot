@@ -104,7 +104,6 @@ RiotDriver::RiotDriver(ParameterInput *pin, ApplicationInput *app_in, Mesh *pm)
   if (do_mix) mix_pkg = pm->packages.Get("mix").get();
   if (do_levelsets) lset_pkg = pm->packages.Get("levelsets").get();
   if (do_tn) tn_pkg = pm->packages.Get("TNBurn").get();
-  if (do_lasers) laser_pkg = pm->packages.Get("laser").get();
   if (do_gravity) gravity_pkg = pm->packages.Get("gravity").get();
   if (do_strength) strength_pkg = pm->packages.Get("strength").get();
   if (do_ionization) ion_pkg = pm->packages.Get("ionization").get();
@@ -395,41 +394,8 @@ TaskCollection RiotDriver::RiotStepTasks() {
                      mu1.get(), gam0, gam1, beta * dt, &*stage_fields, dudt_args);
       auto update_mat = update;
       if (do_relaxation_closure) {
-        // the TN energy sources, which UpdateToNextStage gives only rhobar_m and the bulk
-        if (do_tn) {
-          update_mat = tl.AddTask(
-              update_mat, Closure::AddMaterialSources, mu0.get(),
-              RiotUtils::GetOrAddSubsetPartition(pmesh, tn_pkg, "dudt", i).get(),
-              beta * dt);
-        }
-        // the work of gravity on each material
-        if (do_gravity) {
-          update_mat = tl.AddTask(
-              update_mat, Closure::AddMaterialEnergySources, mu0.get(),
-              RiotUtils::GetOrAddSubsetPartition(pmesh, gravity_pkg, "dudt", i).get(),
-              beta * dt);
-        }
-        // the deviatoric work moved between the materials
-        if (do_strength) {
-          update_mat = tl.AddTask(
-              update_mat, Closure::AddMaterialEnergySources, mu0.get(),
-              RiotUtils::GetOrAddSubsetPartition(pmesh, strength_pkg, "dudt", i).get(),
-              beta * dt);
-        }
-        // the laser deposition, shared by the electrons and ions of the materials
-        if (do_lasers) {
-          update_mat = tl.AddTask(
-              update_mat, Ionization::AddSourcesToMaterials, mu0.get(),
-              RiotUtils::GetOrAddSubsetPartition(pmesh, laser_pkg, "dudt", i).get(),
-              beta * dt);
-        }
-        // the work of the Lorentz force, from the updated field
-        if (do_mhd) {
-          update_mat =
-              tl.AddTask(update_mat | update_b, Closure::AddMagneticWork, mu0.get());
-        }
-        update_mat =
-            tl.AddTask(update_mat, Closure::AccumulateCellDelta, mu0.get(), mu1.get());
+        update_mat = Closure::AddMaterialSourceTasks(tl, update, update_b, mu0.get(),
+                                                     mu1.get(), i, beta * dt);
       }
 
       // Set maximum signal speeds
