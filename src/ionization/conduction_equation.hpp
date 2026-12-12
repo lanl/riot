@@ -402,22 +402,6 @@ class LinearizedDiffusionEquation {
                                   coords.template FaceArea<X1DIR>(k, j, i + 1) /
                                   coords.template Dxc<X1DIR>(k, j, i + 1)) /
                              coords.CellVolume(k, j, i);
-            diag_elem += (ndim > 1) *
-                         (pack_mat(b, TE::F2, D(), k, j, i) *
-                              coords.template FaceArea<X2DIR>(k, j, i) /
-                              coords.template Dxc<X2DIR>(k, j, i) +
-                          pack_mat(b, TE::F2, D(), k, j + (ndim > 1), i) *
-                              coords.template FaceArea<X2DIR>(k, j + (ndim > 1), i) /
-                              coords.template Dxc<X2DIR>(k, j + (ndim > 1), i)) /
-                         coords.CellVolume(k, j, i);
-            diag_elem += (ndim > 2) *
-                         (pack_mat(b, TE::F3, D(), k, j, i) *
-                              coords.template FaceArea<X3DIR>(k, j, i) /
-                              coords.template Dxc<X3DIR>(k, j, i) +
-                          pack_mat(b, TE::F3, D(), k + (ndim > 2), j, i) *
-                              coords.template FaceArea<X3DIR>(k + (ndim > 2), j, i) /
-                              coords.template Dxc<X3DIR>(k + (ndim > 2), j, i)) /
-                         coords.CellVolume(k, j, i);
             // Add the exact cell-diagonal contribution from
             // -0.5 (D'_R dT_R + D'_L dT_L) grad(T). The full nonsymmetric
             // response remains in Ax; including its diagonal here improves the
@@ -428,20 +412,38 @@ class LinearizedDiffusionEquation {
                  pack_mat(b, TE::F1, Dresponse_low(), k, j, i + 1) *
                      coords.template FaceArea<X1DIR>(k, j, i + 1)) /
                 coords.CellVolume(k, j, i);
-            diag_elem +=
-                (ndim > 1) *
-                (pack_mat(b, TE::F2, Dresponse_high(), k, j, i) *
-                     coords.template FaceArea<X2DIR>(k, j, i) -
-                 pack_mat(b, TE::F2, Dresponse_low(), k, j + 1, i) *
-                     coords.template FaceArea<X2DIR>(k, j + 1, i)) /
-                coords.CellVolume(k, j, i);
-            diag_elem +=
-                (ndim > 2) *
-                (pack_mat(b, TE::F3, Dresponse_high(), k, j, i) *
-                     coords.template FaceArea<X3DIR>(k, j, i) -
-                 pack_mat(b, TE::F3, Dresponse_low(), k + 1, j, i) *
-                     coords.template FaceArea<X3DIR>(k + 1, j, i)) /
-                coords.CellVolume(k, j, i);
+
+            if (ndim > 1) {
+                diag_elem += (pack_mat(b, TE::F2, D(), k, j, i) *
+                                coords.template FaceArea<X2DIR>(k, j, i) /
+                                coords.template Dxc<X2DIR>(k, j, i) +
+                            pack_mat(b, TE::F2, D(), k, j + (ndim > 1), i) *
+                                coords.template FaceArea<X2DIR>(k, j + (ndim > 1), i) /
+                                coords.template Dxc<X2DIR>(k, j + (ndim > 1), i)) /
+                            coords.CellVolume(k, j, i);
+                diag_elem +=
+                    (ndim > 1) *
+                    (pack_mat(b, TE::F2, Dresponse_high(), k, j, i) *
+                        coords.template FaceArea<X2DIR>(k, j, i) -
+                    pack_mat(b, TE::F2, Dresponse_low(), k, j + 1, i) *
+                        coords.template FaceArea<X2DIR>(k, j + 1, i)) /
+                    coords.CellVolume(k, j, i);
+            }
+
+            if (ndim > 2) {
+                diag_elem += (pack_mat(b, TE::F3, D(), k, j, i) *
+                                coords.template FaceArea<X3DIR>(k, j, i) /
+                                coords.template Dxc<X3DIR>(k, j, i) +
+                            pack_mat(b, TE::F3, D(), k + (ndim > 2), j, i) *
+                                coords.template FaceArea<X3DIR>(k + (ndim > 2), j, i) /
+                                coords.template Dxc<X3DIR>(k + (ndim > 2), j, i)) /
+                            coords.CellVolume(k, j, i);
+                diag_elem += (pack_mat(b, TE::F3, Dresponse_high(), k, j, i) *
+                        coords.template FaceArea<X3DIR>(k, j, i) -
+                    pack_mat(b, TE::F3, Dresponse_low(), k + 1, j, i) *
+                        coords.template FaceArea<X3DIR>(k + 1, j, i)) /
+                    coords.CellVolume(k, j, i);
+            }
             pout(var_t(), k, j, i) = pack_mat(b, diag_loc(), k, j, i) +
                                      pack_mat(b, pseudo_transient_diag(), k, j, i) +
                                      diag_elem;

@@ -329,6 +329,8 @@ VARIABLE_SCALAR(ion, conduction_energy_iterate, false);
 VARIABLE_SCALAR(ion, conduction_temperature_star, false);
 VARIABLE_SCALAR(ion, conduction_temperature_iterate, false);
 VARIABLE_SCALAR(ion, conduction_nonlinear_residual, false);
+VARIABLE_SCALAR(ion, conduction_pseudo_residual, false);
+VARIABLE_SCALAR(ion, conduction_residual_scale, false);
 VARIABLE_SCALAR(ion, conduction_energy_residual, false);
 VARIABLE_SCALAR(ion, conduction_jfnk_temperature, false);
 VARIABLE_SCALAR(ion, conduction_jfnk_residual, false);

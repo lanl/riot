@@ -88,6 +88,10 @@ TaskStatus AddConductionEnergyResidual(MeshData<Real> *md_base, MeshData<Real> *
                                        MeshData<Real> *md_rhs);
 
 template <TransportSpecies Species>
+TaskStatus AddConductionPseudoTransientResidual(
+    MeshData<Real> *md_base, MeshData<Real> *md, MeshData<Real> *md_rhs);
+
+template <TransportSpecies Species>
 TaskStatus ReplaceEnergyFromConductionFlux(MeshData<Real> *md_base, MeshData<Real> *md,
                                            MeshData<Real> *md_flux_divergence);
 
