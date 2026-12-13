@@ -28,18 +28,18 @@
 namespace Closure {
 using namespace parthenon::package::prelude;
 
-// Each relaxation (velocity, pressure, thermal) is at equilibrium (tau = 0), at a finite
-// rate, or frozen (tau = infinity).
+//! \brief Each relaxation (velocity, pressure, thermal) is at equilibrium (tau = 0), at a finite
+//! rate, or frozen (tau = infinity).
 enum class Relaxation { equilibrium, rate, frozen };
 
-// pte: pressure-temperature equilibrium, one total energy per cell.
-// relaxation: any other choice, with the material equations (alpha_m, rhobar_m, E_m)
-// evolved and relaxed toward p* and T*.
+//! \brief pte: pressure-temperature equilibrium, one total energy per cell.
+//! relaxation: any other choice, with the material equations (alpha_m, rhobar_m, E_m)
+//! evolved and relaxed toward p* and T*.
 enum class Mode { pte, relaxation };
 
-// Models of the pressure relaxation time tau_p: a constant, that of Pandare et al.,
-// c_tau max_m h / c_s,m, and the slowest acoustic rate of layers of thickness alpha_m h
-// and impedance rho_m c_s,m
+//! \brief Models of the pressure relaxation time tau_p: a constant, that of Pandare et al.,
+//! c_tau max_m h / c_s,m, and the slowest acoustic rate of layers of thickness alpha_m h
+//! and impedance rho_m c_s,m
 enum class TauP { constant, pandare, acoustic };
 
 // Components of the material state of relaxation mode: alpha_m (ccmat::volume_fraction),
@@ -51,7 +51,9 @@ enum : int { alpha, rhobar, energy, size };
 std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin,
                                             StateDescriptor *mat_pkg);
 
-// Read the configured relaxation for velocity, pressure, or temperature.
+//----------------------------------------------------------------------------------------
+//! \fn  Relaxation Closure::GetRelaxation
+//! \brief Read the configured relaxation for velocity, pressure, or temperature.
 inline Relaxation GetRelaxation(ParameterInput *pin, const std::string &name) {
   const std::vector<std::string> relaxation_names = {"equilibrium", "rate", "frozen"};
   const std::string choice =
@@ -62,21 +64,33 @@ inline Relaxation GetRelaxation(ParameterInput *pin, const std::string &name) {
   return Relaxation::equilibrium;
 }
 
+//----------------------------------------------------------------------------------------
+//! \fn  bool Closure::RelaxationMode(ParameterInput *pin)
+//! \brief Check whether the input settings use the material relaxation equations.
 inline bool RelaxationMode(ParameterInput *pin) {
   return !(GetRelaxation(pin, "velocity") == Relaxation::equilibrium &&
            GetRelaxation(pin, "pressure") == Relaxation::equilibrium &&
            GetRelaxation(pin, "thermal") == Relaxation::equilibrium);
 }
 
+//----------------------------------------------------------------------------------------
+//! \fn  bool Closure::RelaxationMode(Mesh *pm)
+//! \brief Check whether the mesh configuration uses the material relaxation equations.
 inline bool RelaxationMode(Mesh *pm) {
   return pm->packages.Get("closure")->Param<Mode>("mode") == Mode::relaxation;
 }
 
-// Separate material velocities currently require fixed_fluid.
+//----------------------------------------------------------------------------------------
+//! \fn  bool Closure::MaterialVelocities(ParameterInput *pin)
+//! \brief Check whether the input settings use separate material velocities.
+//! Separate material velocities currently require fixed_fluid.
 inline bool MaterialVelocities(ParameterInput *pin) {
   return GetRelaxation(pin, "velocity") != Relaxation::equilibrium;
 }
 
+//----------------------------------------------------------------------------------------
+//! \fn  bool Closure::MaterialVelocities(Mesh *pm)
+//! \brief Check whether the mesh configuration uses separate material velocities.
 inline bool MaterialVelocities(Mesh *pm) {
   return pm->packages.Get("closure")->Param<Relaxation>("velocity") !=
          Relaxation::equilibrium;
@@ -88,9 +102,9 @@ void Apply(MeshData<Real> *md, IndexDomain domain);
 
 void ApplyPTE(MeshData<Real> *md, IndexDomain domain);
 
-// The low-storage Runge-Kutta stage seen by the exchange: the step dt, the register
-// weights gam0 and gam1, the stage coefficient beta, and the step fractions at which
-// the stage begins and ends
+//! \brief The low-storage Runge-Kutta stage seen by the exchange: the step dt, the register
+//! weights gam0 and gam1, the stage coefficient beta, and the step fractions at which
+//! the stage begins and ends
 struct Stage {
   Real dt, gam0, gam1, beta, c_start, c_end;
 };
@@ -98,10 +112,12 @@ struct Stage {
 // Build the relaxation stage from the driver's one-based stage number.
 Stage MakeStage(const parthenon::LowStorageIntegrator &integrator, int stage);
 
-// Exponential weight for finite-rate velocity and thermal relaxation. For linear decay
-// toward a fixed target, let r(c) = exp(-c * dt / tau) be the fraction remaining.
-// The RK stage combines the prior stage and the start of the step. Choose w so that
-// (1 - w) * (gam0 * r(c_start) + gam1 * r(0)) = r(c_end), clamping w to [0, 1] if needed.
+//----------------------------------------------------------------------------------------
+//! \fn  Real Closure::StageWeight
+//! \brief Exponential weight for finite-rate velocity and thermal relaxation. For linear decay
+//! toward a fixed target, let r(c) = exp(-c * dt / tau) be the fraction remaining.
+//! The RK stage combines the prior stage and the start of the step. Choose w so that
+//! (1 - w) * (gam0 * r(c_start) + gam1 * r(0)) = r(c_end), clamping w to [0, 1] if needed.
 KOKKOS_INLINE_FUNCTION Real StageWeight(const Real tau, const Stage &stage) {
   const Real lambda = stage.dt / tau;
   // RK34 carries the preceding register directly on its forward half steps.
@@ -121,11 +137,14 @@ FixedFluidRelaxationTasks(Mesh *pm, Real dt,
 
 TaskStatus Relax(MeshData<Real> *md, const Stage stage);
 
-// The stage update of alpha_m and E_m, the advection part of the
-// material equations, in the low-storage form of sparse_update::UpdateToNextStage; runs
-// before it, which updates rhobar_m
-TaskStatus UpdateMaterialState(MeshData<Real> *umd, MeshData<Real> *u0md, const Real gam0,
-                               const Real gam1, const Real beta_dt);
+// Use the stage densities before UpdateToNextStage advances them. Only the
+// explicit resistive correction also delays the face-field update.
+parthenon::TaskID AddMaterialUpdateTasks(parthenon::TaskList &tl,
+                                         parthenon::TaskID before_update,
+                                         parthenon::TaskID &field_deps,
+                                         MeshData<Real> *umd, MeshData<Real> *u0md,
+                                         Real gam0, Real gam1, Real beta_dt,
+                                         bool do_explicit_resistivity);
 
 parthenon::TaskID AddMaterialSourceTasks(parthenon::TaskList &tl,
                                          parthenon::TaskID update,

@@ -29,7 +29,7 @@ using namespace parthenon::package::prelude;
 namespace Closure {
 
 //----------------------------------------------------------------------------------------
-//! \fn  void Closure::Initialize
+//! \fn  std::shared_ptr<StateDescriptor> Closure::Initialize
 //! \brief Initializes the closure package, which decides how the materials in a cell
 //! relate to one another
 std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin,
@@ -159,6 +159,9 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin,
   return closure;
 }
 
+//----------------------------------------------------------------------------------------
+//! \fn  Stage Closure::MakeStage
+//! \brief Build the relaxation stage from the one-based integrator stage number.
 Stage MakeStage(const parthenon::LowStorageIntegrator &integrator, int stage) {
   // Apply the register update to time itself: the saved register is at t = 0
   // in units of dt, and each derivative evaluation advances time by beta.
@@ -189,6 +192,9 @@ void ApplyPTE(MeshData<Real> *md, IndexDomain domain) {
   }
 }
 
+//----------------------------------------------------------------------------------------
+//! \fn  parthenon::TaskCollection Closure::FixedFluidRelaxationTasks
+//! \brief Build the fixed-fluid source and relaxation tasks.
 parthenon::TaskCollection
 FixedFluidRelaxationTasks(Mesh *pm, Real dt,
                           std::initializer_list<RiotUtils::FixedFluidTask> sources) {

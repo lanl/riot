@@ -14,114 +14,17 @@
 #define CLOSURE_FALLBACKS_HPP_
 // This file was made in part with generative AI.
 
-#include <array>
+#include <algorithm>
+#include <limits>
 
-#include <singularity-eos/closure/mixed_cell_models.hpp>
-
-#include "closure/relaxation.hpp"
-#include "microphysics/pte_closure.hpp"
+#include "closure/closure.hpp"
 
 namespace Closure::Fallback {
-using relaxation_impl::ValidVolumeFraction;
-using RiotLimits::MAX_MATERIALS;
 
 //----------------------------------------------------------------------------------------
-//! \fn  bool Closure::Fallback::IdealGasPTEProjection
-//! \brief Compute the equilibrium volume fractions and specific internal energies of an
-//! ideal-gas mixture at fixed material masses and total internal energy.
-template <typename EosIndexer_t, typename LambdaIndexer_t>
-KOKKOS_INLINE_FUNCTION bool
-IdealGasPTEProjection(const int n, const EosIndexer_t &eos, const LambdaIndexer_t &lambda,
-                      const Real *rhobar, const Real rhoe, const Real tfloor, Real *alpha,
-                      Real *sie) {
-  Real heat_capacity = 0.0, pressure_per_temperature = 0.0;
-  for (int m = 0; m < n; ++m) {
-    const auto coeff = closure_impl::GetIdealGasCoefficients(eos[m], lambda[m]);
-    sie[m] = coeff.cv;
-    alpha[m] = rhobar[m] * coeff.gm1_cv;
-    heat_capacity += rhobar[m] * coeff.cv;
-    pressure_per_temperature += alpha[m];
-  }
-  if (!(heat_capacity > 0.0 && pressure_per_temperature > 0.0)) return false;
-  const Real T = rhoe / heat_capacity;
-  if (!(T >= tfloor)) return false;
-  for (int m = 0; m < n; ++m) {
-    alpha[m] /= pressure_per_temperature;
-    if (!ValidVolumeFraction(alpha[m])) return false;
-    sie[m] *= T;
-  }
-  return true;
-}
-
-//----------------------------------------------------------------------------------------
-//! \fn  bool Closure::Fallback::GeneralPTEProjection
-//! \brief The PTE state P(X*) with the cell's masses and total internal energy
-//! rhoe.  The volume fractions and temperature come from the existing PTE solver.  The
-//! material energies are e_m(rho_m, T), with the residual distributed by the heat
-//! capacities C_m = rhobar_m c_v,m, so that the partial internal energies sum to rhoe.
-template <typename EosIndexer_t, typename LambdaIndexer_t>
-KOKKOS_INLINE_FUNCTION bool
-GeneralPTEProjection(const int n, const EosIndexer_t &eos, const LambdaIndexer_t &lambda,
-                     const Real *rhobar, const Real *a_star, const Real rhoe,
-                     const Real Tguess, const Real tfloor,
-                     const singularity::MixParams &pte_params, Real *alpha, Real *sie) {
-  std::array<Real, MAX_MATERIALS> rho_s, temp_s, press_s, cv_s;
-  std::array<Real, singularity::PTESolverRhoTRequiredScratch(MAX_MATERIALS)> scratch;
-  Real rho = 0.0;
-  for (int m = 0; m < n; m++) {
-    alpha[m] = a_star[m];
-    rho_s[m] = rhobar[m] / a_star[m];
-    temp_s[m] = Tguess;
-    press_s[m] = eos[m].PressureFromDensityTemperature(rho_s[m], Tguess, lambda[m]);
-    sie[m] = eos[m].InternalEnergyFromDensityTemperature(rho_s[m], Tguess, lambda[m]);
-    rho += rhobar[m];
-  }
-  constexpr Real vfrac_tot = 1.0;
-  EosIndexer_t eos_pte = eos;
-  LambdaIndexer_t lambda_pte = lambda;
-  std::array<Real *, 5> scr{rho_s.data(), alpha, sie, temp_s.data(), press_s.data()};
-  singularity::PTESolverRhoT<EosIndexer_t, Real *, LambdaIndexer_t> method(
-      n, eos_pte, vfrac_tot, rhoe / rho, scr[0], scr[1], scr[2], scr[3], scr[4],
-      lambda_pte, scratch.data(), Tguess, pte_params);
-  const auto status = singularity::PTESolver(method);
-  if (!status.converged || !(temp_s[0] >= tfloor)) return false;
-
-  // Distribute the energy residual by heat capacity
-  Real resid = rhoe, csum = 0.0;
-  for (int m = 0; m < n; m++) {
-    if (!ValidVolumeFraction(alpha[m])) return false;
-    cv_s[m] = rhobar[m] * eos[m].SpecificHeatFromDensityTemperature(rhobar[m] / alpha[m],
-                                                                    temp_s[0], lambda[m]);
-    resid -= rhobar[m] * sie[m];
-    csum += cv_s[m];
-  }
-  if (csum == 0.0) return false;
-  for (int m = 0; m < n; m++) {
-    sie[m] += resid * cv_s[m] / (csum * rhobar[m]);
-  }
-  return true;
-}
-
-//----------------------------------------------------------------------------------------
-//! \fn  bool Closure::Fallback::RungOnePTE
-//! \brief Compute the pressure-temperature equilibrium target for the relaxation blend.
-template <typename EosIndexer_t, typename LambdaIndexer_t>
-KOKKOS_INLINE_FUNCTION bool
-RungOnePTE(const int n, const EosIndexer_t &eos, const LambdaIndexer_t &lambda,
-           const Real *rhobar, const Real *a_star, const Real rhoe, const Real Tguess,
-           const Real tfloor, const bool use_general_pte,
-           const singularity::MixParams &params, Real *alpha, Real *sie) {
-  if (use_general_pte) {
-    return GeneralPTEProjection(n, eos, lambda, rhobar, a_star, rhoe, Tguess, tfloor,
-                                params, alpha, sie);
-  }
-  return IdealGasPTEProjection(n, eos, lambda, rhobar, rhoe, tfloor, alpha, sie);
-}
-
-//----------------------------------------------------------------------------------------
-//! \fn  void Closure::Fallback::RungTwoAdvected
+//! \fn  void Closure::Fallback::RungOneAdvected
 //! \brief Restore the normalized advected fractions and material energies.
-KOKKOS_INLINE_FUNCTION void RungTwoAdvected(const int n, const Real *a_star,
+KOKKOS_INLINE_FUNCTION void RungOneAdvected(const int n, const Real *a_star,
                                             const Real *e_star, Real *alpha, Real *sie) {
   for (int s = 0; s < n; ++s) {
     alpha[s] = a_star[s];
@@ -139,15 +42,14 @@ KOKKOS_INLINE_FUNCTION bool MeetsTemperatureFloor(const Real T, const Real tfloo
 }
 
 //----------------------------------------------------------------------------------------
-//! \fn  bool Closure::Fallback::RungThreeThermalRepair
+//! \fn  bool Closure::Fallback::RungTwoThermalRepair
 //! \brief Repair cold materials at fixed density using energy available above the floor.
 template <typename EosIndexer_t, typename LambdaIndexer_t>
 KOKKOS_INLINE_FUNCTION bool
-RungThreeThermalRepair(const int n, const EosIndexer_t &eos,
-                       const LambdaIndexer_t &lambda, const Real *rhobar,
-                       const Real *alpha, const Real *temperature, const Real tfloor,
-                       const Real target, const bool allow_floor, Real *sie,
-                       Real *floor_sie, Real *trial, bool &conservative) {
+RungTwoThermalRepair(const int n, const EosIndexer_t &eos, const LambdaIndexer_t &lambda,
+                     const Real *rhobar, const Real *alpha, const Real *temperature,
+                     const Real tfloor, const Real target, const bool allow_floor,
+                     Real *sie, Real *floor_sie, Real *trial, bool &conservative) {
   Real available = 0.0, needed = 0.0;
   for (int s = 0; s < n; ++s) {
     const Real rho = rhobar[s] / alpha[s];
@@ -162,7 +64,7 @@ RungThreeThermalRepair(const int n, const EosIndexer_t &eos,
     }
   }
 
-  // A successful solve may use the ordinary floor if the cell cannot fund repair.
+  // A lone remaining material may use the ordinary floor if repair is unfunded.
   const Real budget_tol = n * std::numeric_limits<Real>::epsilon() * available;
   const bool funded = needed - available <= budget_tol;
   conservative = funded;
@@ -243,11 +145,11 @@ KOKKOS_INLINE_FUNCTION bool BalanceStoredRepair(const int n,
 }
 
 //----------------------------------------------------------------------------------------
-//! \fn  void Closure::Fallback::RungFourDeleteLightest
+//! \fn  void Closure::Fallback::RungThreeDeleteLightest
 //! \brief Remove the least-mass material from the cell and its active material list.
 template <typename Remove>
-KOKKOS_INLINE_FUNCTION void RungFourDeleteLightest(int &n, int *slice, const Real *rhobar,
-                                                   const Remove &remove) {
+KOKKOS_INLINE_FUNCTION void
+RungThreeDeleteLightest(int &n, int *slice, const Real *rhobar, const Remove &remove) {
   int smin = 0;
   for (int s = 1; s < n; ++s) {
     if (rhobar[s] < rhobar[smin]) smin = s;
@@ -260,12 +162,12 @@ KOKKOS_INLINE_FUNCTION void RungFourDeleteLightest(int &n, int *slice, const Rea
 }
 
 //----------------------------------------------------------------------------------------
-//! \fn  void Closure::Fallback::RungFiveAbortEmptyCell
+//! \fn  void Closure::Fallback::RungFourAbortEmptyCell
 //! \brief Report the cell and material states and abort when no usable material state
 //! remains.
 template <typename Coords>
 KOKKOS_INLINE_FUNCTION void
-RungFiveAbortEmptyCell(const int nmat, const Real *old, const Coords &coords, const int b,
+RungFourAbortEmptyCell(const int nmat, const Real *old, const Coords &coords, const int b,
                        const int k, const int j, const int i, const Real rho,
                        const Real ux, const Real uy, const Real uz) {
   printf("closure: no admissible state  b=%d k=%d j=%d i=%d  x=%g y=%g z=%g  "

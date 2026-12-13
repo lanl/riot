@@ -374,6 +374,7 @@ TaskCollection RiotDriver::RiotStepTasks() {
           tl.AddTask(recv_flx | hydro_flx | plasma_viscosity_flx | mix_flx | ct_emf,
                      parthenon::SetFluxCorrections, mu0);
 
+      // update
       sparse_update::dudt_vec_t dudt_args;
       for (const auto &[pkg, fields] : stage_sources) {
         auto *smd = RiotUtils::GetOrAddSubsetPartition(pmesh, pkg, "dudt", i).get();
@@ -383,15 +384,10 @@ TaskCollection RiotDriver::RiotStepTasks() {
                            gravity_source | plugin_sources | mix_source |
                            tn_shared_source | ionization_source;
       auto field_deps = ct_emf | set_flx;
-      // Use the stage densities before UpdateToNextStage advances them.
       if (do_relaxation_closure) {
-        before_update = tl.AddTask(before_update, Closure::UpdateMaterialState, mu0.get(),
-                                   mu1.get(), gam0, gam1, beta * dt);
-        if (do_explicit_resistivity) {
-          before_update = tl.AddTask(before_update, Resistivity::ExplicitCorrection,
-                                     mu0.get(), beta * dt);
-          field_deps = before_update;
-        }
+        before_update = Closure::AddMaterialUpdateTasks(
+            tl, before_update, field_deps, mu0.get(), mu1.get(), gam0, gam1, beta * dt,
+            do_explicit_resistivity);
       }
       auto update_b = none;
       if (do_mhd) {
