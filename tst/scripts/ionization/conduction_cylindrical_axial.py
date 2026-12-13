@@ -39,9 +39,7 @@ def analyze():
         logger.warning("Skipping " + __name__ + " in a " + data.Coordinates + " build")
         return True
 
-    temperature = np.squeeze(
-        data.Get("c.c.bulk.electron_temperature", flatten=False)
-    )
+    temperature = np.squeeze(data.Get("c.c.bulk.electron_temperature", flatten=False))
     samples = {}
     for block, z_faces in enumerate(data.yf):
         z_centers = 0.5 * (z_faces[1:] + z_faces[:-1])
