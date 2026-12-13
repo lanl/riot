@@ -14,19 +14,23 @@
 #define CLOSURE_CLOSURE_HPP_
 // This file was made in part with generative AI.
 
+#include <array>
 #include <memory>
 #include <string>
 #include <vector>
 
 #include <Kokkos_Core.hpp>
 #include <parthenon/package.hpp>
+#include <singularity-utils/root-finding-1d/root_finding.hpp>
 #include <tasks/tasks.hpp>
 #include <time_integration/staged_integrator.hpp>
 
+#include "riot_limits.hpp"
 #include "riot_utils/riot_utils.hpp"
 
 namespace Closure {
 using namespace parthenon::package::prelude;
+using MaterialArray = std::array<Real, RiotLimits::MAX_MATERIALS>;
 
 //! \brief Each relaxation (velocity, pressure, thermal) is at equilibrium (tau = 0), at a finite
 //! rate, or frozen (tau = infinity).
@@ -94,6 +98,48 @@ inline bool MaterialVelocities(ParameterInput *pin) {
 inline bool MaterialVelocities(Mesh *pm) {
   return pm->packages.Get("closure")->Param<Relaxation>("velocity") !=
          Relaxation::equilibrium;
+}
+
+//----------------------------------------------------------------------------------------
+//! \fn  Real Closure::ElectronShares
+//! \brief Solve for the common electron temperature and return it or T_fail.
+//! Share the energy residual by heat capacity so the shares sum to u_e.
+template <typename EosIndexer_t, typename LambdaIndexer_t>
+KOKKOS_INLINE_FUNCTION Real ElectronShares(const int n, const EosIndexer_t &eos_e,
+                                           const LambdaIndexer_t &lambda,
+                                           const Real *rhobar, const Real *alpha,
+                                           const Real u_e, const Real T_guess,
+                                           const Real T_fail, const Real tol, Real *s) {
+  using namespace RootFinding1D;
+  constexpr Real Tmin = 1e-50;
+  constexpr Real Tmax = 1e20;
+  auto f = [&](const Real T) {
+    Real usum = 0.0;
+    for (int m = 0; m < n; m++) {
+      usum += rhobar[m] * eos_e[m].InternalEnergyFromDensityTemperature(
+                              rhobar[m] / alpha[m], T, lambda[m]);
+    }
+    return usum;
+  };
+  const Real guess =
+      ((T_guess < Tmin) || (T_guess > Tmax)) ? 0.5 * (Tmin + Tmax) : T_guess;
+  Real T_e = guess;
+  if (regula_falsi(f, u_e, guess, Tmin, Tmax, tol, tol, T_e) == Status::FAIL)
+    T_e = T_fail;
+
+  MaterialArray c;
+  Real resid = u_e, csum = 0.0;
+  for (int m = 0; m < n; m++) {
+    const Real rho_m = rhobar[m] / alpha[m];
+    s[m] =
+        rhobar[m] * eos_e[m].InternalEnergyFromDensityTemperature(rho_m, T_e, lambda[m]);
+    c[m] = rhobar[m] * eos_e[m].SpecificHeatFromDensityTemperature(rho_m, T_e, lambda[m]);
+    resid -= s[m];
+    csum += c[m];
+  }
+  for (int m = 0; m < n; m++)
+    s[m] += resid * ((csum > 0.0) ? c[m] / csum : Real(1.0) / n);
+  return T_e;
 }
 
 // Apply the mixed-cell closure after a radiation solve.
