@@ -1528,10 +1528,9 @@ TaskStatus Relax(MeshData<Real> *md, const Stage stage) {
             LocalEosIndexer<RiotEOS::EOS> eos_p(present.data(), eos_map.data(),
                                                 electron_eos);
             LambdaIndexer_t lambda_p(v, present.data(), b, k, j, i);
-            T_e = ElectronShares(
-                np, eos_p, lambda_p, rb_p.data(), a_p.data(), u_e,
-                pv(ccbulk::electron_temperature(), kji), pv(ccbulk::temperature(), kji),
-                Te_root_tol, s_p.data());
+            T_e = ElectronShares(np, eos_p, lambda_p, rb_p.data(), a_p.data(), u_e,
+                                 pv(ccbulk::electron_temperature(), kji),
+                                 pv(ccbulk::temperature(), kji), Te_root_tol, s_p.data());
             for (int q = 0; q < np; q++)
               share[present[q]] = s_p[q];
           }

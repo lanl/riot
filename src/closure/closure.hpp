@@ -32,8 +32,8 @@ namespace Closure {
 using namespace parthenon::package::prelude;
 using MaterialArray = std::array<Real, RiotLimits::MAX_MATERIALS>;
 
-//! \brief Each relaxation (velocity, pressure, thermal) is at equilibrium (tau = 0), at a finite
-//! rate, or frozen (tau = infinity).
+//! \brief Each relaxation (velocity, pressure, thermal) is at equilibrium (tau = 0), at a
+//! finite rate, or frozen (tau = infinity).
 enum class Relaxation { equilibrium, rate, frozen };
 
 //! \brief pte: pressure-temperature equilibrium, one total energy per cell.
@@ -41,9 +41,9 @@ enum class Relaxation { equilibrium, rate, frozen };
 //! evolved and relaxed toward p* and T*.
 enum class Mode { pte, relaxation };
 
-//! \brief Models of the pressure relaxation time tau_p: a constant, that of Pandare et al.,
-//! c_tau max_m h / c_s,m, and the slowest acoustic rate of layers of thickness alpha_m h
-//! and impedance rho_m c_s,m
+//! \brief Models of the pressure relaxation time tau_p: a constant, that of Pandare et
+//! al., c_tau max_m h / c_s,m, and the slowest acoustic rate of layers of thickness
+//! alpha_m h and impedance rho_m c_s,m
 enum class TauP { constant, pandare, acoustic };
 
 // Components of the material state of relaxation mode: alpha_m (ccmat::volume_fraction),
@@ -148,9 +148,9 @@ void Apply(MeshData<Real> *md, IndexDomain domain);
 
 void ApplyPTE(MeshData<Real> *md, IndexDomain domain);
 
-//! \brief The low-storage Runge-Kutta stage seen by the exchange: the step dt, the register
-//! weights gam0 and gam1, the stage coefficient beta, and the step fractions at which
-//! the stage begins and ends
+//! \brief The low-storage Runge-Kutta stage seen by the exchange: the step dt, the
+//! register weights gam0 and gam1, the stage coefficient beta, and the step fractions at
+//! which the stage begins and ends
 struct Stage {
   Real dt, gam0, gam1, beta, c_start, c_end;
 };
@@ -160,10 +160,11 @@ Stage MakeStage(const parthenon::LowStorageIntegrator &integrator, int stage);
 
 //----------------------------------------------------------------------------------------
 //! \fn  Real Closure::StageWeight
-//! \brief Exponential weight for finite-rate velocity and thermal relaxation. For linear decay
-//! toward a fixed target, let r(c) = exp(-c * dt / tau) be the fraction remaining.
+//! \brief Exponential weight for finite-rate velocity and thermal relaxation. For linear
+//! decay toward a fixed target, let r(c) = exp(-c * dt / tau) be the fraction remaining.
 //! The RK stage combines the prior stage and the start of the step. Choose w so that
-//! (1 - w) * (gam0 * r(c_start) + gam1 * r(0)) = r(c_end), clamping w to [0, 1] if needed.
+//! (1 - w) * (gam0 * r(c_start) + gam1 * r(0)) = r(c_end), clamping w to [0, 1] if
+//! needed.
 KOKKOS_INLINE_FUNCTION Real StageWeight(const Real tau, const Stage &stage) {
   const Real lambda = stage.dt / tau;
   // RK34 carries the preceding register directly on its forward half steps.

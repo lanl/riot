@@ -871,10 +871,9 @@ void PostCommsFillDerivedMaterial(MeshData<Real> *md) {
             RiotEOS::LambdaIndexerMultiCoord<decltype(v)> lambda(v, slice.data(), b, k, j,
                                                                  i);
             Real &T_e = pv(ccbulk::electron_temperature(), kji);
-            T_e = ElectronShares(
-                ns, eos_e, lambda, rhobar_s.data(), alpha_s.data(),
-                pv(ccbulk::electron_internal_energy(), kji), T_e,
-                pv(ccbulk::temperature(), kji), Te_root_tol, s_s.data());
+            T_e = ElectronShares(ns, eos_e, lambda, rhobar_s.data(), alpha_s.data(),
+                                 pv(ccbulk::electron_internal_energy(), kji), T_e,
+                                 pv(ccbulk::temperature(), kji), Te_root_tol, s_s.data());
             Real p_e = 0.0, K_e = 0.0, Gamma_e = 0.0;
             for (int q = 0; q < ns; q++) {
               const int n = slice[q];
