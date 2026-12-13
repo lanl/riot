@@ -182,9 +182,11 @@ void PostCommsFillDerived(MeshData<Real> *md) {
   const bool do_ionization = riot->Param<bool>("do_ionization");
   EOS_Array_t electron_eos;
   Real Te_root_tol;
+  bool fully_ionized = false;
   if (do_ionization) {
     const auto &ion_pkg = pm->packages.Get("ionization");
     Te_root_tol = ion_pkg->Param<Real>("Te_root_tol");
+    fully_ionized = ion_pkg->Param<bool>("fully_ionized");
     electron_eos = materials->Param<EOS_Array_t>("d.d.electron_EOS");
   }
 
@@ -297,8 +299,9 @@ void PostCommsFillDerived(MeshData<Real> *md) {
 
         if (do_ionization) {
           // NOTE(JMM): Order matters
-          Ionization::ComputeElectronTemperature(idx_range, v, electron_eos,
-                                                 eos_from_matid, Te_root_tol, b, nmat);
+          Ionization::ComputeElectronTemperature(idx_range, v, eos, electron_eos,
+                                                 eos_from_matid, Te_root_tol,
+                                                 fully_ionized, b, nmat);
           idx_range.TeamBarrier();
 
           // Updates per-mat electron energy and pressure, total pressure, and total bmod
