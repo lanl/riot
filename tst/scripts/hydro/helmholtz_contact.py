@@ -35,7 +35,7 @@ variants = ["uniform", "jump"]
 P0 = 1.0e16
 v0 = 1.0e8
 
-# Tolerances are based on a refernce run, set above the errors measured
+# Tolerances are based on a reference run, set above the errors measured
 # at nx = 64 (rk2, plm, cfl = 0.8). Absolute for the He mass fraction (step
 # amplitude 1), relative otherwise.
 TOLS = {
