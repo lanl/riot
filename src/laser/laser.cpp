@@ -323,8 +323,9 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
   params.Add("max_sweep_passes", 0, true);
 
   parthenon::HstVar_list hst_vars = {};
-  hst_vars.emplace_back(parthenon::HistoryOutputVar(
-      parthenon::UserHistoryOperation::max, LaserMaxSweepPasses, "laser_max_sweep_passes"));
+  hst_vars.emplace_back(parthenon::HistoryOutputVar(parthenon::UserHistoryOperation::max,
+                                                    LaserMaxSweepPasses,
+                                                    "laser_max_sweep_passes"));
   params.Add(parthenon::hist_param_key, hst_vars);
 
   Metadata m({Metadata::Cell, Metadata::OneCopy});
