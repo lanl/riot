@@ -50,8 +50,9 @@ def analyze():
                 continue
             passes = max(passes, float(line.split()[4]))
     if passes > max_passes:
-        logger.warning("The laser sweep needed %d passes, at most %d expected",
-                       passes, max_passes)
+        logger.warning(
+            "The laser sweep needed %d passes, at most %d expected", passes, max_passes
+        )
         passed = False
 
     with h5py.File(f"build/src/{problem_id}.out1.final.phdf", "r") as data:
@@ -71,7 +72,8 @@ def analyze():
     if beyond < 1.0e-3 * total:
         logger.warning(
             "The ray did not cross the interface: the fraction of the laser energy "
-            "density beyond it is %g", beyond / total
+            "density beyond it is %g",
+            beyond / total,
         )
         passed = False
 
