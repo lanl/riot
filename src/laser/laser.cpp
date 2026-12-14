@@ -250,6 +250,19 @@ void AddLaser(ParameterInput *pbase, const std::string &laser_name, LaserInfo &l
   }
 }
 
+// History output: the most passes of the ray-trace loop that any laser sweep needed since
+// the last history output. A healthy sweep needs tens to a few hundred passes; a ray that
+// cannot make progress shows up as a count approaching the limit of the iterative
+// sublist in LaserUpdateTasks. The count is reset on read, so a single bad sweep between
+// outputs is not missed.
+Real LaserMaxSweepPasses(MeshData<Real> *md) {
+  auto laser = md->GetMeshPointer()->packages.Get("laser");
+  int *max_passes = laser->MutableParam<int>("max_sweep_passes");
+  const Real passes = *max_passes;
+  *max_passes = 0;
+  return passes;
+}
+
 std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
   namespace ccbulk = cell_variables::cell_averaged::bulk;
   namespace nv = node_variables;
@@ -304,6 +317,15 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
 
   params.Add("num_active", AllReduce<int>(), true);
   params.Add("laser_dt", 1.e300, true);
+  // Passes of the ray-trace loop taken so far in the current sweep, and the most in any
+  // sweep since the history output last read it. See LaserMaxSweepPasses.
+  params.Add("sweep_passes", 0, true);
+  params.Add("max_sweep_passes", 0, true);
+
+  parthenon::HstVar_list hst_vars = {};
+  hst_vars.emplace_back(parthenon::HistoryOutputVar(
+      parthenon::UserHistoryOperation::max, LaserMaxSweepPasses, "laser_max_sweep_passes"));
+  params.Add(parthenon::hist_param_key, hst_vars);
 
   Metadata m({Metadata::Cell, Metadata::OneCopy});
   laser->AddField<ccbulk::laser_deposition>(m);
@@ -584,6 +606,7 @@ TaskStatus InitializeLaserSweep(MeshData<Real> *md, MeshData<Real> *md_dudt,
   using nen_t = node_variables::electron_number_density;
 
   auto &laser = md->GetMeshPointer()->packages.Get("laser");
+  *laser->MutableParam<int>("sweep_passes") = 0;
   const auto &li = laser->Param<LaserInfo>("laser_info");
   auto &lenergy = li.energy;
   parthenon::ParArray1D<Real> laser_energy("laser energy", lenergy.size());
@@ -1037,39 +1060,52 @@ class LaserIntegrator : public RayTrace::IntegratorBase<Pack> {
     const Real old_index = std::sqrt(speed2) / pc::c;
     const Real new_index = plasma_index;
     const auto incident_velocity = v;
+    const Real speed = std::sqrt(speed2);
     x = face;
-    const bool transmitted = ApplySnellsLaw(v, normal, old_index, new_index);
-    Real face_velocity = 0.0;
-    for (int d = 0; d < 3; ++d)
-      face_velocity += v[d] * face_normal[d];
-    if (transmitted && face_velocity > 1.e-12 * std::sqrt(speed2)) {
+    auto face_component = [&](const std::array<Real, 3> &w) {
+      Real sum = 0.0;
+      for (int d = 0; d < 3; ++d)
+        sum += w[d] * face_normal[d];
+      return sum;
+    };
+    auto enter = [&]() {
       refraction_enabled = new_mode;
       sync_cart_to_coord();
       snap_to_face();
       return true;
+    };
+
+    // Refract about the optical normal first. It is only usable if the refracted ray
+    // actually enters the destination cell: relative to an oblique density gradient it
+    // can formally point back through the face.
+    if (ApplySnellsLaw(v, normal, old_index, new_index) &&
+        face_component(v) > 1.e-12 * speed) {
+      return enter();
     }
 
-    if (transmitted) {
-      // Refraction relative to an oblique density-gradient normal can formally point
-      // back through the computational face. Such a ray did not enter the destination
-      // cell, so reflect the incident direction about the optical normal instead.
-      Real normal_velocity = 0.0;
-      for (int d = 0; d < 3; ++d)
-        normal_velocity += incident_velocity[d] * normal[d];
-      for (int d = 0; d < 3; ++d)
-        v[d] = incident_velocity[d] - 2.0 * normal_velocity * normal[d];
+    // The optical normal can be nearly tangent to the cell face, and then it reports a
+    // reflection for a ray that crosses the face nearly head on. The face is where the
+    // transport regime changes, so refract the incident ray about the face normal before
+    // giving up on it.
+    v = incident_velocity;
+    if (ApplySnellsLaw(v, face_normal, old_index, new_index) &&
+        face_component(v) > 1.e-12 * speed) {
+      return enter();
     }
 
-    face_velocity = 0.0;
+    // The ray does not enter the destination cell. Reflect the incident ray about the
+    // optical normal, which is kept if it sends the ray back into its source cell.
+    Real normal_velocity = 0.0;
     for (int d = 0; d < 3; ++d)
-      face_velocity += v[d] * face_normal[d];
-    if (face_velocity >= 0.0) {
-      // The optical normal can be nearly tangent to the cell face. Fall back to a
-      // geometric specular reflection so the ray is placed unambiguously in its source
-      // cell with its old transport state.
-      Real incident_face_velocity = 0.0;
-      for (int d = 0; d < 3; ++d)
-        incident_face_velocity += incident_velocity[d] * face_normal[d];
+      normal_velocity += incident_velocity[d] * normal[d];
+    for (int d = 0; d < 3; ++d)
+      v[d] = incident_velocity[d] - 2.0 * normal_velocity * normal[d];
+
+    if (face_component(v) >= 0.0) {
+      // Otherwise mirror it about the face, which retraces the incident ray's normal
+      // component so that the ray is placed unambiguously in its source cell with its
+      // old transport state.
+      const Real incident_face_velocity = face_component(incident_velocity);
       for (int d = 0; d < 3; ++d)
         v[d] = incident_velocity[d] - 2.0 * incident_face_velocity * face_normal[d];
     }
@@ -1153,6 +1189,11 @@ TaskStatus Update(MeshData<Real> *md, MeshData<Real> *md_dudt, const Real t0,
   for (int b = 0; b < md->NumBlocks(); b++) {
     md->GetSwarmData(b)->Get(PL::particles::name())->RemoveMarkedParticles();
   }
+
+  auto laser = pm->packages.Get("laser");
+  const int passes = ++*laser->MutableParam<int>("sweep_passes");
+  int *max_passes = laser->MutableParam<int>("max_sweep_passes");
+  *max_passes = std::max(*max_passes, passes);
 
   return status;
 }
