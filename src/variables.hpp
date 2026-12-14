@@ -334,8 +334,6 @@ VARIABLE_SCALAR(ion, conduction_residual_scale, false);
 VARIABLE_SCALAR(ion, conduction_energy_residual, false);
 VARIABLE_SCALAR(ion, conduction_eos_residual, false);
 VARIABLE_SCALAR(ion, conduction_flux_residual, false);
-VARIABLE_SCALAR(ion, conduction_jfnk_temperature, false);
-VARIABLE_SCALAR(ion, conduction_jfnk_residual, false);
 } // namespace Ionization
 
 namespace Levelsets {
