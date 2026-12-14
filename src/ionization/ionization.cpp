@@ -43,14 +43,55 @@ using namespace parthenon::package::prelude;
 
 namespace Ionization {
 
+// Temperature of the species whose conduction is being solved.
+template <TransportSpecies Species, class Pack>
+KOKKOS_FORCEINLINE_FUNCTION Real ConductionTemperature(const Pack &state, const int b,
+                                                       const int k, const int j,
+                                                       const int i) {
+  namespace ccbulk = cell_variables::cell_averaged::bulk;
+  if constexpr (Species == TransportSpecies::Electron) {
+    return state(b, ccbulk::electron_temperature(), k, j, i);
+  } else {
+    return state(b, ccbulk::temperature(), k, j, i);
+  }
+}
+
+// Thermal energy density of the species whose conduction is being solved: the electron
+// internal energy, or the ion internal energy, i.e. the total internal energy less the
+// electron internal energy. The conserved total material energy must not be used for
+// the ions: it also holds the kinetic (and magnetic) energy, which is not conducted and
+// which the equation of state knows nothing about. Requires a refreshed
+// ccbulk::internal_energy (the total internal energy, derived in FillDerived).
+template <TransportSpecies Species, class Pack>
+KOKKOS_FORCEINLINE_FUNCTION Real ConductionEnergy(const Pack &state, const int b,
+                                                  const int k, const int j, const int i) {
+  namespace ccbulk = cell_variables::cell_averaged::bulk;
+  if constexpr (Species == TransportSpecies::Electron) {
+    return state(b, ccbulk::electron_internal_energy(), k, j, i);
+  } else {
+    return state(b, ccbulk::internal_energy(), k, j, i) -
+           state(b, ccbulk::electron_internal_energy(), k, j, i);
+  }
+}
+
+// Signed temperature increment for a one-sided finite difference at T, shared by the
+// electron and ion conduction. It is directed toward where the iteration is heading, i.e.
+// the sign of the displacement T - T_start accumulated since the start of the conduction
+// step (forward when there is no displacement yet). The slope over that side is the one
+// the next Newton step sees. T_start is defined in ghost cells too, so the choice does
+// not depend on the domain decomposition.
+KOKKOS_FORCEINLINE_FUNCTION Real OneSidedDifferenceStep(const Real T, const Real T_start,
+                                                        const Real relative_step) {
+  Real h = relative_step * std::max(std::abs(T), Real(1.0));
+  const Real displacement = T - T_start;
+  if (std::isfinite(displacement) && displacement < 0.0 && T - h > 0.0) h = -h;
+  return h;
+}
+
 // Second evaluation point for the one-sided finite differences of quantities that depend
 // on temperature through the ionization state (the conductivity and the electron heat
 // capacity). The first point (T, zA) is already known to the caller.
-//  * Direction: toward where the iteration is heading, i.e. the sign of the displacement
-//    T - T_start accumulated since the start of the conduction step (forward when there
-//    is no displacement yet). The slope over that side is the one the next Newton step
-//    sees. T_start is defined in ghost cells too, so the choice does not depend on the
-//    domain decomposition.
+//  * Direction: see OneSidedDifferenceStep.
 //  * Size: start from 1e-3 T and shrink by 4x (at most 3 times) while the ionization
 //    state changes by more than 10% across the interval, so that steep ionization fronts
 //    are resolved; smooth regions never take a second evaluation.
@@ -63,9 +104,7 @@ OneSidedDifferencePoint(const Real mu, const Real znuc, const Real rho, const Re
   constexpr Real zbar_scale_floor = 1.e-2;
   constexpr Real shrink = 0.25;
   constexpr int max_shrinks = 3;
-  Real h = initial_relative_step * std::max(std::abs(T), Real(1.0));
-  const Real displacement = T - T_start;
-  if (std::isfinite(displacement) && displacement < 0.0 && T - h > 0.0) h = -h;
+  Real h = OneSidedDifferenceStep(T, T_start, initial_relative_step);
   for (int n = 0;; ++n) {
     tB = T + h;
     zB = znuc;
@@ -1442,7 +1481,12 @@ ConductionStepAttempt(Mesh *pmesh, parthenon::SimTime &tm, const Real dt,
     using temperature =
         std::conditional_t<Species == TransportSpecies::Electron,
                            ccbulk::electron_temperature, ccbulk::temperature>;
-    auto &md_temperature = pmesh->mesh_data.AddShallow("conduction_temperature", md_base,
+    // The container name must be species specific: the field list differs between the
+    // electron and ion steps and a container cannot be re-requested with another list.
+    const std::string temperature_container = Species == TransportSpecies::Electron
+                                                  ? "conduction_temperature_electron"
+                                                  : "conduction_temperature_ion";
+    auto &md_temperature = pmesh->mesh_data.AddShallow(temperature_container, md_base,
                                                        {temperature::name()});
 
     // Build the solver base container from base on the multigrid partitions too
@@ -1786,6 +1830,53 @@ ConductionStep<TransportSpecies::Electron>(Mesh *pmesh, parthenon::SimTime &tm,
 template parthenon::TaskCollection
 ConductionStep<TransportSpecies::Ion>(Mesh *pmesh, parthenon::SimTime &tm, const Real dt);
 
+//! Face coefficients of the conduction operator from the cell coefficients: the
+//! arithmetic mean D_face = 0.5 (Dcell_low + Dcell_high) and the conductivity-response
+//! terms Dresponse_{low,high} = 0.5 Dcell_dT * grad(T) of the Jacobian. Shared by the
+//! electron and ion conduction; only the temperature differs.
+template <TransportSpecies Species>
+void ComputeConductionFaceCoefficients(MeshData<Real> *md, MeshData<Real> *md_out) {
+  using TE = parthenon::TopologicalElement;
+  namespace ccbulk = cell_variables::cell_averaged::bulk;
+  using temperature_t =
+      std::conditional_t<Species == TransportSpecies::Electron,
+                         ccbulk::electron_temperature, ccbulk::temperature>;
+
+  auto v = riot::MakePack<temperature_t, Ionization::Dcell, Ionization::Dcell_dT>(md);
+  auto v_out = riot::MakePack<Ionization::D, Ionization::Dresponse_low,
+                              Ionization::Dresponse_high>(md_out);
+  const int nblocks = v.GetNBlocks();
+  const int ndim = md->GetParentPointer()->ndim;
+
+  // Dcell is cell-centered while D lives on faces, and the stencil reaches the low-side
+  // neighbor, so this loop uses (k, j, i).
+  for (int dim = 0; dim < ndim; ++dim) {
+    const auto te = dim == 0 ? TE::F1 : (dim == 1 ? TE::F2 : TE::F3);
+    const int ioff = dim == 0;
+    const int joff = dim == 1;
+    const int koff = dim == 2;
+    using lt = RiotUtils::LoopType<>;
+    auto idx_space_face = lt::GetIndexSpace(IndexDomain::interior, 0, nblocks, md, te);
+    RiotLoop::outer(
+        idx_space_face, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
+          RiotLoop::inner(idx_range, [&](const int k, const int j, const int i) {
+            v_out(b, te, Ionization::D(), k, j, i) =
+                0.5 * (v(b, Ionization::Dcell(), k, j, i) +
+                       v(b, Ionization::Dcell(), k - koff, j - joff, i - ioff));
+            const Real temperature_gradient =
+                (v(b, temperature_t(), k, j, i) -
+                 v(b, temperature_t(), k - koff, j - joff, i - ioff)) /
+                v_out.GetCoordinates(b).Dxc(dim + 1, k, j, i);
+            v_out(b, te, Ionization::Dresponse_high(), k, j, i) =
+                0.5 * v(b, Ionization::Dcell_dT(), k, j, i) * temperature_gradient;
+            v_out(b, te, Ionization::Dresponse_low(), k, j, i) =
+                0.5 * v(b, Ionization::Dcell_dT(), k - koff, j - joff, i - ioff) *
+                temperature_gradient;
+          });
+        });
+  }
+}
+
 //----------------------------------------------------------------------------------------
 //! \fn  TaskStatus Ionization::CalculateElectronThermalDiffusionCoefficient
 //! \brief Electron thermal diffusion coefficient
@@ -1958,33 +2049,7 @@ TaskStatus CalculateElectronThermalDiffusionCoefficient(MeshData<Real> *md,
         }
       });
 
-  // --- Average kcell to faces. Dcell is cell-centered while D lives on faces, and the
-  // stencil reaches the low-side neighbor, so this loop uses (k, j, i).
-  for (int dim = 0; dim < ndim; ++dim) {
-    const auto te = dim == 0 ? TE::F1 : (dim == 1 ? TE::F2 : TE::F3);
-    const int ioff = dim == 0;
-    const int joff = dim == 1;
-    const int koff = dim == 2;
-    using lt = RiotUtils::LoopType<>;
-    auto idx_space_face = lt::GetIndexSpace(IndexDomain::interior, 0, nblocks, md, te);
-    RiotLoop::outer(
-        idx_space_face, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
-          RiotLoop::inner(idx_range, [&](const int k, const int j, const int i) {
-            v_out(b, te, Ionization::D(), k, j, i) =
-                0.5 * (v(b, Ionization::Dcell(), k, j, i) +
-                       v(b, Ionization::Dcell(), k - koff, j - joff, i - ioff));
-            const Real temperature_gradient =
-                (v(b, ccbulk::electron_temperature(), k, j, i) -
-                 v(b, ccbulk::electron_temperature(), k - koff, j - joff, i - ioff)) /
-                v_out.GetCoordinates(b).Dxc(dim + 1, k, j, i);
-            v_out(b, te, Ionization::Dresponse_high(), k, j, i) =
-                0.5 * v(b, Ionization::Dcell_dT(), k, j, i) * temperature_gradient;
-            v_out(b, te, Ionization::Dresponse_low(), k, j, i) =
-                0.5 * v(b, Ionization::Dcell_dT(), k - koff, j - joff, i - ioff) *
-                temperature_gradient;
-          });
-        });
-  }
+  ComputeConductionFaceCoefficients<TransportSpecies::Electron>(md, md_out);
   return TaskStatus::complete;
 } // CalculateElectronThermalDiffusionCoefficient
 
@@ -2018,15 +2083,13 @@ TaskStatus CalculateIonThermalDiffusionCoefficient(MeshData<Real> *md,
       materials->Param<parthenon::ParArray1D<int>>("d.EOS_from_matid");
   const auto &nphase = materials->Param<parthenon::ParArray1D<int>>("d.nphase");
 
-  auto v = riot::MakePack<cm::lT_cache, cm::lr_cache, cm::rho, ccmat::rho, ccbulk::rho,
-                          ccbulk::electron_temperature, ccbulk::temperature,
-                          cm::ionization_zbar, ccmat::volume_fraction,
-                          ccbulk::electron_number_density, Ionization::Dcell,
-                          Ionization::Dcell_dT>(md);
-  auto v_out = riot::MakePack<Ionization::D, Ionization::Dresponse_low,
-                              Ionization::Dresponse_high>(md_out);
+  auto v =
+      riot::MakePack<cm::lT_cache, cm::lr_cache, cm::rho, ccmat::rho, ccbulk::rho,
+                     ccbulk::electron_temperature, ccbulk::temperature,
+                     cm::ionization_zbar, ccmat::volume_fraction,
+                     ccbulk::electron_number_density, Ionization::Dcell,
+                     Ionization::Dcell_dT, Ionization::conduction_temperature_star>(md);
   const int nblocks = v.GetNBlocks();
-  const int ndim = pm->ndim;
 
   CoulombLogarithmKind logKind = ParseCoulombLogarithmKind(coulomb_logarithm);
 
@@ -2043,6 +2106,8 @@ TaskStatus CalculateIonThermalDiffusionCoefficient(MeshData<Real> *md,
         auto d_cell_dt = RiotLoop::make_var_view(idx_range, v, Ionization::Dcell_dT());
         auto tion = RiotLoop::make_var_view(idx_range, v, ccbulk::temperature());
         auto tele = RiotLoop::make_var_view(idx_range, v, ccbulk::electron_temperature());
+        auto tstar = RiotLoop::make_var_view(idx_range, v,
+                                             Ionization::conduction_temperature_star());
 
         for (int m = 0; m < nmat; ++m) {
           auto rhom = RiotLoop::make_var_view(idx_range, v, cm::rho(m));
@@ -2058,17 +2123,15 @@ TaskStatus CalculateIonThermalDiffusionCoefficient(MeshData<Real> *md,
               const Real k_mat =
                   BraginskiiConductivity(tele(kji), nem, tion(kji), ni, mi, zbarm(kji),
                                          zbar_floor, ion_number_density_floor);
-              const Real dtemp = 1.e-4 * std::max(std::abs(tion(kji)), Real(1.0));
-              const Real tlo =
-                  std::max(tion(kji) - dtemp, std::numeric_limits<Real>::min());
-              const Real thi = tion(kji) + dtemp;
-              const Real klo =
-                  BraginskiiConductivity(tele(kji), nem, tlo, ni, mi, zbarm(kji),
+              // One-sided difference, as for the electrons. zbar is fixed (it follows the
+              // electron temperature), so there is no ionization state to resolve and the
+              // step is just the shared direction and size.
+              const Real tB =
+                  tion(kji) + OneSidedDifferenceStep(tion(kji), tstar(kji), 1.e-3);
+              const Real kB =
+                  BraginskiiConductivity(tele(kji), nem, tB, ni, mi, zbarm(kji),
                                          zbar_floor, ion_number_density_floor);
-              const Real khi =
-                  BraginskiiConductivity(tele(kji), nem, thi, ni, mi, zbarm(kji),
-                                         zbar_floor, ion_number_density_floor);
-              const Real k_derivative = (khi - klo) / (thi - tlo);
+              const Real k_derivative = (kB - k_mat) / (tB - tion(kji));
               d_cell(kji) = (m == 0) ? (fvm(kji) * dt * k_mat) // folding dt in here
                                      : (d_cell(kji) + fvm(kji) * dt * k_mat);
               d_cell_dt(kji) = (m == 0) ? fvm(kji) * dt * k_derivative
@@ -2085,33 +2148,7 @@ TaskStatus CalculateIonThermalDiffusionCoefficient(MeshData<Real> *md,
         }
       });
 
-  // --- Average kcell to faces. Dcell is cell-centered while D lives on faces, and the
-  // stencil reaches the low-side neighbor, so this loop uses (k, j, i).
-  for (int dim = 0; dim < ndim; ++dim) {
-    const auto te = dim == 0 ? TE::F1 : (dim == 1 ? TE::F2 : TE::F3);
-    const int ioff = dim == 0;
-    const int joff = dim == 1;
-    const int koff = dim == 2;
-    using lt = RiotUtils::LoopType<>;
-    auto idx_space_face = lt::GetIndexSpace(IndexDomain::interior, 0, nblocks, md, te);
-    RiotLoop::outer(
-        idx_space_face, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
-          RiotLoop::inner(idx_range, [&](const int k, const int j, const int i) {
-            v_out(b, te, Ionization::D(), k, j, i) =
-                0.5 * (v(b, Ionization::Dcell(), k, j, i) +
-                       v(b, Ionization::Dcell(), k - koff, j - joff, i - ioff));
-            const Real temperature_gradient =
-                (v(b, ccbulk::temperature(), k, j, i) -
-                 v(b, ccbulk::temperature(), k - koff, j - joff, i - ioff)) /
-                v_out.GetCoordinates(b).Dxc(dim + 1, k, j, i);
-            v_out(b, te, Ionization::Dresponse_high(), k, j, i) =
-                0.5 * v(b, Ionization::Dcell_dT(), k, j, i) * temperature_gradient;
-            v_out(b, te, Ionization::Dresponse_low(), k, j, i) =
-                0.5 * v(b, Ionization::Dcell_dT(), k - koff, j - joff, i - ioff) *
-                temperature_gradient;
-          });
-        });
-  }
+  ComputeConductionFaceCoefficients<TransportSpecies::Ion>(md, md_out);
   return TaskStatus::complete;
 } // CalculateIonThermalDiffusionCoefficient
 
@@ -2276,10 +2313,11 @@ TaskStatus SaveConductionPicardState(MeshData<Real> *md_base, MeshData<Real> *md
   namespace ccmat = cell_variables::cell_averaged::mat;
   namespace cm = cell_variables::material_averaged;
 
-  auto state = riot::MakePack<cm::lT_cache, cm::lr_cache, cm::rho, ccmat::rho,
-                              ccmat::volume_fraction, ccbulk::electron_temperature,
-                              ccbulk::temperature, ccbulk::electron_internal_energy,
-                              ccbulk::total_material_energy>(md_base);
+  auto state =
+      riot::MakePack<cm::lT_cache, cm::lr_cache, cm::rho, ccmat::rho,
+                     ccmat::volume_fraction, ccbulk::electron_temperature,
+                     ccbulk::temperature, ccbulk::electron_internal_energy,
+                     ccbulk::internal_energy, ccbulk::total_material_energy>(md_base);
   auto picard = riot::MakePack<Ionization::conduction_energy_star,
                                Ionization::conduction_complementary_energy_star,
                                Ionization::conduction_energy_iterate,
@@ -2292,14 +2330,8 @@ TaskStatus SaveConductionPicardState(MeshData<Real> *md_base, MeshData<Real> *md
   RiotLoop::outer(
       idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
         RiotLoop::inner(idx_range, [&](const int k, const int j, const int i) {
-          const Real temperature = Species == TransportSpecies::Electron
-                                       ? state(b, ccbulk::electron_temperature(), k, j, i)
-                                       : state(b, ccbulk::temperature(), k, j, i);
-          const Real energy =
-              Species == TransportSpecies::Electron
-                  ? state(b, ccbulk::electron_internal_energy(), k, j, i)
-                  : state(b, ccbulk::total_material_energy(), k, j, i) -
-                        state(b, ccbulk::electron_internal_energy(), k, j, i);
+          const Real temperature = ConductionTemperature<Species>(state, b, k, j, i);
+          const Real energy = ConductionEnergy<Species>(state, b, k, j, i);
           picard(b, Ionization::conduction_temperature_star(), k, j, i) = temperature;
           picard(b, Ionization::conduction_temperature_iterate(), k, j, i) = temperature;
           picard(b, Ionization::conduction_energy_star(), k, j, i) = energy;
@@ -2491,17 +2523,20 @@ TaskStatus AddConductionEnergyResidual(MeshData<Real> *md_base, MeshData<Real> *
   auto pm = md_base->GetParentPointer();
   const auto &options = pm->packages.Get("ionization");
   const bool fully_ionized = options->Param<bool>("fully_ionized");
-  // For electron conduction with a Spitzer model, the conductivity kernel that always
-  // runs at the same temperature immediately before this residual (initial iterate, every
-  // line search trial, and each JFNK perturbation) has already evaluated the ionization
-  // state at that temperature and stored it in cm::ionization_zbar; reuse it. Otherwise
-  // (ion conduction, whose ionizing temperature is the unchanged electron temperature, or
-  // the constant electron conductivity model, which never evaluates it) compute it here.
+  // The ionization state used by the residual is in cm::ionization_zbar:
+  //  * electron conduction with a Spitzer model: the conductivity kernel that always runs
+  //    at the same temperature immediately before this residual (initial iterate, every
+  //    line search trial, and each JFNK perturbation) has just stored it there;
+  //  * ion conduction: it is fixed by the electron temperature, which does not change
+  //    during the ion step, and FillDerived has already computed it from that
+  //    temperature.
+  // Only electron conduction with the constant conductivity model, which never evaluates
+  // it, has to compute it here.
   const ElectronThermalConductivityModel electron_model =
       ElectronConductivityModelEnumFromString(
           options->Param<std::string>("electron_conductivity_model"));
   const bool use_cached_zbar =
-      (Species == TransportSpecies::Electron) &&
+      (Species == TransportSpecies::Ion) ||
       (electron_model != ElectronThermalConductivityModel::Constant);
   auto &materials = pm->packages.Get("materials");
   const auto &electron_eos = materials->Param<RiotEOS::EOS_Array_t>("d.d.electron_EOS");
@@ -2527,11 +2562,7 @@ TaskStatus AddConductionEnergyResidual(MeshData<Real> *md_base, MeshData<Real> *
         std::array<int, MAX_MATERIALS> eos_map;
         RiotEOS::FillEosMap<ccmat::rho>(state, b, nmat, eos_from_matid, nphase, eos_map);
         RiotLoop::inner(idx_range, [&](const int k, const int j, const int i) {
-          const Real temperature = Species == TransportSpecies::Electron
-                                       ? state(b, ccbulk::electron_temperature(), k, j, i)
-                                       : state(b, ccbulk::temperature(), k, j, i);
-          const Real electron_temperature =
-              state(b, ccbulk::electron_temperature(), k, j, i);
+          const Real temperature = ConductionTemperature<Species>(state, b, k, j, i);
           Real energy = 0.0;
           for (int m = 0; m < nmat; ++m) {
             const auto &eos = Species == TransportSpecies::Electron
@@ -2540,15 +2571,14 @@ TaskStatus AddConductionEnergyResidual(MeshData<Real> *md_base, MeshData<Real> *
             const auto &eosi = ion_eos(eos_map[m]);
             const Real rho = state(b, cm::rho(m), k, j, i);
             const Real volume_fraction = state(b, ccmat::volume_fraction(m), k, j, i);
-            const Real ionizing_temperature = Species == TransportSpecies::Electron
-                                                  ? temperature
-                                                  : electron_temperature;
             Real zbar = eosi.MeanAtomicNumber();
             if (use_cached_zbar) {
               zbar = state(b, cm::ionization_zbar(m), k, j, i);
             } else {
+              // electron conduction, constant conductivity: the ionizing temperature is
+              // the electron temperature being solved for
               ComputeIonizationState(eosi.MeanAtomicMass(), eosi.MeanAtomicNumber(), rho,
-                                     ionizing_temperature, zbar, fully_ionized);
+                                     temperature, zbar, fully_ionized);
             }
             RiotEOS::LambdaIndexerSimple lambda(zbar);
             energy += volume_fraction * rho *
@@ -2721,8 +2751,7 @@ TaskStatus SaveConductionPicardIterate(MeshData<Real> *md_base, MeshData<Real> *
   namespace ccbulk = cell_variables::cell_averaged::bulk;
   auto state =
       riot::MakePack<ccbulk::electron_temperature, ccbulk::temperature,
-                     ccbulk::total_material_energy, ccbulk::electron_internal_energy>(
-          md_base);
+                     ccbulk::internal_energy, ccbulk::electron_internal_energy>(md_base);
   auto picard = riot::MakePack<Ionization::conduction_energy_iterate,
                                Ionization::conduction_temperature_iterate>(md);
   using lt = RiotUtils::LoopType<>;
@@ -2732,14 +2761,9 @@ TaskStatus SaveConductionPicardIterate(MeshData<Real> *md_base, MeshData<Real> *
       idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
         RiotLoop::inner(idx_range, [&](const int k, const int j, const int i) {
           picard(b, Ionization::conduction_temperature_iterate(), k, j, i) =
-              Species == TransportSpecies::Electron
-                  ? state(b, ccbulk::electron_temperature(), k, j, i)
-                  : state(b, ccbulk::temperature(), k, j, i);
+              ConductionTemperature<Species>(state, b, k, j, i);
           picard(b, Ionization::conduction_energy_iterate(), k, j, i) =
-              Species == TransportSpecies::Electron
-                  ? state(b, ccbulk::electron_internal_energy(), k, j, i)
-                  : state(b, ccbulk::total_material_energy(), k, j, i) -
-                        state(b, ccbulk::electron_internal_energy(), k, j, i);
+              ConductionEnergy<Species>(state, b, k, j, i);
         });
       });
   return TaskStatus::complete;

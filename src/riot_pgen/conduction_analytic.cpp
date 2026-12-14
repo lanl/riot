@@ -63,6 +63,9 @@ void ProblemGenerator(MeshBlock *pmb, ParameterInput *pin) {
   const Real rho0 = pin->GetReal("conduction_analytic", "rho0");
   const Real constant = pin->GetReal("conduction_analytic", "constant");
   const Real beta = pin->GetReal("conduction_analytic", "amplitude");
+  // Uniform x-velocity of the (fixed) fluid. Conduction is Galilean invariant, so the
+  // solution must not depend on it; it tests that only thermal energy is conducted.
+  const Real velocity = pin->GetOrAddReal("conduction_analytic", "velocity", 0.0);
   const int nx = pin->GetInteger("conduction_analytic", "nx");
   const int ny = pin->GetInteger("conduction_analytic", "ny");
   const int nz = pin->GetInteger("conduction_analytic", "nz");
@@ -137,9 +140,11 @@ void ProblemGenerator(MeshBlock *pmb, ParameterInput *pin) {
         const Real ue = sie_e * rho0;
         const Real ui = sie_i * rho0;
 
-        // electron and total material energy
+        // electron and total material energy (the latter includes the kinetic energy)
         v(0, ccbulk::electron_internal_energy(), k, j, i) = ue;
-        v(0, ccbulk::total_material_energy(), k, j, i) = ui + ue;
+        v(0, ccbulk::momentum(0), k, j, i) = rho0 * velocity;
+        v(0, ccbulk::total_material_energy(), k, j, i) =
+            ui + ue + 0.5 * rho0 * velocity * velocity;
 
         // electron and total pressure
         const Real pe = eose.PressureFromDensityTemperature(rho0, Te, lambda[mat_id]);
@@ -193,11 +198,20 @@ void UserWorkAfterLoop(Mesh *pmesh, ParameterInput *pin, parthenon::SimTime &tm)
   const Real rho0 = pin->GetReal("conduction_analytic", "rho0");
   const Real constant = pin->GetReal("conduction_analytic", "constant");
   const Real beta = pin->GetReal("conduction_analytic", "amplitude");
+  const Real velocity = pin->GetOrAddReal("conduction_analytic", "velocity", 0.0);
   const int nx = pin->GetInteger("conduction_analytic", "nx");
   const int ny = pin->GetInteger("conduction_analytic", "ny");
   const int nz = pin->GetInteger("conduction_analytic", "nz");
   const auto &ionization_options = pmesh->packages.Get("ionization");
-  const Real Ke = ionization_options->Param<Real>("electron_conductivity");
+  // Which species' conduction is being verified: the numerical temperature and the
+  // conductivity compared against the analytic Fourier-mode decay.
+  const std::string species =
+      pin->GetOrAddString("conduction_analytic", "species", "electron");
+  PARTHENON_REQUIRE(species == "electron" || species == "ion",
+                    "conduction_analytic/species must be electron or ion");
+  const bool ion_species = (species == "ion");
+  const Real Ke = ion_species ? ionization_options->Param<Real>("ion_conductivity")
+                              : ionization_options->Param<Real>("electron_conductivity");
   const bool fully_ionized = ionization_options->Param<bool>("fully_ionized");
 
   const parthenon::RegionSize &mesh_size = pmesh->mesh_size;
@@ -239,10 +253,12 @@ void UserWorkAfterLoop(Mesh *pmesh, ParameterInput *pin, parthenon::SimTime &tm)
         auto &eosi = ion_eos(eos_id);
         RiotEOS::LambdaIndexerMulti<decltype(v)> lambda(v, b, k, j, i);
 
-        // specific heat of electrons - should be constant so just pass any
+        // specific heat of the conducting species - should be constant so just pass any
         // temperature
         const Real cve =
-            eose.SpecificHeatFromDensityTemperature(rho0, 1., lambda[mat_id]);
+            ion_species
+                ? eosi.SpecificHeatFromDensityTemperature(rho0, 1., lambda[mat_id])
+                : eose.SpecificHeatFromDensityTemperature(rho0, 1., lambda[mat_id]);
         // diffusion coefficient
         const Real D = Ke / (rho0 * cve);
 
@@ -251,7 +267,8 @@ void UserWorkAfterLoop(Mesh *pmesh, ParameterInput *pin, parthenon::SimTime &tm)
                                                               kz, beta, D, tm.time);
 
         // Numerical solution
-        const Real Te_num = v(b, ccbulk::electron_temperature(), k, j, i);
+        const Real Te_num = ion_species ? v(b, ccbulk::temperature(), k, j, i)
+                                        : v(b, ccbulk::electron_temperature(), k, j, i);
         const Real Te_initial = constant + cell_average_solution(x, y, z, dx, dy, dz, kx,
                                                                  ky, kz, beta, D, 0.0);
         Real zbar_initial;
@@ -269,7 +286,8 @@ void UserWorkAfterLoop(Mesh *pmesh, ParameterInput *pin, parthenon::SimTime &tm)
         rsum.my_array[1] += vol * v(b, ccbulk::electron_internal_energy(), k, j, i);
         rsum.my_array[2] += vol * electron_energy_initial;
         rsum.my_array[3] += vol * v(b, ccbulk::total_material_energy(), k, j, i);
-        rsum.my_array[4] += vol * (electron_energy_initial + ion_energy_initial);
+        rsum.my_array[4] += vol * (electron_energy_initial + ion_energy_initial +
+                                   0.5 * rho0 * velocity * velocity);
         rsum.my_array[5] += vol;
       },
       RiotUtils::GlobalSum<Real, Kokkos::HostSpace, nvars>(l1_err));
