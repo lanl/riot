@@ -28,18 +28,24 @@ using namespace parthenon::package::prelude;
 namespace Jacobi {
 
 //----------------------------------------------------------------------------------------
+// Templated on the temperature the radiation couples to (see CoupledFields)
+template <class temperature>
 std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin,
                                             StateDescriptor *materials);
 Real EstimateTimestepMesh(MeshData<Real> *md);
 
 //----------------------------------------------------------------------------------------
 // Wrapper Jacobi TaskCollection
+template <class temperature>
 TaskCollection JacobiTasks(Mesh *pm, parthenon::SimTime &tm, const Real dt);
 
 //----------------------------------------------------------------------------------------
 // Jacobi Transport (host-driven, subcycle-capable): solve and commit phases
+template <class temperature>
 TaskCollection JacobiSolve(Mesh *pmesh, const Real time, const Real dt);
+template <class temperature>
 TaskCollection JacobiCommit(Mesh *pmesh, const Real dt);
+template <class temperature>
 TaskID CreateJacobiTaskList(const TaskID &begin, const int i, Mesh *pmesh,
                             TaskList &solver, TaskID solver_id,
                             parthenon::AllReduce<HostArray1D<Real>> *presidual,
@@ -52,6 +58,7 @@ TaskStatus CheckConvergence(HostArray1D<Real> *residual, MeshData<Real> *rbase,
 TaskStatus IncrementCounterAndSetResidual(HostArray1D<Real> *vresidual, Mesh *pmesh);
 TaskStatus CompletionFunction(int i, HostArray1D<Real> *presidual, MeshData<Real> *riter,
                               MeshData<Real> *rout);
+template <class temperature>
 TaskStatus SetOpacities(MeshData<Real> *rbase, MeshData<Real> *ubase);
 TaskStatus ResetIterator(MeshData<Real> *rbase, const Real time, const Real dt);
 TaskStatus JacobiUpdate(MeshData<Real> *rbase, MeshData<Real> *riter,
@@ -60,8 +67,10 @@ TaskStatus JacobiUpdate(MeshData<Real> *rbase, MeshData<Real> *riter,
 //----------------------------------------------------------------------------------------
 // Coupling
 TaskStatus UpdateOpacities(MeshData<Real> *rbase, MeshData<Real> *ubase);
+template <class temperature>
 TaskStatus ApplyRHS(MeshData<Real> *rbase, MeshData<Real> *rout, MeshData<Real> *ubase,
                     const Real dt);
+template <class temperature>
 TaskStatus JacobiFeedback(MeshData<Real> *rbase, MeshData<Real> *riter,
                           MeshData<Real> *rout, MeshData<Real> *ubase, const Real dt);
 

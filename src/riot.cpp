@@ -27,6 +27,7 @@
 #include "radiation_diffusion/multigroup_diffusion.hpp"
 #include "radiation_transport/algorithms/explicit.hpp"
 #include "radiation_transport/algorithms/jacobi.hpp"
+#include "resistivity/resistivity.hpp"
 #include "riot_driver.hpp"
 #include "riot_pgen/pgen.hpp"
 #include "riot_pgen/regions.hpp"
@@ -106,6 +107,8 @@ Packages_t RiotDriver::ProcessPackages(std::unique_ptr<ParameterInput> &pin) {
                            "Enable prescribed sources as a function of time");
   const bool do_tracers =
       pin->GetOrAddBoolean("physics", "tracers", false, "Enable tracer particles");
+  const bool do_resistivity = pin->GetOrAddBoolean(
+      "physics", "resistivity", false, "Enable Ohmic resistivity (requires MHD)");
 
   // check for compatibility
   if (do_thinc) PARTHENON_REQUIRE(do_hydro, "THINC requires hydro.");
@@ -126,8 +129,6 @@ Packages_t RiotDriver::ProcessPackages(std::unique_ptr<ParameterInput> &pin) {
   PARTHENON_REQUIRE(
       !(do_multigroup_diffusion && do_radiation_transport),
       "Multigroup diffusion and radiation transport cannot both be enabled.")
-  PARTHENON_REQUIRE(!(do_ionization && do_radiation_transport),
-                    "Radiation transport with ionization is not yet supported.")
   if (do_levelsets) PARTHENON_REQUIRE(do_hydro, "Levelsets config. requires hydro.")
   if (do_gravity) PARTHENON_REQUIRE(do_hydro, "Gravity config. requires hydro.")
   if (do_ionization) PARTHENON_REQUIRE(do_hydro, "Ionization requires hydro.");
@@ -139,10 +140,9 @@ Packages_t RiotDriver::ProcessPackages(std::unique_ptr<ParameterInput> &pin) {
                            "Evolve the ideal MHD equations with constrained transport");
   if (do_mhd) {
     PARTHENON_REQUIRE(do_hydro, "MHD requires hydro.");
-    PARTHENON_REQUIRE(!do_radiation_transport,
-                      "MHD with radiation transport is not yet supported.");
     PARTHENON_REQUIRE(!do_mix, "MHD with the BHR mix model is not yet supported.");
   }
+  if (do_resistivity) PARTHENON_REQUIRE(do_mhd, "Resistivity requires MHD.");
 
   // add options to params
   riot->AddParam("do_hydro", do_hydro);
@@ -163,6 +163,7 @@ Packages_t RiotDriver::ProcessPackages(std::unique_ptr<ParameterInput> &pin) {
   riot->AddParam("do_ionization", do_ionization);
   riot->AddParam("do_prescribed_sources", do_prescribed_sources);
   riot->AddParam("do_tracers", do_tracers);
+  riot->AddParam("do_resistivity", do_resistivity);
 
   // determine riot verbosity
   const bool verbose = pin->GetOrAddBoolean("riot", "verbose", true);
@@ -201,7 +202,15 @@ Packages_t RiotDriver::ProcessPackages(std::unique_ptr<ParameterInput> &pin) {
     auto mat_pkg = Materials::Initialize(pin.get());
     packages.Add(mat_pkg);
     if (do_thinc) packages.Add(THINC::Initialize(pin.get()));
-    packages.Add(Hydro::Initialize(pin.get(), mat_pkg.get()));
+    auto hydro_pkg = Hydro::Initialize(pin.get(), mat_pkg.get());
+    packages.Add(hydro_pkg);
+  }
+  if (do_resistivity) {
+    auto resistivity_pkg = Resistivity::Initialize(pin.get());
+    packages.Add(resistivity_pkg);
+    if (resistivity_pkg->Param<bool>("implicit")) {
+      OperatorSplitTasks.push_back(Resistivity::ResistiveStep);
+    }
   }
   if (do_strength)
     packages.Add(Strength::Initialize(pin.get(), packages.Get("materials").get()));
@@ -240,11 +249,24 @@ Packages_t RiotDriver::ProcessPackages(std::unique_ptr<ParameterInput> &pin) {
     riot->AddParam("do_explicit", do_explicit);
     riot->AddParam("do_jacobi", do_jacobi);
     if (do_explicit) {
-      packages.Add(Explicit::Initialize(pin.get(), materials));
-      OperatorSplitTasks.push_back(&Explicit::ExplicitTasks);
+      if (do_ionization) {
+        packages.Add(
+            Explicit::Initialize<ccbulk::electron_temperature>(pin.get(), materials));
+        OperatorSplitTasks.push_back(
+            &Explicit::ExplicitTasks<ccbulk::electron_temperature>);
+      } else {
+        packages.Add(Explicit::Initialize<ccbulk::temperature>(pin.get(), materials));
+        OperatorSplitTasks.push_back(&Explicit::ExplicitTasks<ccbulk::temperature>);
+      }
     } else if (do_jacobi) {
-      packages.Add(Jacobi::Initialize(pin.get(), materials));
-      OperatorSplitTasks.push_back(&Jacobi::JacobiTasks);
+      if (do_ionization) {
+        packages.Add(
+            Jacobi::Initialize<ccbulk::electron_temperature>(pin.get(), materials));
+        OperatorSplitTasks.push_back(&Jacobi::JacobiTasks<ccbulk::electron_temperature>);
+      } else {
+        packages.Add(Jacobi::Initialize<ccbulk::temperature>(pin.get(), materials));
+        OperatorSplitTasks.push_back(&Jacobi::JacobiTasks<ccbulk::temperature>);
+      }
     }
   }
   if (do_levelsets) {

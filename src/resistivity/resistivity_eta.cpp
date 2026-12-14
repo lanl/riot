@@ -1,0 +1,194 @@
+//========================================================================================
+// (C) (or copyright) 2026. Triad National Security, LLC. All rights reserved.
+//
+// This program was produced under U.S. Government contract 89233218CNA000001 for Los
+// Alamos National Laboratory (LANL), which is operated by Triad National Security, LLC
+// for the U.S. Department of Energy/National Nuclear Security Administration. All rights
+// in the program are reserved by Triad National Security, LLC, and the U.S. Department
+// of Energy/National Nuclear Security Administration. The Government is granted for
+// itself and others acting on its behalf a nonexclusive, paid-up, irrevocable worldwide
+// license in this material to reproduce, prepare derivative works, distribute copies to
+// the public, perform publicly and display publicly, and to permit others to do so.
+//========================================================================================
+// This file was made in part with generative AI.
+//
+// eta is set in the cells from the state, then averaged to the edges with the
+// control-volume-weighted harmonic mean of the cells sharing the edge. The current along
+// an edge flows through these cells side by side, so their conductances 1 / eta add, and
+// a resistive cell next to a conductor does not insulate the edge between them. The
+// grad div term of the implicit step takes the mean of the two cells on each face.
+
+#include <array>
+#include <string>
+
+#include <kokkos_abstraction.hpp>
+#include <parthenon/package.hpp>
+
+#include "ionization/ionization.hpp"
+#include "microphysics/eos_riot.hpp"
+#include "resistivity.hpp"
+#include "resistivity_model.hpp"
+#include "riot_limits.hpp"
+#include "riot_utils/discrete_operators.hpp"
+#include "riot_utils/riot_loops.hpp"
+#include "variables.hpp"
+
+namespace Resistivity {
+
+namespace {
+namespace DiscreteOperators = RiotUtils::DiscreteOperators;
+using DiscreteOperators::Dir;
+using DiscreteOperators::EdgeTE;
+using DiscreteOperators::FaceTE;
+using DiscreteOperators::Index3;
+using DiscreteOperators::KJI;
+using DiscreteOperators::Measure;
+using TE = parthenon::TopologicalElement;
+namespace ccbulk = cell_variables::cell_averaged::bulk;
+namespace eebulk = edge_variables::edge_averaged::bulk;
+namespace ffbulk = face_variables::face_averaged::bulk;
+
+//! Harmonic mean of the cell eta over the four cells sharing the E_n edge of cell c,
+//! weighted by their volumes
+template <int n, typename Pack_t>
+void FillEdgeEtaDir(MeshData<Real> *md, const Pack_t &v) {
+  using lt = RiotUtils::LoopType<LoopConstraint::DifferentMemSpaces>;
+  auto idx_space =
+      lt::GetIndexSpace(IndexDomain::interior, 0, v.GetNBlocks(), md, EdgeTE(n), TE::CC);
+  const auto dp = idx_space.GetDelta(Dir((n + 1) % 3));
+  const auto dq = idx_space.GetDelta(Dir((n + 2) % 3));
+  RiotLoop::outer(
+      idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
+        auto &coords = v.GetCoordinates(b);
+        auto eta = RiotLoop::make_var_view(idx_range, v, TE::CC, ccbulk::Deta());
+        auto eta_e = RiotLoop::make_var_view(idx_range, v, EdgeTE(n), eebulk::Deta());
+        RiotLoop::inner(idx_range, [&](const auto e) {
+          const Index3 c(idx_range.GetKJI(e));
+          const Index3 op = KJI(dp);
+          const Index3 oq = KJI(dq);
+          const Real v0 = Measure<TE::CC>(coords, c);
+          const Real vp = Measure<TE::CC>(coords, c - op);
+          const Real vq = Measure<TE::CC>(coords, c - oq);
+          const Real vpq = Measure<TE::CC>(coords, c - op - oq);
+          const Real eta0 = eta(e);
+          const Real etap = eta(e - dp);
+          const Real etaq = eta(e - dq);
+          const Real etapq = eta(e - dp - dq);
+          // Scaled by the largest eta so that v / eta cannot underflow at eta_max
+          const Real eta_ref = std::max(std::max(eta0, etap), std::max(etaq, etapq));
+          const Real resistance = v0 * (eta_ref / eta0) + vp * (eta_ref / etap) +
+                                  vq * (eta_ref / etaq) + vpq * (eta_ref / etapq);
+          eta_e(e) = eta_ref * (v0 + vp + vq + vpq) / resistance;
+        });
+      });
+}
+
+//! Mean of the cell eta on either side of the F_d faces
+template <int d, typename Pack_t>
+void FillFaceEtaDir(MeshData<Real> *md, const Pack_t &v) {
+  using lt = RiotUtils::LoopType<LoopConstraint::DifferentMemSpaces>;
+  auto idx_space =
+      lt::GetIndexSpace(IndexDomain::interior, 0, v.GetNBlocks(), md, FaceTE(d), TE::CC);
+  const auto dd = idx_space.GetDelta(Dir(d));
+  RiotLoop::outer(
+      idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
+        auto eta = RiotLoop::make_var_view(idx_range, v, TE::CC, ccbulk::Deta());
+        auto eta_f = RiotLoop::make_var_view(idx_range, v, FaceTE(d), ffbulk::Deta());
+        RiotLoop::inner(idx_range,
+                        [&](const auto f) { eta_f(f) = 0.5 * (eta(f) + eta(f - dd)); });
+      });
+}
+} // namespace
+
+//----------------------------------------------------------------------------------------
+//! \fn  void Resistivity::FillCellResistivity
+//! \brief Set eta in the cells of domain from the state
+void FillCellResistivity(MeshData<Real> *md, const IndexDomain domain) {
+  namespace ccmat = cell_variables::cell_averaged::mat;
+  namespace cm = cell_variables::material_averaged;
+  auto pm = md->GetMeshPointer();
+  auto &pkg = pm->packages.Get("resistivity");
+  using lt = RiotUtils::LoopType<>;
+
+  if (pkg->Param<std::string>("model") != "spitzer") {
+    auto v = riot::MakePack<ccbulk::rho, ccbulk::Deta>(md);
+    if (v.GetNBlocks() == 0) return;
+    const auto model = pkg->Param<PowerLaw>("power_law");
+    auto idx_space = lt::GetIndexSpace(domain, 0, v.GetNBlocks(), md, TE::CC);
+    RiotLoop::outer(
+        idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
+          auto rho = RiotLoop::make_var_view(idx_range, v, ccbulk::rho());
+          auto eta = RiotLoop::make_var_view(idx_range, v, ccbulk::Deta());
+          RiotLoop::inner(idx_range, [&](const auto c) { eta(c) = model(rho(c)); });
+        });
+    return;
+  }
+
+  // Spitzer: sum the volume fraction weighted inverse diffusivities of the materials (in
+  // parallel, so a conducting material shorts out the cell), with the Coulomb logarithm
+  // and floors of the ionization package
+  auto v =
+      riot::MakePack<ccmat::rho, cm::rho, ccmat::volume_fraction, cm::ionization_zbar,
+                     ccbulk::electron_temperature, ccbulk::temperature, ccbulk::Deta>(md);
+  if (v.GetNBlocks() == 0) return;
+  const auto model = pkg->Param<Spitzer>("spitzer");
+  auto &ionization = pm->packages.Get("ionization");
+  const auto log_kind = Ionization::ParseCoulombLogarithmKind(
+      ionization->Param<std::string>("coulomb_logarithm"));
+  const Real zbar_floor = ionization->Param<Real>("zbar_floor");
+  const Real ni_floor = ionization->Param<Real>("ion_number_density_floor");
+  auto &materials = pm->packages.Get("materials");
+  const auto &ion_eos = materials->Param<RiotEOS::EOS_Array_t>("d.d.EOS");
+  const auto &eos_from_matid =
+      materials->Param<parthenon::ParArray1D<int>>("d.EOS_from_matid");
+  const auto &nphase = materials->Param<parthenon::ParArray1D<int>>("d.nphase");
+
+  auto idx_space = lt::GetIndexSpace(domain, 0, v.GetNBlocks(), md, TE::CC);
+  RiotLoop::outer(
+      idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
+        const int nmat = v.GetSize(b, ccmat::rho());
+        std::array<int, RiotLimits::MAX_MATERIALS> eos_map;
+        RiotEOS::FillEosMap<ccmat::rho>(v, b, nmat, eos_from_matid, nphase, eos_map);
+        auto inv_diff = RiotLoop::make_var_view(idx_range, v, ccbulk::Deta());
+        auto tele = RiotLoop::make_var_view(idx_range, v, ccbulk::electron_temperature());
+        auto tion = RiotLoop::make_var_view(idx_range, v, ccbulk::temperature());
+        for (int m = 0; m < nmat; ++m) {
+          auto rhom = RiotLoop::make_var_view(idx_range, v, cm::rho(m));
+          auto fvm = RiotLoop::make_var_view(idx_range, v, ccmat::volume_fraction(m));
+          auto zbarm = RiotLoop::make_var_view(idx_range, v, cm::ionization_zbar(m));
+          const Real mi = Ionization::CouplingModelConstants::amu *
+                          ion_eos(eos_map[m]).MeanAtomicMass();
+          RiotLoop::inner(idx_range, [&](const auto kji) {
+            const Real ni = std::max(rhom(kji) / mi, ni_floor);
+            const Real zbar = std::max(zbarm(kji), zbar_floor);
+            const Real clog = Ionization::EvaluateCoulombLogarithm(
+                tele(kji), tion(kji), zbar * ni, ni, mi, zbar, log_kind);
+            const Real inv_diff_m =
+                fvm(kji) * SpitzerInverseDiffusivity(tele(kji), zbar, clog);
+            inv_diff(kji) = (m == 0) ? inv_diff_m : inv_diff(kji) + inv_diff_m;
+          });
+          idx_range.TeamBarrier();
+        }
+        RiotLoop::inner(idx_range,
+                        [&](const auto kji) { inv_diff(kji) = model(inv_diff(kji)); });
+      });
+}
+
+//----------------------------------------------------------------------------------------
+//! \fn  TaskStatus Resistivity::FillResistivity
+//! \brief Set eta in the cells from the state (ghosts included), then on the interior
+//!        edges and faces
+TaskStatus FillResistivity(MeshData<Real> *md) {
+  auto v = riot::MakePack<ccbulk::Deta, eebulk::Deta, ffbulk::Deta>(md);
+  if (v.GetNBlocks() == 0) return TaskStatus::complete;
+  FillCellResistivity(md, IndexDomain::entire);
+  FillEdgeEtaDir<0>(md, v);
+  FillEdgeEtaDir<1>(md, v);
+  FillEdgeEtaDir<2>(md, v);
+  FillFaceEtaDir<0>(md, v);
+  FillFaceEtaDir<1>(md, v);
+  FillFaceEtaDir<2>(md, v);
+  return TaskStatus::complete;
+}
+
+} // namespace Resistivity

@@ -53,6 +53,7 @@ const std::string input_block =
 //----------------------------------------------------------------------------------------
 //! \fn  void Explicit::Initialize
 //! \brief Initializes the Explicit package
+template <class temperature>
 std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin,
                                             StateDescriptor *materials) {
   auto explicit_pkg = std::make_shared<StateDescriptor>(pkg_name);
@@ -68,7 +69,7 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin,
   RadiationBC::EnrollRadiationBC(explicit_pkg.get(), pin, params);
 
   // Algorithm-shared Initializations (none, zero, thermal)
-  RadiationInit::EnrollRadiationInit(explicit_pkg.get(), pin, params);
+  RadiationInit::EnrollRadiationInit<temperature>(explicit_pkg.get(), pin, params);
 
   // User-Defined Metadata Flags
   auto MetadataExplicit = explicit_pkg->GetMetadataFlag();
@@ -244,6 +245,7 @@ Real EstimateTimestep(MeshData<Real> *md, const Real dt_ratio_hyperbolic) {
 //----------------------------------------------------------------------------------------
 //! \fn  TaskCollection ExplicitTasks
 //! \brief Assemble MeshData registers and create/return Explicit TaskCollection
+template <class temperature>
 TaskCollection ExplicitTasks(Mesh *pm, parthenon::SimTime &tm, const Real dt) {
   // Extract Explicit package
   auto explicit_pkg = pm->packages.Get(pkg_name);
@@ -282,12 +284,13 @@ TaskCollection ExplicitTasks(Mesh *pm, parthenon::SimTime &tm, const Real dt) {
   const int nsteps = static_cast<int>(std::ceil(dt / min_dt));
   const Real scdt = dt / nsteps;
 
-  return ExplicitTransport(pm, nsteps, tm.time, scdt);
+  return ExplicitTransport<temperature>(pm, nsteps, tm.time, scdt);
 }
 
 //----------------------------------------------------------------------------------------
 //! \fn  TaskCollection ExplicitTransport
 //! \brief Generates TaskCollection for Explicit Transport
+template <class temperature>
 TaskCollection ExplicitTransport(Mesh *pmesh, const int nsteps, const Real time,
                                  const Real dt) {
   using namespace ::parthenon::Update;
@@ -324,8 +327,8 @@ TaskCollection ExplicitTransport(Mesh *pmesh, const int nsteps, const Real time,
     srec = tl.AddTask(srec, parthenon::StartReceiveFluxCorrections, r0);
 
     // Set opacities and the source function
-    auto set_opac = tl.AddTask(srec, UpdateOpacities, base.get());
-    auto set_src = tl.AddTask(set_opac, SetSource, base.get());
+    auto set_opac = tl.AddTask(srec, UpdateOpacities<temperature>, base.get());
+    auto set_src = tl.AddTask(set_opac, SetSource<temperature>, base.get());
     auto opac_bc =
         parthenon::AddBoundaryExchangeTasks(set_src, tl, ro, pmesh->multilevel);
 
@@ -336,25 +339,32 @@ TaskCollection ExplicitTransport(Mesh *pmesh, const int nsteps, const Real time,
     // Execute RK subcycler
     // NOTE(@pdmullen): Should never reach nsteps + 1 limit
     auto [cycler, cycler_id] = tl.AddSublist(prep_sc, {1, nsteps + 1});
-    auto subcycle = CreateExplicitTaskList(none, i, pmesh, cycler, cycler_id,
-                                           integrator.get(), base, r0, r1, nsteps, dt);
+    auto subcycle = CreateExplicitTaskList<temperature>(
+        none, i, pmesh, cycler, cycler_id, integrator.get(), base, r0, r1, nsteps, dt);
 
-    // Update fluid state if radiation affects fluid
+    // Update fluid state if radiation affects fluid.  With ionization the feedback went
+    // to the electron energy, so rederive the ion energy from the total
+    // before the closure.
     if (affect_fluid) {
-      auto pte = tl.AddTask(
-          cycler_id,
-          [](MeshData<Real> *md) {
-            const bool use_general_pte = md->GetParentPointer()
-                                             ->packages.Get("materials")
-                                             ->Param<bool>("use_general_pte");
-            if (use_general_pte) {
-              Closure::ApplyMixedCellClosure(md, IndexDomain::interior);
-            } else {
-              Closure::ApplyIdealGasClosure(md, IndexDomain::interior);
-            }
-            return TaskStatus::complete;
-          },
-          a0.get());
+      TaskID pte;
+      if constexpr (CoupledFields<temperature>::electrons) {
+        pte = tl.AddTask(cycler_id, PreCommFillDerived<MeshData<Real>>, a0.get());
+      } else {
+        pte = tl.AddTask(
+            cycler_id,
+            [](MeshData<Real> *md) {
+              const bool use_general_pte = md->GetParentPointer()
+                                               ->packages.Get("materials")
+                                               ->Param<bool>("use_general_pte");
+              if (use_general_pte) {
+                Closure::ApplyMixedCellClosure(md, IndexDomain::interior);
+              } else {
+                Closure::ApplyIdealGasClosure(md, IndexDomain::interior);
+              }
+              return TaskStatus::complete;
+            },
+            a0.get());
+      }
       auto u_bc = parthenon::AddBoundaryExchangeTasks(pte, tl, a0, pmesh->multilevel);
       auto derive = tl.AddTask(u_bc, FillDerived<MeshData<Real>>, a0.get());
     }
@@ -366,6 +376,7 @@ TaskCollection ExplicitTransport(Mesh *pmesh, const int nsteps, const Real time,
 //----------------------------------------------------------------------------------------
 //! \fn  TaskID CreateExplicitTaskList
 //! \brief
+template <class temperature>
 TaskID CreateExplicitTaskList(const TaskID &begin, const int i, Mesh *pmesh,
                               TaskList &cycler, TaskID cycler_id,
                               parthenon::LowStorageIntegrator *integrator,
@@ -391,7 +402,7 @@ TaskID CreateExplicitTaskList(const TaskID &begin, const int i, Mesh *pmesh,
     auto update = cycler.AddTask(flx | set_flx | rk, Update, r0.get(), r1.get(),
                                  integrator->gam0[stage - 1], integrator->gam1[stage - 1],
                                  integrator->beta[stage - 1] * dt);
-    auto rhs = cycler.AddTask(update | rk, ApplyRHS, base.get(),
+    auto rhs = cycler.AddTask(update | rk, ApplyRHS<temperature>, base.get(),
                               integrator->beta[stage - 1] * dt);
     auto set_bc =
         parthenon::AddBoundaryExchangeTasks(rhs | rk, cycler, r0, pmesh->multilevel);
@@ -410,6 +421,7 @@ TaskID CreateExplicitTaskList(const TaskID &begin, const int i, Mesh *pmesh,
 //----------------------------------------------------------------------------------------
 //! \fn  TaskStatus Explicit::UpdateOpacities
 //! \brief Set bulk opacities across the mesh
+template <class temperature>
 TaskStatus UpdateOpacities(MeshData<Real> *md) {
   if (md->NumBlocks() == 0) return TaskStatus::complete;
 
@@ -436,11 +448,10 @@ TaskStatus UpdateOpacities(MeshData<Real> *md) {
 
   // Packing
   namespace ccmat = cell_variables::cell_averaged::mat;
-  namespace ccbulk = cell_variables::cell_averaged::bulk;
   namespace cm = cell_variables::material_averaged;
   namespace ccrad = cell_variables::cell_averaged::rad;
   static auto desc =
-      MakePackDescriptor<cm::rho, ccmat::rho, ccmat::volume_fraction, ccbulk::temperature,
+      MakePackDescriptor<cm::rho, ccmat::rho, ccmat::volume_fraction, temperature,
                          ccrad::aa, ccrad::ss>(resolved_pkgs.get());
   auto pack = desc.GetPack(md);
 
@@ -453,8 +464,8 @@ TaskStatus UpdateOpacities(MeshData<Real> *md) {
                     const int &i) {
         Real &aa = pack(b, ccrad::aa(gg), k, j, i) = 0.0;
         Real &ss = pack(b, ccrad::ss(gg), k, j, i) = 0.0;
-        const Real temp = std::clamp(pack(b, ccbulk::temperature(), k, j, i),
-                                     opac_temp_min, opac_temp_max);
+        const Real temp =
+            std::clamp(pack(b, temperature(), k, j, i), opac_temp_min, opac_temp_max);
         for (int m = 0; m < pack.GetSize(b, cm::rho()); ++m) {
           const Real &rhom = pack(b, cm::rho(m), k, j, i);
           const Real &rhobarm = pack(b, ccmat::rho(m), k, j, i);
@@ -480,6 +491,7 @@ TaskStatus UpdateOpacities(MeshData<Real> *md) {
 //! \fn  TaskStatus Explicit::SetSource
 //! \brief Set the source function S = (sigma_a B + sigma_s J) / sigma_t of the face
 //! fluxes from the start-of-step intensity and temperature (ApplyRHS sets it thereafter)
+template <class temperature>
 TaskStatus SetSource(MeshData<Real> *md) {
   if (md->NumBlocks() == 0) return TaskStatus::complete;
 
@@ -497,10 +509,9 @@ TaskStatus SetSource(MeshData<Real> *md) {
   const auto &wght = agrid.weights;
 
   // Packing
-  namespace ccbulk = cell_variables::cell_averaged::bulk;
   namespace ccrad = cell_variables::cell_averaged::rad;
   static auto desc =
-      MakePackDescriptor<ccbulk::temperature, ccrad::aa, ccrad::ss, ccrad::intensity,
+      MakePackDescriptor<temperature, ccrad::aa, ccrad::ss, ccrad::intensity,
                          ccrad::source>(resolved_pkgs.get());
   auto pack = desc.GetPack(md);
 
@@ -509,7 +520,7 @@ TaskStatus SetSource(MeshData<Real> *md) {
   RiotFlatLoop::four_d(
       "SetSource", idx_space,
       KOKKOS_LAMBDA(const int &b, const int &k, const int &j, const int &i) {
-        EmissivitySweep emissivity(pack(b, ccbulk::temperature(), k, j, i), fbnd, ngroups,
+        EmissivitySweep emissivity(pack(b, temperature(), k, j, i), fbnd, ngroups,
                                    unit_utils);
         for (int gg = 0; gg < ngroups; ++gg) {
           const Real ee = emissivity.Next();
@@ -723,6 +734,7 @@ TaskStatus Update(MeshData<Real> *r0, MeshData<Real> *r1, const Real g0, const R
 //----------------------------------------------------------------------------------------
 //! \fn  TaskStatus ApplyRHS
 //! \brief Computes explicit source term due to emission, absorption, and scattering
+template <class temperature>
 TaskStatus ApplyRHS(MeshData<Real> *md, const Real dt) {
   if (md->NumBlocks() == 0) return TaskStatus::complete;
   using parthenon::MakePackDescriptor;
@@ -761,8 +773,11 @@ TaskStatus ApplyRHS(MeshData<Real> *md, const Real dt) {
   const Real &tflr = hydro_pkg->Param<Real>("temp_floor");
 
   // Materials
+  using coupled = CoupledFields<temperature>;
+  using internal_energy = typename coupled::internal_energy;
   auto &mat_pkg = pm->packages.Get("materials");
-  const auto &eos = mat_pkg->Param<parthenon::ParArray1D<RiotEOS::EOS>>("d.d.EOS");
+  const auto &eos =
+      mat_pkg->Param<parthenon::ParArray1D<RiotEOS::EOS>>(coupled::eos_name);
   const auto &eos_map = mat_pkg->Param<parthenon::ParArray1D<int>>("d.EOS_from_matid");
 
   // Packing
@@ -771,10 +786,10 @@ TaskStatus ApplyRHS(MeshData<Real> *md, const Real dt) {
   namespace cm = cell_variables::material_averaged;
   namespace ccrad = cell_variables::cell_averaged::rad;
   static auto desc =
-      MakePackDescriptor<ccmat::rho, cm::rho, ccbulk::temperature,
-                         ccbulk::internal_energy, ccrad::aa, ccrad::ss, ccrad::s1,
-                         ccrad::s2, ccrad::s3, ccrad::intensity, ccrad::source>(
-          resolved_pkgs.get());
+      MakePackDescriptor<ccmat::rho, cm::rho, temperature, internal_energy,
+                         ccbulk::total_material_energy, cm::ionization_zbar, cm::lr_cache,
+                         cm::lT_cache, ccrad::aa, ccrad::ss, ccrad::s1, ccrad::s2,
+                         ccrad::s3, ccrad::intensity, ccrad::source>(resolved_pkgs.get());
   auto pack = desc.GetPack(md);
 
   // Apply explicit source term
@@ -785,7 +800,7 @@ TaskStatus ApplyRHS(MeshData<Real> *md, const Real dt) {
       KOKKOS_LAMBDA(const int &b, const int &k, const int &j, const int &i) {
         // Capture fluid state this MeshBlock
         const int nmat1 = pack.GetSize(b, ccmat::rho()) - 1;
-        Real &tbase = pack(b, ccbulk::temperature(), k, j, i);
+        Real &tbase = pack(b, temperature(), k, j, i);
         Real tadv = tbase;
 
         for (int gg = 0; gg < ngroups; ++gg) {
@@ -812,9 +827,9 @@ TaskStatus ApplyRHS(MeshData<Real> *md, const Real dt) {
         // Compute new gas temperature
         const bool success =
             (fixed_temp_rhs ||
-             AdvancedTemperature<false>(tadv, tbase, verbose, tflr, root_utils,
-                                        unit_utils, cdt, ngroups, fbnd, pack, nmat1, eos,
-                                        eos_map, pack, b, k, j, i));
+             AdvancedTemperature<internal_energy>(tadv, tbase, verbose, tflr, root_utils,
+                                                  unit_utils, cdt, ngroups, fbnd, pack,
+                                                  nmat1, eos, eos_map, pack, b, k, j, i));
         tadv = (success) ? tadv : tbase;
 
         // Update the specific intensity
@@ -853,10 +868,11 @@ TaskStatus ApplyRHS(MeshData<Real> *md, const Real dt) {
             delta_er += er_old - er_new;
           }
 
-          // Feedback
+          // Feedback to the internal and total energy
           if (affect_fluid) {
             tbase = tadv; // overwritten upon PTE
-            pack(b, ccbulk::internal_energy(), k, j, i) += delta_er;
+            pack(b, internal_energy(), k, j, i) += delta_er;
+            pack(b, ccbulk::total_material_energy(), k, j, i) += delta_er;
           }
         } else {
           // No absorption, emission or scattering this stage (root failed), so only the
@@ -926,5 +942,17 @@ TaskStatus CompletionFunction(int i, MeshData<Real> *r0, MeshData<Real> *r1,
     return TaskStatus::iterate;
   }
 }
+
+template std::shared_ptr<StateDescriptor>
+Initialize<cell_variables::cell_averaged::bulk::temperature>(ParameterInput *pin,
+                                                             StateDescriptor *materials);
+template std::shared_ptr<StateDescriptor>
+Initialize<cell_variables::cell_averaged::bulk::electron_temperature>(
+    ParameterInput *pin, StateDescriptor *materials);
+template TaskCollection ExplicitTasks<cell_variables::cell_averaged::bulk::temperature>(
+    Mesh *pm, parthenon::SimTime &tm, const Real dt);
+template TaskCollection
+ExplicitTasks<cell_variables::cell_averaged::bulk::electron_temperature>(
+    Mesh *pm, parthenon::SimTime &tm, const Real dt);
 
 } // namespace Explicit

@@ -28,6 +28,8 @@ using namespace parthenon::package::prelude;
 namespace Explicit {
 
 //----------------------------------------------------------------------------------------
+// Templated on the temperature the radiation couples to (see CoupledFields)
+template <class temperature>
 std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin,
                                             StateDescriptor *materials);
 Real EstimateTimestepMesh(MeshData<Real> *md);
@@ -35,12 +37,15 @@ Real EstimateTimestep(MeshData<Real> *md, const Real dt_ratio_hyperbolic);
 
 //----------------------------------------------------------------------------------------
 // Wrapper Explicit TaskCollection
+template <class temperature>
 TaskCollection ExplicitTasks(Mesh *pm, parthenon::SimTime &tm, const Real dt);
 
 //----------------------------------------------------------------------------------------
 // Explicit Transport
+template <class temperature>
 TaskCollection ExplicitTransport(Mesh *pmesh, const int nsteps, const Real time,
                                  const Real dt);
+template <class temperature>
 TaskID CreateExplicitTaskList(const TaskID &begin, const int i, Mesh *pmesh,
                               TaskList &cycler, TaskID cycler_id,
                               parthenon::LowStorageIntegrator *integrator,
@@ -52,11 +57,14 @@ TaskStatus PrepareForSubcycler(Mesh *pmesh, const Real time);
 TaskStatus IncrementCounter(Mesh *pmesh, const Real dt);
 TaskStatus CompletionFunction(int i, MeshData<Real> *r0, MeshData<Real> *r1,
                               const int nsteps);
+template <class temperature>
 TaskStatus UpdateOpacities(MeshData<Real> *md);
+template <class temperature>
 TaskStatus SetSource(MeshData<Real> *md);
 TaskStatus CalculateFluxes(MeshData<Real> *r0);
 TaskStatus Update(MeshData<Real> *r0, MeshData<Real> *r1, const Real g0, const Real g1,
                   const Real bdt);
+template <class temperature>
 TaskStatus ApplyRHS(MeshData<Real> *md, const Real bdt);
 
 //----------------------------------------------------------------------------------------
