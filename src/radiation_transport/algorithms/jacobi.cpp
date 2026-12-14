@@ -1505,10 +1505,13 @@ TaskStatus JacobiFeedback(MeshData<Real> *rbase, MeshData<Real> *riter,
           eint += er_old - er_new;
           etot += er_old - er_new;
         }
+        [[maybe_unused]] auto &split_electrons_ = split_electrons;
+        [[maybe_unused]] auto &electron_eos_ = electron_eos;
+        [[maybe_unused]] auto &eos_map_ = eos_map;
         if constexpr (CoupledFields<temperature>::electrons) {
-          if (split_electrons) {
+          if (split_electrons_) {
             vu(b, temperature(), k, j, i) = vg(b, ccr::temperature(), k, j, i);
-            RadiationShared::ShareElectronFeedback(electron_eos, eos_map,
+            RadiationShared::ShareElectronFeedback(electron_eos_, eos_map_,
                                                    eint - eint_before, vu, b, k, j, i);
           }
         }

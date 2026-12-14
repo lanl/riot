@@ -371,7 +371,7 @@ KOKKOS_INLINE_FUNCTION State Evaluate(const EOS &eos, Lambda &&lambda, Real rho,
   State s{x, x, 0.0, 0.0, 0.0};
   if (!(Kokkos::isfinite(rho) && Kokkos::isfinite(x))) return s;
   // Dispatch once. The tabular FillEos shares the lookup across all outputs.
-  eos.EvaluateDevice([&](const auto &model) {
+  eos.EvaluateDevice([&s, &lambda, &rho, &x, &use_T, &table_only](const auto &model) {
 #ifdef SPINER_USE_HDF
     using Model = std::decay_t<decltype(model)>;
     if constexpr (std::is_same_v<Model, singularity::SpinerEOSDependsRhoT> ||
@@ -512,9 +512,7 @@ StoredRoot(int n, const EosIndexer &eos, const LambdaIndexer &lambda, const Real
            const Real *a0, const Real *e0, const Real *cv, Real wp, Real wT,
            const Real *alpha, Real *sie, const Real *x, bool table_only,
            Response *scratch, Real &offset) {
-  // A one-ulp pressure shift can dominate a trace phase residual.
-  // Accumulate the means in extended precision where available.
-  long double S = 0, SP = 0, C = 0, CT = 0, volume = 0;
+  Real S = 0, SP = 0, C = 0, CT = 0, volume = 0;
   Real u = 0, scale = 0;
   for (int m = 0; m < n; ++m) {
     const Real a = alpha[m], b = mass[m], rho = b / a;
@@ -557,12 +555,12 @@ StoredRoot(int n, const EosIndexer &eos, const LambdaIndexer &lambda, const Real
     CT += b * cv[m] * s.T;
   }
   if (!(std::abs(volume - 1) <= 4 * n * eps && (wp == 0 || S > 0) && C > 0 &&
-        Kokkos::isfinite(Real(S)) && Kokkos::isfinite(Real(C)) &&
-        Kokkos::isfinite(scale) && std::abs(u) <= 4 * n * eps * scale))
+        Kokkos::isfinite(S) && Kokkos::isfinite(C) && Kokkos::isfinite(scale) &&
+        std::abs(u) <= 4 * n * eps * scale))
     return false;
   const Real P = wp > 0 ? SP / S : 0;
-  const long double mean = CT / C;
-  if (!Kokkos::isfinite(P) || !Kokkos::isfinite(Real(mean))) return false;
+  const Real mean = CT / C;
+  if (!Kokkos::isfinite(P) || !Kokkos::isfinite(mean)) return false;
   constexpr Real limit = std::max(Real(1.e-9), Real(32) * eps);
   for (int m = 0; m < n; ++m) {
     const Real a = alpha[m], da = a - a0[m];
@@ -694,7 +692,7 @@ PredictTemperature(int n, const EosIndexer &eos, const LambdaIndexer &lambda,
     floor = std::max(floor, eos[m].MinimumTemperature());
 #ifdef SPINER_USE_HDF
     if (table_only)
-      eos[m].EvaluateDevice([&](const auto &model) {
+      eos[m].EvaluateDevice([&ceiling](const auto &model) {
         if constexpr (std::is_same_v<std::decay_t<decltype(model)>,
                                      singularity::SpinerEOSDependsRhoT>)
           ceiling = std::min(ceiling, model.TMax());
@@ -762,7 +760,7 @@ PredictVolumes(CoupledStart start, int n, const EosIndexer &eos,
 #ifdef SPINER_USE_HDF
     // Only the predictor calls the auxiliary rho-T table for a rho-e EOS.
     // Its temperature range can differ from that of the native energy grid.
-    q.EvaluateDevice([&](const auto &model) {
+    q.EvaluateDevice([&T](const auto &model) {
       using Model = std::decay_t<decltype(model)>;
       if constexpr (std::is_same_v<Model, singularity::SpinerEOSDependsRhoSie> ||
                     std::is_same_v<Model, singularity::SpinerEOSDependsRhoT>) {

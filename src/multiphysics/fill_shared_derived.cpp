@@ -74,6 +74,7 @@ void FillInteriorFields(MeshData<Real> *md) {
                                      parthenon::TopologicalElement::CC);
   RiotLoop::outer(
       idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
+        [[maybe_unused]] const bool do_mhd_ = do_mhd;
         auto pv = RiotLoop::make_pack_view(idx_range, v);
         const int nummat = v.GetSize(b, ccmat::rho());
 
@@ -115,7 +116,7 @@ void FillInteriorFields(MeshData<Real> *md) {
             pv(ccbulk::internal_energy(), kji) =
                 pv(ccbulk::total_material_energy(), kji) -
                 0.5 * pv(ccbulk::rho(), kji) * velocity_sq;
-            if (do_mhd) {
+            if (do_mhd_) {
               pv(ccbulk::internal_energy(), kji) -=
                   0.5 *
                   (SQR(pv(ccbulk::bfield(0), kji)) + SQR(pv(ccbulk::bfield(1), kji)) +

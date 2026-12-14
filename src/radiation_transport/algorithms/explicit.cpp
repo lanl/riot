@@ -920,8 +920,9 @@ TaskStatus ApplyRHS(MeshData<Real> *md, const Real dt) {
             tbase = tadv; // overwritten upon PTE
             pack(b, internal_energy(), k, j, i) += delta_er;
             pack(b, ccbulk::total_material_energy(), k, j, i) += delta_er;
+            [[maybe_unused]] auto &split_electrons_ = split_electrons;
             if constexpr (coupled::electrons) {
-              if (split_electrons)
+              if (split_electrons_)
                 RadiationShared::ShareElectronFeedback(eos, eos_map, delta_er, pack, b, k,
                                                        j, i);
             }
