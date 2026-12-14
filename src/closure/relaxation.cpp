@@ -54,6 +54,40 @@ KOKKOS_INLINE_FUNCTION bool ValidVolumeFraction(const Real alpha) {
 namespace {
 constexpr Real eps = std::numeric_limits<Real>::epsilon();
 
+//! \brief Thermal time for layers with a common conductivity, evaluated on the
+//! incoming active materials. C_m = rhobar_m cv_m is per unit cell volume.
+template <typename EosIndexer, typename LambdaIndexer>
+KOKKOS_INLINE_FUNCTION Real ConductiveTime(int n, const EosIndexer &eos,
+                                           const LambdaIndexer &lambda,
+                                           const MaterialArray &rhobar,
+                                           const MaterialArray &alpha,
+                                           const MaterialArray &sie, Real h, Real k0) {
+  constexpr Real infinity = std::numeric_limits<Real>::infinity();
+  if (k0 == 0.0) return infinity;
+  MaterialArray capacity;
+  Real total = 0.0;
+  for (int m = 0; m < n; ++m) {
+    const Real rho = rhobar[m] / alpha[m];
+    if (!(rho >= eos[m].MinimumDensity() && rho <= eos[m].MaximumDensity()))
+      return infinity;
+    capacity[m] =
+        rhobar[m] * eos[m].SpecificHeatFromDensityInternalEnergy(rho, sie[m], lambda[m]);
+    if (!(capacity[m] > 0.0)) return infinity;
+    total += capacity[m];
+  }
+  if (!Kokkos::isfinite(total)) return infinity;
+
+  // Sum (alpha_i + alpha_j) C_i C_j / total over unordered pairs. The two
+  // running sums avoid both a quadratic loop and cancellation for trace materials.
+  Real prior = 0.0, alpha_prior = 0.0, reduced = 0.0;
+  for (int m = 0; m < n; ++m) {
+    reduced += (capacity[m] / total) * (alpha[m] * prior + alpha_prior);
+    prior += capacity[m];
+    alpha_prior += alpha[m] * capacity[m];
+  }
+  return 0.5 * h * h * reduced / (n - 1) / k0;
+}
+
 //! \brief Outcome of the pressure-work predictor for one material.
 enum class VolumeResult { root, full, failed };
 
@@ -1412,6 +1446,14 @@ TaskStatus Relax(MeshData<Real> *md, const Stage stage) {
   const Relaxation pressure = closure->Param<Relaxation>("pressure");
   const Relaxation thermal = closure->Param<Relaxation>("thermal");
   const TauP tau_p_model = closure->Param<TauP>("tau_p_model");
+  const ThermalTimeModel tau_T_model = closure->Param<ThermalTimeModel>("tau_T_model");
+  const Real k0 = closure->Param<Real>("k0");
+  const Real c_tau = closure->Param<Real>("c_tau");
+  const Real thermal_time_multiplier = closure->Param<Real>("thermal_time_multiplier");
+  const bool need_acoustic =
+      tau_p_model == TauP::acoustic || tau_T_model == ThermalTimeModel::scaled_acoustic;
+  const bool need_pandare =
+      tau_p_model == TauP::pandare || tau_T_model == ThermalTimeModel::scaled_pandare;
   const Real stage_dt = stage.beta * stage.dt;
   // Backward Euler over beta * dt, after the RK register mix.
   auto implicit_weight = KOKKOS_LAMBDA(const Real tau) {
@@ -1420,9 +1462,10 @@ TaskStatus Relax(MeshData<Real> *md, const Stage stage) {
   const Real w_p0 = pressure == Relaxation::rate && tau_p_model == TauP::constant
                         ? implicit_weight(closure->Param<Real>("tau_p"))
                         : Real(pressure == Relaxation::equilibrium);
-  const Real w_T = thermal == Relaxation::rate
-                       ? StageWeight(closure->Param<Real>("tau_T"), stage)
-                       : Real(thermal == Relaxation::equilibrium);
+  const Real w_T0 =
+      thermal == Relaxation::rate && tau_T_model == ThermalTimeModel::constant
+          ? StageWeight(closure->Param<Real>("tau_T"), stage)
+          : Real(thermal == Relaxation::equilibrium);
 
   // Velocity relaxation, with the material momenta in ccmat::momentum
   const Relaxation velocity = closure->Param<Relaxation>("velocity");
@@ -1431,8 +1474,6 @@ TaskStatus Relax(MeshData<Real> *md, const Stage stage) {
                        ? StageWeight(closure->Param<Real>("tau_v"), stage)
                        : Real(0.0);
 
-  // The per-cell tau_p models (closure.cpp)
-  const Real c_tau = closure->Param<Real>("c_tau");
   const int ndim = pm->ndim;
 
   auto &materials = pm->packages.Get("materials");
@@ -1604,16 +1645,16 @@ TaskStatus Relax(MeshData<Real> *md, const Stage stage) {
           LocalEosIndexer<RiotEOS::EOS> eos_e(slice.data(), eos_map.data(), electron_eos);
           LambdaIndexer_t lambda_c(v, slice.data(), b, k, j, i);
 
-          Real w_p = w_p0;
           // Pandare uses c_tau max_m h/c_s,m. The acoustic model uses layers
           // of width alpha_m h and impedance Z_m = rho_m c_s,m. For rates
           // r_m = c_s,m/(alpha_m h), the slowest nonzero rate lambda solves
           // sum_m r_m/[Z_m (r_m - lambda)] = sum_m 1/Z_m. Use the total ion
           // and electron modulus for sound speed. K <= 0 gives infinite tau_p.
-          auto tau_p_weight = [&]() {
-            Real h = coords.CellWidth(parthenon::X1DIR, k, j, i);
-            if (ndim > 1) h = std::min(h, coords.CellWidth(parthenon::X2DIR, k, j, i));
-            if (ndim > 2) h = std::min(h, coords.CellWidth(parthenon::X3DIR, k, j, i));
+          struct SoundTimes {
+            Real pandare, acoustic;
+          };
+          auto sound_times = [&](const Real h) -> SoundTimes {
+            constexpr Real infinity = std::numeric_limits<Real>::infinity();
             Real tau = 0.0;
             MaterialArray r, iz;
             for (int s = 0; s < n; s++) {
@@ -1624,13 +1665,15 @@ TaskStatus Relax(MeshData<Real> *md, const Stage stage) {
                 K += eos_e[s].BulkModulusFromDensityInternalEnergy(
                     rho_m, share[slice[s]] / rhobar_s[s], lambda_c[s]);
               }
-              if (!(K > 0.0)) return Real(0.0);
+              if (!(K > 0.0)) return {infinity, infinity};
               const Real cs = std::sqrt(K / rho_m);
-              tau = std::max(tau, c_tau * h / cs);
-              r[s] = cs / (a_star_s[s] * h);
-              iz[s] = 1.0 / (rho_m * cs);
+              if (need_pandare) tau = std::max(tau, c_tau * h / cs);
+              if (need_acoustic) {
+                r[s] = cs / (a_star_s[s] * h);
+                iz[s] = 1.0 / (rho_m * cs);
+              }
             }
-            if (tau_p_model == TauP::pandare) return implicit_weight(tau);
+            if (!need_acoustic) return {tau, infinity};
 
             // Bisection on the bracket (r_(1), r_(2)), where the secular function rises
             // monotonically from -infinity to +infinity, until the midpoint is no longer
@@ -1659,7 +1702,7 @@ TaskStatus Relax(MeshData<Real> *md, const Stage stage) {
                 hi = mid;
               }
             }
-            return implicit_weight(1.0 / lo);
+            return {tau, 1.0 / lo};
           };
 
           bool accepted = false;
@@ -1680,10 +1723,38 @@ TaskStatus Relax(MeshData<Real> *md, const Stage stage) {
 
             const Real Tguess = std::max(pv(ccbulk::temperature(), kji), tfloor);
             bool repaired = false, conservative = false;
-            // Stage the total energies locally. Adding kinetic energy and
-            // electron shares, or renormalizing the fractions in FillDerived,
-            // can erase a cold root even when its specific energy passed.
             auto try_solution = [&]() {
+              if (!valid_advected || n < 2) return false;
+              Real w_p = w_p0, w_T = w_T0;
+              if (tau_p_model != TauP::constant ||
+                  tau_T_model != ThermalTimeModel::constant) {
+                Real h = coords.CellWidth(parthenon::X1DIR, k, j, i);
+                if (ndim > 1)
+                  h = std::min(h, coords.CellWidth(parthenon::X2DIR, k, j, i));
+                if (ndim > 2)
+                  h = std::min(h, coords.CellWidth(parthenon::X3DIR, k, j, i));
+                Real tau_T = std::numeric_limits<Real>::infinity();
+                if (need_acoustic || need_pandare) {
+                  const auto times = sound_times(h);
+                  if (tau_p_model == TauP::pandare) w_p = implicit_weight(times.pandare);
+                  if (tau_p_model == TauP::acoustic)
+                    w_p = implicit_weight(times.acoustic);
+                  if (tau_T_model == ThermalTimeModel::scaled_acoustic)
+                    tau_T = thermal_time_multiplier * times.acoustic;
+                  if (tau_T_model == ThermalTimeModel::scaled_pandare)
+                    tau_T = thermal_time_multiplier * times.pandare;
+                }
+                if (tau_T_model == ThermalTimeModel::conduction)
+                  tau_T = relaxation_impl::ConductiveTime(n, eos_c, lambda_c, rhobar_s,
+                                                          a_star_s, e_star_s, h, k0);
+                if (Kokkos::isfinite(tau_T))
+                  w_T = tau_T == 0.0 ? Real(1.0) : StageWeight(tau_T, stage);
+              }
+              if (w_p == 0. && w_T == 0.) return false;
+
+              // Stage the total energies locally. Adding kinetic energy and
+              // electron shares, or renormalizing the fractions in FillDerived,
+              // can erase a cold root even when its specific energy passed.
               const auto result = relaxation_impl::SolveCoupledImpl(
                   n, eos_c, lambda_c, rhobar_s.data(), a_star_s.data(), e_star_s.data(),
                   w_p, w_T, tol, max_iter, alpha_s.data(), sie_s.data(), table_only);
@@ -1742,11 +1813,7 @@ TaskStatus Relax(MeshData<Real> *md, const Stage stage) {
               return true;
             };
 
-            bool solved = false;
-            if (valid_advected && n > 1) {
-              if (tau_p_model != TauP::constant) w_p = tau_p_weight();
-              if (w_p != 0. || w_T != 0.) solved = try_solution();
-            }
+            const bool solved = try_solution();
             accepted = solved;
             if (!accepted && valid_advected) {
               // A single material and two frozen weights are identities.

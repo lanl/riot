@@ -65,7 +65,7 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin,
   params.Add("mode", mode);
   if (mode == Mode::pte) return closure;
 
-  // The relaxation times for rate.  tau_v and tau_T are constants.  tau_p is a constant
+  // The relaxation times for rate.  tau_v is constant.  tau_p is a constant
   // or a per-cell model: that of Pandare et al. (2021), c_tau max_m h / c_s,m with c_tau
   // = 0.25 from Dobrev et al. (2016), or the slowest acoustic rate of layers of thickness
   // alpha_m h and impedance rho_m c_s,m (see Relax).
@@ -79,20 +79,48 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin,
     if (choice == "acoustic") tau_p_model = TauP::acoustic;
   }
   params.Add("tau_p_model", tau_p_model);
-  params.Add("c_tau", tau_p_model == TauP::pandare
-                          ? pin->GetOrAddReal("closure", "c_tau", 0.25,
-                                              "c_tau of the Pandare tau_p model")
-                          : Real(0.0));
+  ThermalTimeModel tau_T_model = ThermalTimeModel::constant;
+  Real k0 = 0.0, thermal_time_multiplier = 1.0;
+  if (thermal == Relaxation::rate) {
+    const auto choice =
+        pin->GetOrAddString("closure", "tau_T_model", "constant",
+                            std::vector<std::string>{"constant", "conduction",
+                                                     "scaled_acoustic", "scaled_pandare"},
+                            "Model for the thermal relaxation time");
+    if (choice == "conduction") {
+      tau_T_model = ThermalTimeModel::conduction;
+      k0 = pin->GetReal("closure", "k0");
+      PARTHENON_REQUIRE_THROWS(k0 >= 0.0, "closure/k0 must be nonnegative");
+    } else if (choice == "scaled_acoustic" || choice == "scaled_pandare") {
+      const bool acoustic = choice == "scaled_acoustic";
+      tau_T_model =
+          acoustic ? ThermalTimeModel::scaled_acoustic : ThermalTimeModel::scaled_pandare;
+      const std::string name = acoustic ? "acoustic_multiplier" : "pandare_multiplier";
+      thermal_time_multiplier = pin->GetOrAddReal(
+          "closure", name, 1.0, "Dimensionless thermal time multiplier");
+      PARTHENON_REQUIRE_THROWS(thermal_time_multiplier > 0.0,
+                               "closure/" + name + " must be positive");
+    }
+  }
+  params.Add("tau_T_model", tau_T_model);
+  params.Add("k0", k0);
+  params.Add("thermal_time_multiplier", thermal_time_multiplier);
+  const bool use_pandare =
+      tau_p_model == TauP::pandare || tau_T_model == ThermalTimeModel::scaled_pandare;
+  params.Add("c_tau", use_pandare ? pin->GetOrAddReal(
+                                        "closure", "c_tau", 0.25,
+                                        "Coefficient of the Pandare sound-crossing time")
+                                  : Real(0.0));
   auto GetTau = [&](const std::string &name, const Relaxation x, const bool model) {
     if (x != Relaxation::rate || model) return Real(0.0);
-    // tau = 0 is equilibrium, which StageWeight does not take (0 * infinity at c = 0)
     const Real tau = pin->GetReal("closure", name);
     PARTHENON_REQUIRE_THROWS(tau > 0.0, "closure/" + name +
                                             " must be > 0; for tau = 0 use equilibrium");
     return tau;
   };
   params.Add("tau_p", GetTau("tau_p", pressure, tau_p_model != TauP::constant));
-  params.Add("tau_T", GetTau("tau_T", thermal, false));
+  params.Add("tau_T",
+             GetTau("tau_T", thermal, tau_T_model != ThermalTimeModel::constant));
   params.Add("tau_v", GetTau("tau_v", velocity, false));
 
   // Kinematic advection freezes the bulk state, which in relaxation mode is not the

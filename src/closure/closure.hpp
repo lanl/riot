@@ -46,6 +46,9 @@ enum class Mode { pte, relaxation };
 //! alpha_m h and impedance rho_m c_s,m
 enum class TauP { constant, pandare, acoustic };
 
+//! \brief Models of the thermal relaxation time tau_T in a mixed cell.
+enum class ThermalTimeModel { constant, conduction, scaled_acoustic, scaled_pandare };
+
 // Components of the material state of relaxation mode: alpha_m (ccmat::volume_fraction),
 // rhobar_m (ccmat::rho) and E_m (ccmat::total_material_energy)
 namespace comp {
@@ -172,7 +175,8 @@ KOKKOS_INLINE_FUNCTION Real StageWeight(const Real tau, const Stage &stage) {
   if (stage.gam0 == 1.0 && stage.gam1 == 0.0 && stage.c_start > 0.0) {
     return -Kokkos::expm1(-(stage.c_end - stage.c_start) * lambda);
   }
-  const Real r_start = Kokkos::exp(-stage.c_start * lambda);
+  const Real r_start =
+      stage.c_start == 0.0 ? Real(1.0) : Kokkos::exp(-stage.c_start * lambda);
   const Real r_end = Kokkos::exp(-stage.c_end * lambda);
   const Real w = 1.0 - r_end / (stage.gam0 * r_start + stage.gam1);
   return Kokkos::fmin(Kokkos::fmax(w, Real(0.0)), Real(1.0));
