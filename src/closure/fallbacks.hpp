@@ -126,13 +126,12 @@ template <typename OriginalEnergy>
 KOKKOS_INLINE_FUNCTION bool BalanceStoredRepair(const int n,
                                                 const OriginalEnergy &original,
                                                 const Real *minimum, Real *energy) {
-  Real excess = 0.0, exchanged = 0.0;
+  Real excess = 0.0, magnitude = 0.0;
   for (int s = 0; s < n; ++s) {
-    const Real change = energy[s] - original(s);
-    excess += change;
-    exchanged += std::abs(change);
+    excess += energy[s] - original(s);
+    magnitude += std::max(std::abs(energy[s]), std::abs(original(s)));
   }
-  const Real tol = n * std::numeric_limits<Real>::epsilon() * exchanged;
+  const Real tol = n * std::numeric_limits<Real>::epsilon() * magnitude;
   for (int s = 0; s < n && std::abs(excess) > tol; ++s) {
     const Real adjusted = std::max(minimum[s], energy[s] - excess);
     const Real remaining = excess + (adjusted - energy[s]);
