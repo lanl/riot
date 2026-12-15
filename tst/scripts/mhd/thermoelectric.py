@@ -52,13 +52,14 @@ logger = logging.getLogger("riot" + __name__[7:])  # set logger name
 
 nranks = 1
 PELTIER = ["--case", "peltier", "--b0", "0.0", "--b1", "10.0", "--amp", "1.0e-2"]
-# (problem_id, generator arguments)
+# (problem_id, generator arguments). The first run decides whether the build is
+# UniformCartesian, so it is at B = 0, which is divergence free in any coordinates.
 RUNS = [
-    ("thermoelectric_seebeck", ["--case", "seebeck", "--eta", "1.0e-6"]),
     (
         "thermoelectric_seebeck_b0",
         ["--case", "seebeck", "--b0", "0.0", "--amp", "1.0e-2"],
     ),
+    ("thermoelectric_seebeck", ["--case", "seebeck", "--eta", "1.0e-6"]),
     ("thermoelectric_peltier", PELTIER),
     ("thermoelectric_peltier_40", PELTIER + ["--nsteps", "40"]),
 ]
