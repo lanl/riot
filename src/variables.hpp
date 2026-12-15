@@ -158,8 +158,13 @@ VARIABLE_SCALAR(c.c.bulk, laser_tau_max, false);
 // face_variables::face_averaged::bulk::bfield) and its divergence.
 VARIABLE_VECTOR(c.c.bulk, bfield, false, 3);
 VARIABLE_SCALAR(c.c.bulk, divb, false);
-// Resistivity: magnetic diffusivity D_eta from the resistivity model
+// Resistivity: magnetic diffusivity D_eta from the resistivity model (D_par with the
+// braginskii model), and for that model the anisotropic part (D_perp - D_par)
+// (I - bhat bhat) of the tensor diffusivity, stored as (xx, yy, zz, yz, zx, xy), and its
+// EMF in the cells, a scratch field of the resistive operator
 VARIABLE_SCALAR(c.c.bulk, Deta, false);
+VARIABLE_VECTOR(c.c.bulk, Deta_aniso, false, 6);
+VARIABLE_VECTOR(c.c.bulk, aniso_resistive_emf, false, 3);
 } // namespace bulk
 
 namespace mat {

@@ -71,6 +71,36 @@ void CurrentFreeX1(std::shared_ptr<MeshBlockData<Real>> &rc, bool coarse) {
         }
       });
 }
+
+//! min over the cells of 1 / sum_d 2 D / dx_d^2, with D = eta, or with anisotropic the
+//! largest eigenvalue of the tensor diffusivity
+template <bool anisotropic>
+Real ResistiveTimestep(MeshData<Real> *md) {
+  using TE = parthenon::TopologicalElement;
+  auto v = riot::MakePack<ccbulk::Deta, ccbulk::Deta_aniso>(md);
+  const int ndim = md->GetParentPointer()->ndim;
+  using rt = RiotUtils::ReductionType<Kokkos::Min<Real>>;
+  auto idx_space =
+      rt::GetIndexSpace(IndexDomain::interior, 0, v.GetNBlocks(), md, TE::CC);
+  return RiotLoop::outer_reduce(
+      idx_space, KOKKOS_LAMBDA(const rt::idx_range_t &idx_range, const int b) {
+        auto eta = RiotLoop::make_var_view(idx_range, v, ccbulk::Deta());
+        auto &coords = v.GetCoordinates(b);
+        RiotLoop::inner_reduce(idx_range, [&](const auto idx, Real &ldt) {
+          const auto [k, j, i] = idx_range.GetKJI(idx);
+          Real d = eta(idx);
+          if constexpr (anisotropic) {
+            using w = ccbulk::Deta_aniso;
+            d += 0.5 * (v(b, w(0), k, j, i) + v(b, w(1), k, j, i) + v(b, w(2), k, j, i));
+          }
+          Real denom = 0.0;
+          for (int dir = 0; dir < ndim; dir++) {
+            denom += 2.0 * d / SQR(coords.CellWidth(dir + 1, k, j, i));
+          }
+          ldt = std::min(ldt, 1.0 / denom);
+        });
+      });
+}
 } // namespace
 
 //----------------------------------------------------------------------------------------
@@ -100,10 +130,17 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
   // or eta times the Spitzer diffusivity. Both are clamped to [eta_min, eta_max].
   const std::string model = pin->GetOrAddString(
       "resistivity", "model", "constant",
-      std::vector<std::string>{"constant", "power_law", "spitzer"},
-      "Diffusivity model: constant, the power law eta (rho/rho0)^-exponent, or the "
-      "magnetic diffusivity of the Spitzer resistivity");
+      std::vector<std::string>{"constant", "power_law", "spitzer", "braginskii"},
+      "Diffusivity model: constant, the power law eta (rho/rho0)^-exponent, the "
+      "magnetic diffusivity of the Spitzer resistivity, or the tensor diffusivity of "
+      "the magnetized resistivity parallel and perpendicular to B");
   params.Add("model", model);
+  // The braginskii model adds the anisotropic part of the tensor diffusivity
+  const bool anisotropic = (model == "braginskii");
+  params.Add("anisotropic", anisotropic);
+  // The spitzer and braginskii models are functions of the plasma state
+  const bool plasma = (model == "spitzer" || anisotropic);
+  params.Add("plasma", plasma);
   const bool power_law = (model == "power_law");
   const Real rho0 = power_law ? pin->GetReal("resistivity", "rho0",
                                              "Reference density of the power law")
@@ -120,8 +157,12 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
   PARTHENON_REQUIRE_THROWS(rho0 > 0.0, "resistivity/rho0 must be > 0");
   PARTHENON_REQUIRE_THROWS(0.0 <= eta_min && eta_min <= eta_max,
                            "Need 0 <= resistivity/eta_min <= resistivity/eta_max");
-  PARTHENON_REQUIRE_THROWS(model != "spitzer" || do_ionization,
-                           "The Spitzer resistivity needs physics/ionization = true");
+  PARTHENON_REQUIRE_THROWS(!plasma || do_ionization,
+                           "The " + model +
+                               " resistivity needs physics/ionization = true");
+  // The cell current of the anisotropic correction is needed one cell into the ghosts
+  PARTHENON_REQUIRE_THROWS(!anisotropic || parthenon::Globals::nghost > 1,
+                           "The braginskii resistivity needs nghost >= 2");
   params.Add("power_law", PowerLaw{eta, rho0, alpha, eta_min, eta_max});
   params.Add("spitzer", Spitzer{eta, eta_min, eta_max});
 
@@ -147,6 +188,13 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
   pkg->AddField<ccbulk::Deta>(metadata(Metadata::Cell));
   pkg->AddField<eebulk::Deta>(metadata(Metadata::Edge));
   pkg->AddField<ffbulk::Deta>(metadata(Metadata::Face));
+  if (anisotropic) {
+    // Used by the leaf grid operator only, so not restricted
+    auto f = flags;
+    f.push_back(Metadata::Cell);
+    pkg->AddField<ccbulk::Deta_aniso>(Metadata(f, std::vector<int>{6}));
+    pkg->AddField<ccbulk::aniso_resistive_emf>(Metadata(f, std::vector<int>{3}));
+  }
 
   if constexpr (parthenon::IsCoord<parthenon::UniformCylindrical>()) {
     using parthenon::BoundaryFunction::BCSide;
@@ -201,31 +249,15 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
 //----------------------------------------------------------------------------------------
 //! \fn  Real Resistivity::EstimateTimestepMesh
 //! \brief The explicit resistive limit, cfl / sum_d 2 eta / dx_d^2 with the hydro cfl and
-//!        eta in the cells from the current state
+//!        eta in the cells from the current state. With the braginskii model eta is the
+//!        largest eigenvalue D_perp of the tensor, D_par plus half the trace of its
+//!        anisotropic part.
 Real EstimateTimestepMesh(MeshData<Real> *md) {
-  using TE = parthenon::TopologicalElement;
   auto pm = md->GetParentPointer();
   FillCellResistivity(md, IndexDomain::interior);
-  auto v = riot::MakePack<ccbulk::Deta>(md);
-  const int ndim = pm->ndim;
-
-  using rt = RiotUtils::ReductionType<Kokkos::Min<Real>>;
-  auto idx_space =
-      rt::GetIndexSpace(IndexDomain::interior, 0, v.GetNBlocks(), md, TE::CC);
-  const Real min_dt = RiotLoop::outer_reduce(
-      idx_space, KOKKOS_LAMBDA(const rt::idx_range_t &idx_range, const int b) {
-        auto eta = RiotLoop::make_var_view(idx_range, v, ccbulk::Deta());
-        auto &coords = v.GetCoordinates(b);
-        RiotLoop::inner_reduce(idx_range, [&](const auto idx, Real &ldt) {
-          const auto [k, j, i] = idx_range.GetKJI(idx);
-          Real denom = 0.0;
-          for (int d = 0; d < ndim; d++) {
-            denom += 2.0 * eta(idx) / SQR(coords.CellWidth(d + 1, k, j, i));
-          }
-          ldt = std::min(ldt, 1.0 / denom);
-        });
-      });
-
+  const Real min_dt = pm->packages.Get("resistivity")->Param<bool>("anisotropic")
+                          ? ResistiveTimestep<true>(md)
+                          : ResistiveTimestep<false>(md);
   const Real cfl = pm->packages.Get("hydro")->Param<Real>("cfl");
   return cfl * min_dt;
 }
@@ -255,14 +287,19 @@ parthenon::TaskCollection ResistiveStep(Mesh *pmesh, parthenon::SimTime &tm,
   auto solver = pkg->Param<std::shared_ptr<ResistiveSolver>>("solver");
   const bool multilevel = pmesh->multilevel;
   const bool heat_electrons = pkg->Param<bool>("heat_electrons");
+  const bool anisotropic = pkg->Param<bool>("anisotropic");
 
   const int num_partitions = pmesh->DefaultNumPartitions();
   parthenon::TaskRegion &tr = tc.AddRegion(num_partitions);
   for (int i = 0; i < num_partitions; i++) {
     auto &tl = tr[i];
     auto &md_base = pmesh->mesh_data.GetOrAdd("base", i);
-    const std::vector<std::string> base_fields{rbfield::name(), eebulk::Deta::name(),
-                                               ffbulk::Deta::name()};
+    std::vector<std::string> base_fields{rbfield::name(), eebulk::Deta::name(),
+                                         ffbulk::Deta::name()};
+    if (anisotropic) {
+      base_fields.insert(base_fields.end(), {ccbulk::Deta_aniso::name(),
+                                             ccbulk::aniso_resistive_emf::name()});
+    }
     auto &md = pmesh->mesh_data.Add("resistivity_base", md_base, base_fields);
     auto &md_u = pmesh->mesh_data.Add("resistivity_u", md, {rbfield::name()});
     auto &md_rhs = pmesh->mesh_data.Add("resistivity_rhs", md, {rbfield::name()});

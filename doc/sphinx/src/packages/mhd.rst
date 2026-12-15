@@ -112,9 +112,10 @@ gains the resistive Poynting flux :math:`D_\eta\vec{J}\times\vec{B}`, so the
 total energy is conserved and the magnetic energy lost in each cell is
 deposited there as the Ohmic heating :math:`D_\eta J^2`. On each face the
 flux is built from the mean resistive EMF of the edges bounding the face and
-the mean cell-centered field of the two cells, as in Athena++. The heating
-goes to the bulk internal energy, not to the electrons. ``mode`` chooses the
-time integration:
+the mean cell-centered field of the two cells, as in Athena++. With
+``physics/ionization = true`` the heating goes to the electron internal
+energy and the ion energy is unchanged; otherwise it goes to the bulk
+internal energy. ``mode`` chooses the time integration:
 
 - ``explicit`` (default) adds :math:`D_\eta\vec{J}` to the edge EMFs in each
   stage of the integrator. The time step is limited to
@@ -193,6 +194,36 @@ mode). All models are clamped to [``eta_min``, ``eta_max``];
   and ``eta`` multiplies the result. Cold or empty regions have
   :math:`D_\eta\to\infty`, so set a finite ``eta_max``: with the default
   the explicit time step underflows to zero there.
+- ``braginskii``: the tensor diffusivity of a magnetized plasma, with
+  :math:`D_\parallel` along :math:`\hat{b} = \vec{B}/|\vec{B}|` and
+  :math:`D_\perp` across it,
+
+  .. math::
+
+       \vec{\mathcal{E}}_\eta = D_\parallel\vec{J}
+         + (D_\perp - D_\parallel)(\mathsf{I} - \hat{b}\hat{b})\cdot\vec{J}.
+
+  Each is ``eta`` times the ``spitzer`` diffusivity above (with the same
+  mixing of materials) scaled by the dimensionless resistivities
+  :math:`\alpha_\parallel(Z)` and :math:`\alpha_\perp(Z, x_e)` of Davies
+  et al., *Phys. Plasmas* **28**, 012305 (2021), with the Hall parameter
+  :math:`x_e = \omega_{ce}\tau_e` of the cell field. :math:`D_\perp` rises
+  from :math:`D_\parallel` at :math:`x_e = 0` (about half the ``spitzer``
+  value for :math:`Z = 1`) to the ``spitzer`` value for :math:`x_e\gg1`. The
+  cross-field (wedge) term is left out. ``ccbulk::Deta`` holds
+  :math:`D_\parallel`, which is treated as above, and
+  ``ccbulk::Deta_aniso`` the positive semi-definite correction
+  :math:`\mathsf{W} = (D_\perp - D_\parallel)(\mathsf{I} - \hat{b}\hat{b})`.
+  The current is averaged from the edges to the cells, multiplied by
+  :math:`\mathsf{W}` there and averaged back to the edges with the adjoint
+  weights, so the correction to the EMF only removes energy, its heating
+  :math:`\vec{J}\cdot\mathsf{W}\vec{J}` is deposited with the Poynting flux
+  like the isotropic part, and :math:`\nabla\!\cdot\!\vec{B}` stays at
+  round-off. In the implicit step the correction enters the BiCGSTAB operator,
+  while the multigrid preconditioner keeps the isotropic :math:`D_\parallel`;
+  for :math:`D_\perp/D_\parallel \approx 1.4` this costs about one extra
+  iteration. The explicit time step uses :math:`D_\perp`. The model needs
+  ``physics/ionization = true`` and ``parthenon/mesh/nghost`` of at least 2.
 
 The curl-curl term needs :math:`D_\eta` on the edges, where the current lives.
 The edge value is the control-volume weighted harmonic mean of the (up to
@@ -263,7 +294,9 @@ layers whose power law diffusivities differ by ``--contrast``, and
 :math:`D_\eta J^2` only with the Poynting flux.
 ``rad_transport_mhd.py`` drives an SN Marshak wave into a fixed medium
 threaded by a uniform field ``--b0``, and its temperature matches the run
-without a field. Each deck takes ``--help``.
+without a field. ``resistive_aniso.py`` decays a Fourier mode across or along a
+strong uniform field in hydrogen with the ``braginskii`` model, and ``--noise``
+adds a broad spectrum of modes. Each deck takes ``--help``.
 
 Input Parameters
 ----------------
@@ -300,11 +333,12 @@ Input Parameters
      - —
      - Magnetic diffusivity :math:`D_\eta` (not the resistivity :math:`\eta`), in
        length\ :sup:`2`/time; :math:`D_{\eta,0}` of the power law, and a multiplier of the
-       Spitzer diffusivity (required).
+       ``spitzer`` and ``braginskii`` diffusivities (required).
    * - model
      - string
      - ``constant``
-     - ``constant``, ``power_law`` or ``spitzer`` (needs ionization).
+     - ``constant``, ``power_law``, ``spitzer`` or ``braginskii`` (both need
+       ionization).
    * - rho0
      - Real
      - —
@@ -391,3 +425,11 @@ addition to those of Chapter :ref:`chap:hydro`. ``ffbulk`` is
      - :math:`D_{\eta,f}`
      - —
      - Face, Derived, OneCopy; mean of the two cells on each face, the grad-div coefficient. Also GMGRestrict and OperatorSplit with implicit resistivity.
+   * - ccbulk::Deta_aniso
+     - :math:`\mathsf{W}`
+     - 6
+     - Cell, Derived, OneCopy; anisotropic correction :math:`(D_\perp - D_\parallel)(\mathsf{I} - \hat{b}\hat{b})` of the ``braginskii`` model, in Voigt order (xx, yy, zz, yz, zx, xy). Also OperatorSplit with implicit resistivity.
+   * - ccbulk::aniso_resistive_emf
+     - :math:`\mathsf{W}\vec{J}`
+     - 3
+     - Cell, Derived, OneCopy; cell-centered anisotropic EMF of the ``braginskii`` model (scratch). Also OperatorSplit with implicit resistivity.

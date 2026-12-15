@@ -189,10 +189,193 @@ void SetPoyntingFlux(MeshData<Real> *md_in, MeshData<Real> *md_out) {
   if (ndim > 2) SetPoyntingFluxDir<2, add, in_t>(md_in, vin, vout, veta);
 }
 
-//! The EMF of A, eta curl md, in the edge fluxes of md
+//----------------------------------------------------------------------------------------
+// Anisotropic part of the resistive EMF (braginskii model)
+//
+// The EMF (D_par I + W) J with W = (D_perp - D_par) (I - bhat bhat) splits into the
+// isotropic edge EMF D_par J above and a correction from the cells: J_c, the mean of the
+// four edge currents of each kind of the cell, gives the cell EMF W J_c, and each edge
+// takes the volume-weighted mean of the cell EMF of its four cells,
+//   E_e = sum_c V_c (W J_c)_n / (4 V_e).
+// Then sum_e V_e J_e E_e = sum_c V_c J_c . W J_c >= 0, so the correction to A is
+// positive semi-definite in the inner product in which the isotropic part is symmetric,
+// and it adds the heating J_c . W J_c to the cells.
+
+//! Index of the component (a, b) of a symmetric tensor stored as (xx, yy, zz, yz, zx, xy)
+KOKKOS_FORCEINLINE_FUNCTION constexpr int Voigt(const int a, const int b) {
+  return (a == b) ? a : 6 - a - b;
+}
+
+//! Cell current J_n of cell c, a quarter of the sum of the dual curl of var_t over its
+//! four E_n edges at offsets 0, dp, dq and dp + dq
+template <int n, typename var_t, typename Coords_t, typename View_t, typename Idx_t,
+          typename Off_t>
+KOKKOS_FORCEINLINE_FUNCTION Real CellCurrent(const Coords_t &coords, const Index3 &c,
+                                             const View_t &pv, const Idx_t ci,
+                                             const Off_t dp, const Off_t dq) {
+  using DiscreteOperators::DualCurl;
+  const Index3 op = KJI(dp);
+  const Index3 oq = KJI(dq);
+  return 0.25 * (DualCurl<n, var_t>(coords, c, pv, ci, dp, dq) +
+                 DualCurl<n, var_t>(coords, c + op, pv, ci + dp, dp, dq) +
+                 DualCurl<n, var_t>(coords, c + oq, pv, ci + dq, dp, dq) +
+                 DualCurl<n, var_t>(coords, c + op + oq, pv, ci + dp + dq, dp, dq));
+}
+
+//! Set the cell EMF W J_c of the face field in_t of md_in in the cells of md_coef and
+//! one cell beyond, which the edges of the interior need. W is ccbulk::Deta_aniso of
+//! md_coef, set over the whole block by FillResistivity.
+template <typename in_t>
+void SetAnisoCellEMF(MeshData<Real> *md_in, MeshData<Real> *md_coef) {
+  using w = ccbulk::Deta_aniso;
+  using emf = ccbulk::aniso_resistive_emf;
+  auto vin = riot::MakePack<in_t>(md_in);
+  auto vc = riot::MakePack<w, emf>(md_coef);
+  if (vin.GetNBlocks() == 0) return;
+  using lt = RiotUtils::LoopType<LoopConstraint::DifferentMemSpaces>;
+  auto idx_space =
+      lt::GetIndexSpace(IndexDomain::interior, 1, vin.GetNBlocks(), md_in, TE::CC);
+  const auto d1 = idx_space.GetDelta(X1DIR);
+  const auto d2 = idx_space.GetDelta(X2DIR);
+  const auto d3 = idx_space.GetDelta(X3DIR);
+  RiotLoop::outer(
+      idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
+        auto &coords = vin.GetCoordinates(b);
+        auto pv = RiotLoop::make_pack_view(idx_range, vin);
+        auto pc = RiotLoop::make_pack_view(idx_range, vc);
+        RiotLoop::inner(idx_range, [&](const auto c) {
+          const Index3 cc(idx_range.GetKJI(c));
+          const Real j[3] = {CellCurrent<0, in_t>(coords, cc, pv, c, d2, d3),
+                             CellCurrent<1, in_t>(coords, cc, pv, c, d3, d1),
+                             CellCurrent<2, in_t>(coords, cc, pv, c, d1, d2)};
+          for (int a = 0; a < 3; ++a) {
+            pc(emf(a), c) = pc(w(Voigt(a, 0)), c) * j[0] + pc(w(Voigt(a, 1)), c) * j[1] +
+                            pc(w(Voigt(a, 2)), c) * j[2];
+          }
+        });
+      });
+}
+
+//! Correction EMF of the E_n edge e of cell c, the mean of the cell EMF emf_n of the
+//! four cells sharing it weighted by their volumes, with dp and dq the transverse unit
+//! offsets
+template <typename Coords_t, typename View_t, typename Idx_t, typename Off_t>
+KOKKOS_FORCEINLINE_FUNCTION Real EdgeAnisoEMF(const Coords_t &coords, const Index3 &c,
+                                              const View_t &emf_n, const Idx_t e,
+                                              const Off_t dp, const Off_t dq) {
+  const Index3 op = KJI(dp);
+  const Index3 oq = KJI(dq);
+  const Real vol = DiscreteOperators::EdgeControlVolume(coords, c, dp, dq);
+  const Real sum = Measure<TE::CC>(coords, c) * emf_n(e) +
+                   Measure<TE::CC>(coords, c - op) * emf_n(e - dp) +
+                   Measure<TE::CC>(coords, c - oq) * emf_n(e - dq) +
+                   Measure<TE::CC>(coords, c - op - oq) * emf_n(e - dp - dq);
+  return (vol > 0.0) ? 0.25 * sum / vol : 0.0;
+}
+
+//! Add the correction EMF to the E_n edge fluxes of out_t
+template <int n, typename out_t, typename PackC_t, typename PackOut_t>
+void AddAnisoEMFDir(MeshData<Real> *md, const PackC_t &vc, const PackOut_t &vout) {
+  using lt = RiotUtils::LoopType<LoopConstraint::DifferentMemSpaces>;
+  auto idx_space =
+      lt::GetIndexSpace(IndexDomain::interior, 0, vc.GetNBlocks(), md, EdgeTE(n), TE::CC);
+  const auto dp = idx_space.GetDelta(Dir((n + 1) % 3));
+  const auto dq = idx_space.GetDelta(Dir((n + 2) % 3));
+  RiotLoop::outer(
+      idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
+        auto &coords = vc.GetCoordinates(b);
+        auto emf_n = RiotLoop::make_var_view(idx_range, vc, TE::CC,
+                                             ccbulk::aniso_resistive_emf(n));
+        auto fv = RiotLoop::make_flux_pack_view(idx_range, vout);
+        RiotLoop::inner(idx_range, [&](const auto e) {
+          fv(EdgeTE(n), out_t(), e) +=
+              EdgeAnisoEMF(coords, Index3(idx_range.GetKJI(e)), emf_n, e, dp, dq);
+        });
+      });
+}
+
+//! Add the correction EMF, from the cell EMF of md_coef (SetAnisoCellEMF), to the edge
+//! fluxes of out_t of md_out
+template <typename out_t>
+void AddAnisoEMF(MeshData<Real> *md_coef, MeshData<Real> *md_out) {
+  using parthenon::PDOpt;
+  auto vc = riot::MakePack<ccbulk::aniso_resistive_emf>(md_coef);
+  auto vout = riot::MakePack<out_t>(md_out, std::vector<int>{},
+                                    std::set<PDOpt>{PDOpt::WithFluxes});
+  if (vc.GetNBlocks() == 0) return;
+  AddAnisoEMFDir<0, out_t>(md_coef, vc, vout);
+  AddAnisoEMFDir<1, out_t>(md_coef, vc, vout);
+  AddAnisoEMFDir<2, out_t>(md_coef, vc, vout);
+}
+
+//! Add the Poynting flux of the correction EMF to the F_d energy fluxes, formed from
+//! the edge EMF and the cell field as in SetPoyntingFluxDir
+template <int d, typename in_t, typename PackIn_t, typename PackC_t, typename PackOut_t>
+void AddAnisoPoyntingFluxDir(MeshData<Real> *md, const PackIn_t &vin, const PackC_t &vc,
+                             const PackOut_t &vout) {
+  constexpr int p = (d + 1) % 3;
+  constexpr int q = (d + 2) % 3;
+  using emf = ccbulk::aniso_resistive_emf;
+
+  using lt = RiotUtils::LoopType<LoopConstraint::DifferentMemSpaces>;
+  auto idx_space = lt::GetIndexSpace(IndexDomain::interior, 0, vin.GetNBlocks(), md,
+                                     FaceTE(d), TE::CC);
+  const auto dd = idx_space.GetDelta(Dir(d));
+  const auto dp = idx_space.GetDelta(Dir(p));
+  const auto dq = idx_space.GetDelta(Dir(q));
+  RiotLoop::outer(
+      idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
+        auto &coords = vin.GetCoordinates(b);
+        auto pv = RiotLoop::make_pack_view(idx_range, vin);
+        auto emf_p = RiotLoop::make_var_view(idx_range, vc, TE::CC, emf(p));
+        auto emf_q = RiotLoop::make_var_view(idx_range, vc, TE::CC, emf(q));
+        RiotLoop::inner(idx_range, [&](const auto f) {
+          const Index3 c(idx_range.GetKJI(f));
+          const Index3 cm = c - KJI(dd);
+          const Real e_p =
+              0.5 * (EdgeAnisoEMF(coords, c, emf_p, f, dq, dd) +
+                     EdgeAnisoEMF(coords, c + KJI(dq), emf_p, f + dq, dq, dd));
+          const Real e_q =
+              0.5 * (EdgeAnisoEMF(coords, c, emf_q, f, dd, dp) +
+                     EdgeAnisoEMF(coords, c + KJI(dp), emf_q, f + dp, dd, dp));
+          const Real b_p = 0.5 * (CellComponent<p, in_t>(coords, c, pv, f, dp) +
+                                  CellComponent<p, in_t>(coords, cm, pv, f - dd, dp));
+          const Real b_q = 0.5 * (CellComponent<q, in_t>(coords, c, pv, f, dq) +
+                                  CellComponent<q, in_t>(coords, cm, pv, f - dd, dq));
+          vout.flux(b, Dir(d), ccbulk::total_material_energy(), c.k, c.j, c.i) +=
+              e_p * b_q - e_q * b_p;
+        });
+      });
+}
+
+//! Add the Poynting flux of the correction EMF of the face field in_t of md_in to the
+//! energy fluxes of md_out, with the cell EMF from md_out
+template <typename in_t>
+void AddAnisoPoyntingFlux(MeshData<Real> *md_in, MeshData<Real> *md_out) {
+  using parthenon::PDOpt;
+  auto vin = riot::MakePack<in_t>(md_in);
+  auto vc = riot::MakePack<ccbulk::aniso_resistive_emf>(md_out);
+  auto vout = riot::MakePack<ccbulk::total_material_energy>(
+      md_out, std::vector<int>{}, std::set<PDOpt>{PDOpt::WithFluxes});
+  if (vin.GetNBlocks() == 0) return;
+  const int ndim = md_in->GetMeshPointer()->ndim;
+  AddAnisoPoyntingFluxDir<0, in_t>(md_in, vin, vc, vout);
+  if (ndim > 1) AddAnisoPoyntingFluxDir<1, in_t>(md_in, vin, vc, vout);
+  if (ndim > 2) AddAnisoPoyntingFluxDir<2, in_t>(md_in, vin, vc, vout);
+}
+
+//! The EMF of A, eta curl md, in the edge fluxes of md. With the braginskii model, the
+//! leaf grid of the outer solver adds the anisotropic correction. The multigrid
+//! preconditioner, whose levels hold only the restricted D_par, keeps the isotropic
+//! operator.
 TaskStatus SetResistiveOperatorEMF(std::shared_ptr<MeshData<Real>> &md_mat,
                                    std::shared_ptr<MeshData<Real>> &md) {
   SetResistiveEMF<false, rbfield, rbfield>(md.get(), md.get(), md_mat.get());
+  auto &pkg = md->GetMeshPointer()->packages.Get("resistivity");
+  if (pkg->Param<bool>("anisotropic") && !md_mat->grid.IsMultigrid()) {
+    SetAnisoCellEMF<rbfield>(md.get(), md_mat.get());
+    AddAnisoEMF<rbfield>(md_mat.get(), md.get());
+  }
   return TaskStatus::complete;
 }
 
@@ -229,22 +412,34 @@ KOKKOS_FORCEINLINE_FUNCTION Real EdgeOhmicHeating(const Coords_t &coords, const 
 //! \fn  TaskStatus Resistivity::AddResistiveFluxes
 //! \brief Add the explicit resistive EMF eta J to the edge fluxes of bfield, after
 //!        CalculateCornerEMF has filled them with the ideal EMF, and the Poynting flux
-//!        eta J x B to the energy fluxes
+//!        eta J x B to the energy fluxes, with the anisotropic correction of the
+//!        braginskii model
 TaskStatus AddResistiveFluxes(MeshData<Real> *md) {
   if (md->NumBlocks() == 0) return TaskStatus::complete;
   FillResistivity(md);
   SetResistiveEMF<true, ffbulk::bfield, ffbulk::bfield>(md, md, md);
   SetPoyntingFlux<true, ffbulk::bfield>(md, md);
+  if (md->GetMeshPointer()->packages.Get("resistivity")->Param<bool>("anisotropic")) {
+    SetAnisoCellEMF<ffbulk::bfield>(md, md);
+    AddAnisoEMF<ffbulk::bfield>(md, md);
+    AddAnisoPoyntingFlux<ffbulk::bfield>(md, md);
+  }
   return TaskStatus::complete;
 }
 
 //----------------------------------------------------------------------------------------
 //! \fn  TaskStatus Resistivity::SetImplicitResistiveFluxes
 //! \brief Set the bfield edge fluxes to the resistive EMF of the solution B* of the
-//!        implicit solve, and the energy fluxes to its Poynting flux
+//!        implicit solve, and the energy fluxes to its Poynting flux, with the
+//!        anisotropic correction of the braginskii model
 TaskStatus SetImplicitResistiveFluxes(MeshData<Real> *md_u, MeshData<Real> *md_base) {
   SetResistiveEMF<false, rbfield, ffbulk::bfield>(md_u, md_base, md_base);
   SetPoyntingFlux<false, rbfield>(md_u, md_base);
+  if (md_u->GetMeshPointer()->packages.Get("resistivity")->Param<bool>("anisotropic")) {
+    SetAnisoCellEMF<rbfield>(md_u, md_base);
+    AddAnisoEMF<ffbulk::bfield>(md_base, md_base);
+    AddAnisoPoyntingFlux<rbfield>(md_u, md_base);
+  }
   return TaskStatus::complete;
 }
 
@@ -320,13 +515,49 @@ TaskStatus UpdateResistiveEnergy(MeshData<Real> *md, const Real dt) {
   return TaskStatus::complete;
 }
 
+namespace {
+//! Add the heating J_c . W J_c of the anisotropic correction to the electron energy
+//! source, which summed with the cell volumes is sum_e V_e J_e E_e of the correction EMF
+void AddAnisoOhmicHeating(MeshData<Real> *md, MeshData<Real> *dudt) {
+  using eint = ccbulk::electron_internal_energy;
+  using bf = ffbulk::bfield;
+  using w = ccbulk::Deta_aniso;
+  auto v = riot::MakePack<bf, w>(md);
+  auto dv = riot::MakePack<eint>(dudt);
+  if (v.GetNBlocks() == 0) return;
+  using lt = RiotUtils::LoopType<LoopConstraint::DifferentMemSpaces>;
+  auto idx_space =
+      lt::GetIndexSpace(IndexDomain::interior, 0, v.GetNBlocks(), md, TE::CC);
+  const auto d1 = idx_space.GetDelta(X1DIR);
+  const auto d2 = idx_space.GetDelta(X2DIR);
+  const auto d3 = idx_space.GetDelta(X3DIR);
+  RiotLoop::outer(
+      idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
+        auto &coords = v.GetCoordinates(b);
+        auto pv = RiotLoop::make_pack_view(idx_range, v);
+        auto pdv = RiotLoop::make_pack_view(idx_range, dv);
+        RiotLoop::inner(idx_range, [&](const auto c) {
+          const Index3 cc(idx_range.GetKJI(c));
+          const Real j0 = CellCurrent<0, bf>(coords, cc, pv, c, d2, d3);
+          const Real j1 = CellCurrent<1, bf>(coords, cc, pv, c, d3, d1);
+          const Real j2 = CellCurrent<2, bf>(coords, cc, pv, c, d1, d2);
+          pdv(eint(), c) +=
+              pv(w(0), c) * j0 * j0 + pv(w(1), c) * j1 * j1 + pv(w(2), c) * j2 * j2 +
+              2.0 *
+                  (pv(w(3), c) * j1 * j2 + pv(w(4), c) * j2 * j0 + pv(w(5), c) * j0 * j1);
+        });
+      });
+}
+} // namespace
+
 //----------------------------------------------------------------------------------------
 //! \fn  TaskStatus Resistivity::AddOhmicHeating
 //! \brief The Ohmic heating of the explicit EMF as an electron energy source in dudt,
 //!        sum_n 1/4 sum_e eta_e J_e^2 over the four E_n edges of each cell. Summed with
 //!        the cell volumes, this is sum_e V_e J_e E_e over the edges, the loss of the
 //!        magnetic energy of the faces, with V_e the mean volume of the four cells. Uses
-//!        the edge eta that AddResistiveFluxes fills.
+//!        the edge eta that AddResistiveFluxes fills. The braginskii model adds the
+//!        heating of its anisotropic correction.
 TaskStatus AddOhmicHeating(MeshData<Real> *md, MeshData<Real> *dudt) {
   using eint = ccbulk::electron_internal_energy;
   using bf = ffbulk::bfield;
@@ -351,6 +582,9 @@ TaskStatus AddOhmicHeating(MeshData<Real> *md, MeshData<Real> *dudt) {
                   EdgeOhmicHeating<2, bf>(coords, cc, pv, c, d1, d2);
         });
       });
+  if (md->GetMeshPointer()->packages.Get("resistivity")->Param<bool>("anisotropic")) {
+    AddAnisoOhmicHeating(md, dudt);
+  }
   return TaskStatus::complete;
 }
 

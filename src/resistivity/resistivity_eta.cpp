@@ -31,6 +31,7 @@
 #include "riot_limits.hpp"
 #include "riot_utils/discrete_operators.hpp"
 #include "riot_utils/riot_loops.hpp"
+#include "transport_coefficients.hpp"
 #include "variables.hpp"
 
 namespace Resistivity {
@@ -98,38 +99,31 @@ void FillFaceEtaDir(MeshData<Real> *md, const Pack_t &v) {
                         [&](const auto f) { eta_f(f) = 0.5 * (eta(f) + eta(f - dd)); });
       });
 }
-} // namespace
 
-//----------------------------------------------------------------------------------------
-//! \fn  void Resistivity::FillCellResistivity
-//! \brief Set eta in the cells of domain from the state
-void FillCellResistivity(MeshData<Real> *md, const IndexDomain domain) {
+//! \brief The Spitzer diffusivity, or with anisotropic the Braginskii tensor diffusivity,
+//!        in the cells of domain. The volume fraction weighted inverse diffusivities of
+//!        the materials are summed (in parallel, so a conducting material shorts out the
+//!        cell), with the Coulomb logarithm and floors of the ionization package. With
+//!        anisotropic, the parallel and perpendicular conductivities, 1 / (alpha_par D)
+//!        and 1 / (alpha_perp D) with D = DiffusivityScale and alpha the Davies et al.
+//!        fits at the Hall parameter of each material, are summed separately, since they
+//!        share the axis bhat. Deta holds D_par, and Deta_aniso the positive
+//!        semi-definite (D_perp - D_par) (I - bhat bhat), with D_perp >= D_par and bhat
+//!        the direction of the cell field, taken as zero at B = 0, where the Hall
+//!        parameter, and so D_perp - D_par, vanishes. The cross-field (wedge)
+//!        resistivity is left out. Deta_aniso and the field are only viewed with
+//!        anisotropic, since Deta_aniso is only registered then.
+template <bool anisotropic>
+void FillPlasmaResistivity(MeshData<Real> *md, const IndexDomain domain) {
   namespace ccmat = cell_variables::cell_averaged::mat;
   namespace cm = cell_variables::material_averaged;
+  using lt = RiotUtils::LoopType<>;
+  using w = ccbulk::Deta_aniso;
   auto pm = md->GetMeshPointer();
   auto &pkg = pm->packages.Get("resistivity");
-  using lt = RiotUtils::LoopType<>;
-
-  if (pkg->Param<std::string>("model") != "spitzer") {
-    auto v = riot::MakePack<ccbulk::rho, ccbulk::Deta>(md);
-    if (v.GetNBlocks() == 0) return;
-    const auto model = pkg->Param<PowerLaw>("power_law");
-    auto idx_space = lt::GetIndexSpace(domain, 0, v.GetNBlocks(), md, TE::CC);
-    RiotLoop::outer(
-        idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
-          auto rho = RiotLoop::make_var_view(idx_range, v, ccbulk::rho());
-          auto eta = RiotLoop::make_var_view(idx_range, v, ccbulk::Deta());
-          RiotLoop::inner(idx_range, [&](const auto c) { eta(c) = model(rho(c)); });
-        });
-    return;
-  }
-
-  // Spitzer: sum the volume fraction weighted inverse diffusivities of the materials (in
-  // parallel, so a conducting material shorts out the cell), with the Coulomb logarithm
-  // and floors of the ionization package
-  auto v =
-      riot::MakePack<ccmat::rho, cm::rho, ccmat::volume_fraction, cm::ionization_zbar,
-                     ccbulk::electron_temperature, ccbulk::temperature, ccbulk::Deta>(md);
+  auto v = riot::MakePack<ccmat::rho, cm::rho, ccmat::volume_fraction,
+                          cm::ionization_zbar, ccbulk::electron_temperature,
+                          ccbulk::temperature, ccbulk::Deta, ccbulk::bfield, w>(md);
   if (v.GetNBlocks() == 0) return;
   const auto model = pkg->Param<Spitzer>("spitzer");
   auto &ionization = pm->packages.Get("ionization");
@@ -152,6 +146,18 @@ void FillCellResistivity(MeshData<Real> *md, const IndexDomain domain) {
         auto inv_diff = RiotLoop::make_var_view(idx_range, v, ccbulk::Deta());
         auto tele = RiotLoop::make_var_view(idx_range, v, ccbulk::electron_temperature());
         auto tion = RiotLoop::make_var_view(idx_range, v, ccbulk::temperature());
+        auto aniso_view = [&](const auto var) {
+          if constexpr (anisotropic) {
+            return RiotLoop::make_var_view(idx_range, v, var);
+          } else {
+            return inv_diff;
+          }
+        };
+        // With anisotropic, the perpendicular sum goes in the xx component of Deta_aniso
+        auto inv_diff_perp = aniso_view(w(0));
+        auto bx = aniso_view(ccbulk::bfield(0));
+        auto by = aniso_view(ccbulk::bfield(1));
+        auto bz = aniso_view(ccbulk::bfield(2));
         for (int m = 0; m < nmat; ++m) {
           auto rhom = RiotLoop::make_var_view(idx_range, v, cm::rho(m));
           auto fvm = RiotLoop::make_var_view(idx_range, v, ccmat::volume_fraction(m));
@@ -165,13 +171,79 @@ void FillCellResistivity(MeshData<Real> *md, const IndexDomain domain) {
                 tele(kji), tion(kji), zbar * ni, ni, mi, zbar, log_kind);
             const Real inv_diff_m =
                 fvm(kji) * SpitzerInverseDiffusivity(tele(kji), zbar, clog);
-            inv_diff(kji) = (m == 0) ? inv_diff_m : inv_diff(kji) + inv_diff_m;
+            if constexpr (anisotropic) {
+              const Real bmag = std::sqrt(SQR(bx(kji)) + SQR(by(kji)) + SQR(bz(kji)));
+              const Real tau =
+                  Transport::ElectronCollisionTime(zbar * ni, tele(kji), zbar, clog);
+              const auto alpha =
+                  Transport::DaviesResistivity(zbar, Transport::HallParameter(bmag, tau));
+              const Real par = inv_diff_m / alpha.par;
+              const Real perp = inv_diff_m / alpha.perp;
+              inv_diff(kji) = (m == 0) ? par : inv_diff(kji) + par;
+              inv_diff_perp(kji) = (m == 0) ? perp : inv_diff_perp(kji) + perp;
+            } else {
+              inv_diff(kji) = (m == 0) ? inv_diff_m : inv_diff(kji) + inv_diff_m;
+            }
           });
           idx_range.TeamBarrier();
         }
-        RiotLoop::inner(idx_range,
-                        [&](const auto kji) { inv_diff(kji) = model(inv_diff(kji)); });
+        if constexpr (anisotropic) {
+          auto wyy = aniso_view(w(1));
+          auto wzz = aniso_view(w(2));
+          auto wyz = aniso_view(w(3));
+          auto wzx = aniso_view(w(4));
+          auto wxy = aniso_view(w(5));
+          RiotLoop::inner(idx_range, [&](const auto kji) {
+            const Real d_par = model(inv_diff(kji));
+            const Real d_aniso = model(inv_diff_perp(kji)) - d_par;
+            // bhat is bounded, so the round-off d_aniso at B = 0 cannot overflow
+            const Real bmag = std::sqrt(SQR(bx(kji)) + SQR(by(kji)) + SQR(bz(kji)));
+            const Real inv_bmag = bmag > 0.0 ? 1.0 / bmag : 0.0;
+            const Real bh[3] = {bx(kji) * inv_bmag, by(kji) * inv_bmag,
+                                bz(kji) * inv_bmag};
+            inv_diff(kji) = d_par;
+            inv_diff_perp(kji) = d_aniso * (1.0 - bh[0] * bh[0]);
+            wyy(kji) = d_aniso * (1.0 - bh[1] * bh[1]);
+            wzz(kji) = d_aniso * (1.0 - bh[2] * bh[2]);
+            wyz(kji) = -d_aniso * bh[1] * bh[2];
+            wzx(kji) = -d_aniso * bh[2] * bh[0];
+            wxy(kji) = -d_aniso * bh[0] * bh[1];
+          });
+        } else {
+          RiotLoop::inner(idx_range,
+                          [&](const auto kji) { inv_diff(kji) = model(inv_diff(kji)); });
+        }
       });
+}
+} // namespace
+
+//----------------------------------------------------------------------------------------
+//! \fn  void Resistivity::FillCellResistivity
+//! \brief Set eta in the cells of domain from the state
+void FillCellResistivity(MeshData<Real> *md, const IndexDomain domain) {
+  auto pm = md->GetMeshPointer();
+  auto &pkg = pm->packages.Get("resistivity");
+  using lt = RiotUtils::LoopType<>;
+
+  if (!pkg->Param<bool>("plasma")) {
+    auto v = riot::MakePack<ccbulk::rho, ccbulk::Deta>(md);
+    if (v.GetNBlocks() == 0) return;
+    const auto model = pkg->Param<PowerLaw>("power_law");
+    auto idx_space = lt::GetIndexSpace(domain, 0, v.GetNBlocks(), md, TE::CC);
+    RiotLoop::outer(
+        idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
+          auto rho = RiotLoop::make_var_view(idx_range, v, ccbulk::rho());
+          auto eta = RiotLoop::make_var_view(idx_range, v, ccbulk::Deta());
+          RiotLoop::inner(idx_range, [&](const auto c) { eta(c) = model(rho(c)); });
+        });
+    return;
+  }
+
+  if (pkg->Param<bool>("anisotropic")) {
+    FillPlasmaResistivity<true>(md, domain);
+  } else {
+    FillPlasmaResistivity<false>(md, domain);
+  }
 }
 
 //----------------------------------------------------------------------------------------
