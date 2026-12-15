@@ -57,8 +57,8 @@ TaskStatus FillResistivity(MeshData<Real> *md);
 TaskStatus AddResistiveFluxes(MeshData<Real> *md);
 TaskStatus CopyBToResistiveSolve(MeshData<Real> *md_base, MeshData<Real> *md_u,
                                  MeshData<Real> *md_rhs);
-TaskStatus SetSeebeckEMF(MeshData<Real> *md_base, MeshData<Real> *md_rhs);
-TaskStatus AddSeebeckRHS(MeshData<Real> *md_rhs, const Real dt);
+TaskStatus SetSourceEMF(MeshData<Real> *md_base, MeshData<Real> *md_rhs);
+TaskStatus AddSourceRHS(MeshData<Real> *md_rhs, const Real dt);
 TaskStatus SetPeltierCellFlux(MeshData<Real> *md);
 TaskStatus SetImplicitResistiveFluxes(MeshData<Real> *md_u, MeshData<Real> *md_base);
 TaskStatus UpdateResistiveEnergy(MeshData<Real> *md, const Real dt);

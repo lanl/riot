@@ -17,6 +17,8 @@
 // of the implicit step (resistivity_equation.hpp): its action, built from that EMF, and
 // its diagonal.
 
+#include <algorithm>
+#include <cmath>
 #include <memory>
 #include <set>
 #include <type_traits>
@@ -32,6 +34,7 @@
 #include "riot_utils/discrete_operators.hpp"
 #include "riot_utils/riot_loops.hpp"
 #include "riot_utils/riot_utils.hpp"
+#include "transport_coefficients.hpp"
 #include "variables.hpp"
 
 namespace GeneralizedOhm {
@@ -422,6 +425,162 @@ void SetSeebeckCellEMF(MeshData<Real> *md) {
       });
 }
 
+//----------------------------------------------------------------------------------------
+// Biermann battery
+//
+// The EMF -chi k_B T_e grad ln n_e, the electron pressure EMF -chi grad p_e / n_e less
+// the gradient -chi k_B grad T_e, which generates no field. With T_e and n_e of the start
+// of the step it is a source, independent of B. It is set on the edges from T_e and
+// ln n_e on the nodes, the means over the cells sharing each node: on the edge from node
+// a to node b, of length L,
+//   L E = -chi k_B (T_a + T_b) / 2 (ln n_b - ln n_a),
+// so its circulation around a face telescopes, and the field it generates vanishes to
+// round-off when T_e is uniform, when n_e is uniform, or when T_e is affine in ln n_e.
+
+//! T_e and ln n_e (n_e floored at ne_floor) at the node (k, j, i) of block b, the means
+//! over the cells below it along each active direction
+template <typename Pack_t>
+KOKKOS_FORCEINLINE_FUNCTION void
+NodeBiermannState(const Pack_t &v, const int b, const int k, const int j, const int i,
+                  const int ndim, const Real ne_floor, Real &tele, Real &log_ne) {
+  using te = ccbulk::electron_temperature;
+  using ne = ccbulk::electron_number_density;
+  const int nk = (ndim > 2) ? 2 : 1;
+  const int nj = (ndim > 1) ? 2 : 1;
+  tele = 0.0;
+  log_ne = 0.0;
+  for (int ok = 0; ok < nk; ++ok) {
+    for (int oj = 0; oj < nj; ++oj) {
+      for (int oi = 0; oi < 2; ++oi) {
+        tele += v(b, te(), k - ok, j - oj, i - oi);
+        log_ne += std::log(std::max(v(b, ne(), k - ok, j - oj, i - oi), ne_floor));
+      }
+    }
+  }
+  const Real w = 1.0 / (2 * nj * nk);
+  tele *= w;
+  log_ne *= w;
+}
+
+//! Biermann EMF of the E_n edge c of block b, zero along inactive directions and on
+//! edges of zero length (the cylindrical axis)
+template <int n, typename Coords_t, typename Pack_t>
+KOKKOS_FORCEINLINE_FUNCTION Real EdgeBiermannEMF(const Coords_t &coords, const Pack_t &v,
+                                                 const int b, const Index3 &c,
+                                                 const int ndim, const Real ne_floor) {
+  constexpr Real chi_kb = Transport::chi * Ionization::CouplingModelConstants::kberg;
+  const Real len = Measure<EdgeTE(n)>(coords, c);
+  if (n >= ndim || len <= 0.0) return 0.0;
+  Real ta, la, tb, lb;
+  NodeBiermannState(v, b, c.k, c.j, c.i, ndim, ne_floor, ta, la);
+  NodeBiermannState(v, b, c.k + (n == 2), c.j + (n == 1), c.i + (n == 0), ndim, ne_floor,
+                    tb, lb);
+  return -chi_kb * 0.5 * (ta + tb) * (lb - la) / len;
+}
+
+//! The electron number density floor of the logarithm, that of the ion number density
+//! and charge state of the ionization package
+Real BiermannDensityFloor(MeshData<Real> *md) {
+  auto &ionization = md->GetMeshPointer()->packages.Get("ionization");
+  return ionization->Param<Real>("zbar_floor") *
+         ionization->Param<Real>("ion_number_density_floor");
+}
+
+//! Set (or add, if add) the Biermann EMF of T_e and n_e of md_base to the E_n edge
+//! fluxes of out_t
+template <int n, bool add, typename out_t, typename Pack_t, typename PackOut_t>
+void SetBiermannEMFDir(MeshData<Real> *md, const Pack_t &v, const PackOut_t &vout,
+                       const Real ne_floor) {
+  const int ndim = md->GetMeshPointer()->ndim;
+  using lt = RiotUtils::LoopType<LoopConstraint::DifferentMemSpaces>;
+  auto idx_space =
+      lt::GetIndexSpace(IndexDomain::interior, 0, v.GetNBlocks(), md, EdgeTE(n), TE::CC);
+  RiotLoop::outer(
+      idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
+        auto &coords = v.GetCoordinates(b);
+        auto fv = RiotLoop::make_flux_pack_view(idx_range, vout);
+        RiotLoop::inner(idx_range, [&](const auto e) {
+          const Real emf = EdgeBiermannEMF<n>(coords, v, b, Index3(idx_range.GetKJI(e)),
+                                              ndim, ne_floor);
+          if constexpr (add) {
+            fv(EdgeTE(n), out_t(), e) += emf;
+          } else {
+            fv(EdgeTE(n), out_t(), e) = emf;
+          }
+        });
+      });
+}
+
+//! Set (or add) the Biermann EMF of md_base to the edge fluxes of out_t of md_out
+template <bool add, typename out_t>
+void SetBiermannEMF(MeshData<Real> *md_base, MeshData<Real> *md_out) {
+  using parthenon::PDOpt;
+  auto v = riot::MakePack<ccbulk::electron_temperature, ccbulk::electron_number_density>(
+      md_base);
+  auto vout = riot::MakePack<out_t>(md_out, std::vector<int>{},
+                                    std::set<PDOpt>{PDOpt::WithFluxes});
+  if (v.GetNBlocks() == 0) return;
+  const Real ne_floor = BiermannDensityFloor(md_base);
+  SetBiermannEMFDir<0, add, out_t>(md_base, v, vout, ne_floor);
+  SetBiermannEMFDir<1, add, out_t>(md_base, v, vout, ne_floor);
+  SetBiermannEMFDir<2, add, out_t>(md_base, v, vout, ne_floor);
+}
+
+//! Add the Poynting flux of the Biermann EMF to the F_d energy fluxes, formed from the
+//! edge EMF and the cell field as in SetPoyntingFluxDir
+template <int d, typename in_t, typename PackIn_t, typename Pack_t, typename PackOut_t>
+void AddBiermannPoyntingFluxDir(MeshData<Real> *md, const PackIn_t &vin, const Pack_t &v,
+                                const PackOut_t &vout, const Real ne_floor) {
+  constexpr int p = (d + 1) % 3;
+  constexpr int q = (d + 2) % 3;
+  const int ndim = md->GetMeshPointer()->ndim;
+  using lt = RiotUtils::LoopType<LoopConstraint::DifferentMemSpaces>;
+  auto idx_space = lt::GetIndexSpace(IndexDomain::interior, 0, vin.GetNBlocks(), md,
+                                     FaceTE(d), TE::CC);
+  const auto dd = idx_space.GetDelta(Dir(d));
+  const auto dp = idx_space.GetDelta(Dir(p));
+  const auto dq = idx_space.GetDelta(Dir(q));
+  RiotLoop::outer(
+      idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
+        auto &coords = vin.GetCoordinates(b);
+        auto pv = RiotLoop::make_pack_view(idx_range, vin);
+        RiotLoop::inner(idx_range, [&](const auto f) {
+          const Index3 c(idx_range.GetKJI(f));
+          const Index3 cm = c - KJI(dd);
+          const Real e_p =
+              0.5 * (EdgeBiermannEMF<p>(coords, v, b, c, ndim, ne_floor) +
+                     EdgeBiermannEMF<p>(coords, v, b, c + KJI(dq), ndim, ne_floor));
+          const Real e_q =
+              0.5 * (EdgeBiermannEMF<q>(coords, v, b, c, ndim, ne_floor) +
+                     EdgeBiermannEMF<q>(coords, v, b, c + KJI(dp), ndim, ne_floor));
+          const Real b_p = 0.5 * (CellComponent<p, in_t>(coords, c, pv, f, dp) +
+                                  CellComponent<p, in_t>(coords, cm, pv, f - dd, dp));
+          const Real b_q = 0.5 * (CellComponent<q, in_t>(coords, c, pv, f, dq) +
+                                  CellComponent<q, in_t>(coords, cm, pv, f - dd, dq));
+          vout.flux(b, Dir(d), ccbulk::total_material_energy(), c.k, c.j, c.i) +=
+              e_p * b_q - e_q * b_p;
+        });
+      });
+}
+
+//! Add the Poynting flux of the Biermann EMF of md_out, with the cell field of the face
+//! field in_t of md_in, to the energy fluxes of md_out
+template <typename in_t>
+void AddBiermannPoyntingFlux(MeshData<Real> *md_in, MeshData<Real> *md_out) {
+  using parthenon::PDOpt;
+  auto vin = riot::MakePack<in_t>(md_in);
+  auto v = riot::MakePack<ccbulk::electron_temperature, ccbulk::electron_number_density>(
+      md_out);
+  auto vout = riot::MakePack<ccbulk::total_material_energy>(
+      md_out, std::vector<int>{}, std::set<PDOpt>{PDOpt::WithFluxes});
+  if (vin.GetNBlocks() == 0) return;
+  const Real ne_floor = BiermannDensityFloor(md_out);
+  const int ndim = md_in->GetMeshPointer()->ndim;
+  AddBiermannPoyntingFluxDir<0, in_t>(md_in, vin, v, vout, ne_floor);
+  if (ndim > 1) AddBiermannPoyntingFluxDir<1, in_t>(md_in, vin, v, vout, ne_floor);
+  if (ndim > 2) AddBiermannPoyntingFluxDir<2, in_t>(md_in, vin, v, vout, ne_floor);
+}
+
 //! rhs -= dt curl E on the F_d faces, with E the edge fluxes of rhs
 template <int d, typename Pack_t>
 void SubtractCurlDir(MeshData<Real> *md, const Pack_t &v, const Real dt) {
@@ -518,8 +677,8 @@ TaskStatus AddResistiveFluxes(MeshData<Real> *md) {
 //! \fn  TaskStatus GeneralizedOhm::SetImplicitResistiveFluxes
 //! \brief Set the bfield edge fluxes to the resistive EMF of the solution B* of the
 //!        implicit solve, and the energy fluxes to its Poynting flux, with the
-//!        anisotropic correction of the braginskii model and the Seebeck EMF of the
-//!        thermoelectric coupling
+//!        anisotropic correction of the braginskii model, the Seebeck EMF of the
+//!        thermoelectric coupling and the Biermann EMF
 TaskStatus SetImplicitResistiveFluxes(MeshData<Real> *md_u, MeshData<Real> *md_base) {
   SetResistiveEMF<false, rbfield, ffbulk::bfield>(md_u, md_base, md_base);
   SetPoyntingFlux<false, rbfield>(md_u, md_base);
@@ -527,6 +686,10 @@ TaskStatus SetImplicitResistiveFluxes(MeshData<Real> *md_u, MeshData<Real> *md_b
   if (pkg->Param<bool>("thermoelectric")) {
     CellToEdgeEMF<true, ccbulk::seebeck_emf, ffbulk::bfield>(md_base, md_base);
     AddCellEMFPoyntingFlux<ccbulk::seebeck_emf, rbfield>(md_u, md_base);
+  }
+  if (pkg->Param<bool>("biermann")) {
+    SetBiermannEMF<true, ffbulk::bfield>(md_base, md_base);
+    AddBiermannPoyntingFlux<rbfield>(md_u, md_base);
   }
   if (pkg->Param<bool>("anisotropic")) {
     SetAnisoCellEMF<rbfield>(md_u, md_base);
@@ -881,20 +1044,33 @@ void CopyFaceFieldDir(MeshData<Real> *md, const PackFrom_t &vfrom, const PackTo_
 } // namespace
 
 //----------------------------------------------------------------------------------------
-//! \fn  TaskStatus GeneralizedOhm::SetSeebeckEMF
-//! \brief Set the Seebeck EMF of T_e of md_base in its cells, and from them on the edges,
-//!        in the edge fluxes of the resistive solve field of md_rhs
-TaskStatus SetSeebeckEMF(MeshData<Real> *md_base, MeshData<Real> *md_rhs) {
-  SetSeebeckCellEMF(md_base);
-  CellToEdgeEMF<false, ccbulk::seebeck_emf, rbfield>(md_base, md_rhs);
+//! \fn  TaskStatus GeneralizedOhm::SetSourceEMF
+//! \brief Set the source EMF of the state of md_base, independent of B, in the edge
+//!        fluxes of the resistive solve field of md_rhs: the Seebeck EMF of the
+//!        thermoelectric coupling, set in the cells of md_base and from them on the
+//!        edges, and the Biermann EMF
+TaskStatus SetSourceEMF(MeshData<Real> *md_base, MeshData<Real> *md_rhs) {
+  auto &pkg = md_base->GetMeshPointer()->packages.Get("generalized_ohm");
+  const bool thermoelectric = pkg->Param<bool>("thermoelectric");
+  if (thermoelectric) {
+    SetSeebeckCellEMF(md_base);
+    CellToEdgeEMF<false, ccbulk::seebeck_emf, rbfield>(md_base, md_rhs);
+  }
+  if (pkg->Param<bool>("biermann")) {
+    if (thermoelectric) {
+      SetBiermannEMF<true, rbfield>(md_base, md_rhs);
+    } else {
+      SetBiermannEMF<false, rbfield>(md_base, md_rhs);
+    }
+  }
   return TaskStatus::complete;
 }
 
 //----------------------------------------------------------------------------------------
-//! \fn  TaskStatus GeneralizedOhm::AddSeebeckRHS
+//! \fn  TaskStatus GeneralizedOhm::AddSourceRHS
 //! \brief Subtract dt curl E from the right hand side B^n of the resistive solve, with E
-//!        the (flux corrected) Seebeck EMF in the edge fluxes of md_rhs (SetSeebeckEMF)
-TaskStatus AddSeebeckRHS(MeshData<Real> *md_rhs, const Real dt) {
+//!        the (flux corrected) source EMF in the edge fluxes of md_rhs (SetSourceEMF)
+TaskStatus AddSourceRHS(MeshData<Real> *md_rhs, const Real dt) {
   using parthenon::PDOpt;
   auto v = riot::MakePack<rbfield>(md_rhs, std::vector<int>{},
                                    std::set<PDOpt>{PDOpt::WithFluxes});

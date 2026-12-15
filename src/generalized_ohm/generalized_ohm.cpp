@@ -176,6 +176,14 @@ void InitializeResistivity(StateDescriptor *pkg, ParameterInput *pin) {
            pin->GetOrAddBoolean("generalized_ohm", "electron_conduction", false)),
       "generalized_ohm/thermoelectric needs the braginskii model, mode = implicit and "
       "electron_conduction = true");
+  // The Biermann battery EMF -chi k_B T_e grad ln n_e in the B solve
+  const bool biermann = pin->GetOrAddBoolean(
+      "generalized_ohm", "biermann", false,
+      "Biermann battery: the EMF of the electron pressure gradient in the B solve");
+  params.Add("biermann", biermann);
+  PARTHENON_REQUIRE_THROWS(
+      !biermann || (implicit && do_ionization),
+      "generalized_ohm/biermann needs mode = implicit and physics/ionization = true");
   params.Add("power_law", PowerLaw{eta, rho0, alpha, eta_min, eta_max});
   params.Add("spitzer", Spitzer{eta, eta_min, eta_max});
 
@@ -285,6 +293,7 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
   } else {
     params.Add("implicit", false);
     params.Add("thermoelectric", false);
+    params.Add("biermann", false);
   }
   // The resistive EMF of the hydro step
   const bool explicit_resistivity = resistivity && !params.Get<bool>("implicit");
@@ -333,8 +342,9 @@ Real resistivity_iterations(MeshData<Real> *md) {
 //!        resistivity_equation.hpp), then set the edge EMF to eta curl B* and update B^n
 //!        with constrained transport, B^{n+1} = B^n - dt curl E. With ionization the
 //!        Ohmic heating goes to the electrons (UpdateResistiveEnergy). With the
-//!        thermoelectric coupling, the Seebeck EMF E_s of T_e^n is added to E, and so
-//!        -dt curl E_s to the right hand side of the solve.
+//!        thermoelectric coupling and the Biermann battery, their source EMF E_s of the
+//!        state at the start of the step is added to E, and so -dt curl E_s to the right
+//!        hand side of the solve.
 parthenon::TaskCollection ResistiveStep(Mesh *pmesh, parthenon::SimTime &tm,
                                         const Real dt) {
   using parthenon::TaskID;
@@ -349,6 +359,7 @@ parthenon::TaskCollection ResistiveStep(Mesh *pmesh, parthenon::SimTime &tm,
   const bool heat_electrons = pkg->Param<bool>("heat_electrons");
   const bool anisotropic = pkg->Param<bool>("anisotropic");
   const bool thermoelectric = pkg->Param<bool>("thermoelectric");
+  const bool biermann = pkg->Param<bool>("biermann");
 
   const int num_partitions = pmesh->DefaultNumPartitions();
   parthenon::TaskRegion &tr = tc.AddRegion(num_partitions);
@@ -374,14 +385,15 @@ parthenon::TaskCollection ResistiveStep(Mesh *pmesh, parthenon::SimTime &tm,
     auto fill = tl.AddTask(none, FillResistivity, md_base.get());
     auto copy =
         tl.AddTask(fill, CopyBToResistiveSolve, md_base.get(), md_u.get(), md_rhs.get());
-    if (thermoelectric) {
-      // B^n - dt curl E_s on the right hand side, with the Seebeck EMF E_s of T_e^n
-      auto emf = tl.AddTask(copy, SetSeebeckEMF, md_base.get(), md_rhs.get());
+    if (thermoelectric || biermann) {
+      // B^n - dt curl E_s on the right hand side, with the source EMF E_s (Seebeck and
+      // Biermann) of the state at the start of the step
+      auto emf = tl.AddTask(copy, SetSourceEMF, md_base.get(), md_rhs.get());
       auto start = tl.AddTask(copy, parthenon::StartReceiveFluxCorrections, md_rhs);
       auto send = tl.AddTask(emf, parthenon::LoadAndSendFluxCorrections, md_rhs);
       auto recv = tl.AddTask(start, parthenon::ReceiveFluxCorrections, md_rhs);
       auto set = tl.AddTask(send | recv, parthenon::SetFluxCorrections, md_rhs);
-      copy = tl.AddTask(set, AddSeebeckRHS, md_rhs.get(), dt);
+      copy = tl.AddTask(set, AddSourceRHS, md_rhs.get(), dt);
     }
     auto setup = solver->AddSetupTasks(tl, copy, i, pmesh);
     // The ghosts of the restricted Deta_aniso on the multigrid levels

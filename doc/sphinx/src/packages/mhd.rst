@@ -436,6 +436,37 @@ the discrete Seebeck work and Peltier heating cancel like the continuous ones.
 The split in time leaves a remainder of first order in :math:`\Delta t`, from
 the change of :math:`T_e` over the step.
 
+Biermann Battery
+~~~~~~~~~~~~~~~~
+
+``biermann = true`` adds the EMF of the electron pressure gradient,
+
+.. math::
+
+     \vec{\mathcal{E}}_B = -\chi k_B\,T_e\nabla\ln n_e,
+
+which is :math:`-\chi\nabla p_e/n_e` less the gradient :math:`-\chi
+k_B\nabla T_e`, which generates no field. It generates :math:`\partial_t\vec{B}
+= \chi k_B\nabla T_e\times\nabla\ln n_e`, so it acts where the temperature
+and density gradients cross, and it is a source, independent of
+:math:`\vec{B}`. It needs ``mode = implicit`` and ionization, with any
+resistivity model. :math:`T_e` and :math:`\ln n_e` (with :math:`n_e` floored at
+the product of the ionization ``zbar_floor`` and ``ion_number_density_floor``)
+of the start of the step are averaged from the cells to the nodes, and on the
+edge from node :math:`a` to node :math:`b`, of length :math:`L`,
+
+.. math::
+
+     L\,\mathcal{E}_{B,ab} = -\chi k_B\,\tfrac12(T_a + T_b)(\ln n_b - \ln n_a).
+
+The circulation around a face then telescopes, so no field is generated, to
+round-off, where :math:`T_e` is uniform, :math:`n_e` is uniform or :math:`T_e`
+is affine in :math:`\ln n_e`. With the Seebeck EMF it enters the right-hand
+side of the field solve and the final EMF and Poynting flux, so its work goes to
+the electrons with the Ohmic heating. Unresolved shocks generate field that does
+not converge with resolution (Graziani et al. 2015), and no shock switch is
+applied yet.
+
 Initial Conditions
 ------------------
 
@@ -503,6 +534,9 @@ temperature mode with the ``braginskii`` conductivity in a uniform field along
 ``thermoelectric.py`` generates a field from the Seebeck EMF of an electron
 temperature mode across a uniform field (``--case seebeck``), or balances the
 Seebeck work against the Peltier heating at a current (``--case peltier``).
+``biermann.py`` generates a field from crossed electron temperature and density
+gradients (``--case cross``), or none with the temperature affine in the
+logarithm of the density, or uniform.
 Each deck takes ``--help``.
 
 Input Parameters
@@ -613,6 +647,10 @@ Input Parameters
      - bool
      - ``false``
      - Seebeck EMF and Peltier heat flux (requires ``model = braginskii``, ``mode = implicit`` and ``electron_conduction``).
+   * - biermann
+     - bool
+     - ``false``
+     - Biermann battery EMF :math:`-\chi k_B T_e\nabla\ln n_e` (requires ``mode = implicit`` and ionization).
    * - fractional_change_scale
      - Real
      - ``0.1``
