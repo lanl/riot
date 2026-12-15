@@ -34,6 +34,8 @@ Each participating per-material isotope density is sourced by every reaction it 
 
 Summing the isotope sources within a material gives the source on that material’s cell-volume-averaged density :math:`\bar\rho_m`, and the bulk density follows by the cell-averaged sum :math:`\rho=\sum_m\bar\rho_m`; the per-reaction net :math:`\sum_i \nu_{ir}m_i` reflects the small mass defect converted to energy.
 
+The advective flux uses the isotope mass fractions ``cm::iso`` :math:`=\bar\rho_i/\bar\rho_m` as reconstructed primitives. They are computed by the materials package (``Materials::FillIsotopeFractions``), so isotopes are also advected in runs without burn (Chapter :ref:`chap:materials`).
+
 Energy Release
 ~~~~~~~~~~~~~~
 

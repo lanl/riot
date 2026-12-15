@@ -120,6 +120,10 @@ table below. All EOS blocks additionally accept ``mean_atomic_mass``
    * - ``IdealElectrons``
      - Ideal electron gas (ionization)
      - —
+   * - ``Helmholtz``
+     - Timmes & Swesty (2000) tabulated Helmholtz free energy 
+       EOS (Section :ref:`sec:helmholtz-eos`)
+     - ``filename``
 
 The analytic models (``IdealGas``, ``Gruneisen``) are provided
 directly by ``singularity-eos``. The tabular ``Spiner`` models read an
@@ -127,6 +131,107 @@ HDF5 (SESAME/SP5) table selected either by numeric ``sesame_id``
 (which takes precedence) or by ``sesame_name``, and accept the
 optional flags ``reproducibility_mode`` (default ``false``) and
 ``use_subtable`` (default ``false``).
+
+.. _`sec:helmholtz-eos`:
+
+Helmholtz EOS
+~~~~~~~~~~~~~
+
+``Helmholtz`` is the Timmes & Swesty (2000) EOS from ``singularity-eos``: a
+single-temperature EOS for a fully ionized plasma, combining ions
+(ideal gas), electrons and positrons of arbitrary degeneracy and
+relativity (tabulated free energy), radiation, and Coulomb corrections.
+It is not built by default; see Section :ref:`sec:build-helmholtz`.
+Units are CGS with temperature in K.
+
+.. list-table:: Parameters of a ``Helmholtz`` EOS block.
+   :class: wraptable
+   :header-rows: 1
+   :widths: 24 10 14 52
+
+   * - Parameter
+     - Type
+     - Default
+     - Description
+   * - filename
+     - string
+     - —
+     - Table file. Only the modified table shipped with ``singularity-eos``
+       (``external/singularity-eos/data/helmholtz/helm_table.dat``) is supported.
+   * - radiation
+     - bool
+     - ``true``
+     - Radiation term. Disable it when RIOT's radiation transport or diffusion
+       is on, to avoid counting radiation twice.
+   * - gas
+     - bool
+     - ``true``
+     - Gas (ion and electron) terms.
+   * - coulomb
+     - bool
+     - ``true``
+     - Coulomb corrections.
+   * - ionized
+     - bool
+     - ``true``
+     - Only used with ``degenerate = false``: if ``true``, electrons are added
+       to the ideal gas; if ``false``, the gas is ions only.
+   * - degenerate
+     - bool
+     - ``true``
+     - Electrons (and positrons) from the tabulated free energy, with arbitrary
+       degeneracy. This is the usual setting.
+   * - mean_atomic_mass, mean_atomic_number
+     - Real
+     - ``2.0``, ``1.0``
+     - Default composition :math:`\bar A`, :math:`\bar Z` (see below).
+
+**Composition.** Helmholtz needs the mean atomic mass :math:`\bar A` and
+the mean *nuclear* charge :math:`\bar Z` of each material (not the
+ionization state used by the ionization package). RIOT supplies them in
+one of two ways:
+
+* *Fixed composition* (the material lists no isotopes):
+  ``mean_atomic_mass`` and ``mean_atomic_number``.
+* *Variable composition* (the material lists ``isotope``\ :math:`K`):
+  per cell, from the isotope mass fractions
+  :math:`X_i=\bar\rho_{m,i}/\bar\rho_m`,
+
+  .. math::
+
+     \bar A = \Big(\sum_i X_i/A_i\Big)^{-1}, \qquad
+     \bar Z = \bar A \sum_i X_i Z_i/A_i .
+
+  The composition follows the isotopes as they are advected and as they
+  are changed by burn (Chapter :ref:`chap:tnburn`). Empty cells fall back
+  to the default composition. :math:`A_i`, :math:`Z_i` come from the
+  ``<isotope_data>`` file if present; otherwise from the ZAID
+  (:math:`Z=\lfloor\mathrm{zaid}/1000\rfloor`, :math:`A=\mathrm{zaid}\bmod
+  1000`, with a warning). Natural-element and isomer ZAIDs are rejected
+  in that case.
+
+The region problem generator evaluates the initial state with each
+cell's composition (Chapter :ref:`chap:regions`).
+
+**Caveats.**
+
+* Helmholtz materials must be single-phase and cannot be combined with
+  ``physics/ionization`` (checked at initialization). Helmholtz already
+  contains the electrons, so RIOT's two-temperature electron EOS,
+  electron conduction, and lasers are not available with it.
+* Helmholtz forces the general PTE solver.
+* Without ``<isotope_data>``, isotope masses are mass numbers, which differ
+  from atomic masses by up to about 0.8 % for light isotopes.
+* Only ``region_pgen`` uses the per-cell composition for the initial
+  state. Other problem generators (e.g. ``shock_tube``, ``rt``,
+  ``tn_test``) evaluate the EOS with the default composition, so with
+  isotopes ``mean_atomic_*`` must match the initial isotope mix.
+* In cells where regions with different compositions of the same
+  material overlap, the initial energy uses each region's composition
+  while the first PTE uses the mixed one, giving a small mismatch.
+* The initial guess for PTE volume fractions
+  (``GuessCellVolumeFractions``) uses the composition of the previous
+  stage. Only the guess is affected.
 
 Input Parameters
 ----------------
@@ -193,11 +298,13 @@ multiple phases.
    * - isotope\ :math:`K`
      - string
      - —
-     - ZAID of the :math:`K`\ th isotope (burn runs).
+     - ZAID of the :math:`K`\ th isotope. Isotopes are advected with or
+       without burn and set the composition of Helmholtz materials.
    * - isotope\ :math:`K`\ \_mfrac
      - Real
      - ``0.0``
-     - Initial mass fraction of the :math:`K`\ th isotope.
+     - Default initial mass fraction of the :math:`K`\ th isotope
+       (overridden per region by ``c_m_iso``, Chapter :ref:`chap:regions`).
 
 Multi-Material Closure Controls
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -425,6 +532,26 @@ documented in those chapters.
      - :math:`B_m`
      - 1
      - Cell, Sparse, Derived, OneCopy; material bulk modulus.
+   * - ccmat::iso
+     - :math:`\bar\rho_{m,i}`
+     - :math:`N_\mathrm{iso}`
+     - Cell, Independent, Intensive, Conserved, Sparse, FillGhost, WithFluxes,
+       Advected; isotope partial densities (materials with isotopes only).
+   * - cm::iso
+     - :math:`X_i`
+     - :math:`N_\mathrm{iso}`
+     - Cell, Intensive, Sparse, Derived, OneCopy; isotope mass fractions, the
+       advected primitive of ``ccmat::iso``.
+   * - ccmat::phase_rho_sum
+     - :math:`\bar\rho_m`
+     - 1
+     - Material density summed over phases. Allocated with burn, or when
+       isotopes are tracked without burn.
+   * - cm::abar_cache, cm::znuc_cache
+     - :math:`\bar A`, :math:`\bar Z`
+     - 1
+     - Cell, Sparse, Derived, OneCopy; composition passed to EOSs that read it
+       per cell (Helmholtz). Allocated for all materials if any EOS needs it.
 
 Example
 -------
