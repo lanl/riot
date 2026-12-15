@@ -86,13 +86,27 @@ Real ImplicitAbsorbedEnergy(const Real incident_energy, const Real tau0,
                             const Real electron_heat_capacity, const Real cell_volume) {
   if (incident_energy <= 0.0 || tau0 <= 0.0) return 0.0;
 
-  const Real explicit_fraction = tau0 < 1.e-10 ? tau0 : 1.0 - std::exp(-tau0);
+  const Real transmission0 = tau0 < 1.e-10 ? 1.0 : std::exp(-tau0);
+  const Real explicit_fraction = tau0 < 1.e-10 ? tau0 : 1.0 - transmission0;
   if (electron_temperature <= 0.0 || electron_heat_capacity <= 0.0 || cell_volume <= 0.0)
     return incident_energy * explicit_fraction;
 
   const Real temperature_rise = incident_energy / (electron_heat_capacity * cell_volume);
   const Real relative_temperature_rise = temperature_rise / electron_temperature;
   if (relative_temperature_rise <= 1.e-12) return incident_energy * explicit_fraction;
+
+  // For a small rise r in the temperature, expand the transmission to first order in r f,
+  // where f is the absorbed fraction. The optical depth is tau0 (1 + r f)^(-3/2), so
+  //   exp(-tau) = exp(-tau0) (1 + 3/2 r f tau0 + O((r f)^2)),
+  // and f = 1 - exp(-tau) gives
+  //   f = (1 - exp(-tau0)) / (1 + 3/2 r tau0 exp(-tau0)),
+  // with no iteration. Its relative error is below 2e-9 for r <= 1e-4 for any tau0 (it
+  // grows as r^2), and a larger rise goes through the iteration below.
+  constexpr Real closed_form_max_rise = 1.e-4;
+  if (relative_temperature_rise <= closed_form_max_rise) {
+    return incident_energy * explicit_fraction /
+           (1.0 + 1.5 * relative_temperature_rise * tau0 * transmission0);
+  }
 
   Real lower = 0.0;
   Real upper = explicit_fraction;
@@ -224,6 +238,19 @@ struct CellInfo {
   KOKKOS_FORCEINLINE_FUNCTION
   Real ne() const { return v(b, ne_t(), k, j, i); }
 
+  // The largest nodal density of the cell. The interpolated density is a weighted
+  // average of the nodal ones, with weights that are not negative and sum to one, so
+  // nowhere in the cell does it exceed this.
+  KOKKOS_INLINE_FUNCTION
+  Real max_node_ne() const {
+    Real nmax = ne_node(0, 0, 0);
+    for (int kk = 0; kk <= (ndim > 2); kk++)
+      for (int jj = 0; jj <= (ndim > 1); jj++)
+        for (int ii = 0; ii <= 1; ii++)
+          nmax = std::max(nmax, ne_node(kk, jj, ii));
+    return nmax;
+  }
+
   KOKKOS_INLINE_FUNCTION
   Real ne(const Real x, const Real y, const Real z) const {
     const auto xc = cart_to_coord(x, y, z);
@@ -249,28 +276,45 @@ struct CellInfo {
     return val;
   }
 
+  // The gradient with respect to the mesh coordinates, for a problem of N dimensions, at
+  // the position with the weights wxb, wyb and wzb of the upper node along each
+  // direction. The weights of the two nodes along a direction and their derivatives are
+  // tabulated, and the gradient along a direction uses the derivatives of the weights
+  // along it and the weights themselves along the others. Every node is read once for all
+  // of them. N is a template parameter so that the loops, which are short, unroll.
+  template <int N>
+  KOKKOS_INLINE_FUNCTION std::array<Real, 3> grad_ne_nodes(const Real wxb, const Real wyb,
+                                                           const Real wzb) const {
+    const Real w[3][2] = {{1.0 - wxb, wxb}, {1.0 - wyb, wyb}, {1.0 - wzb, wzb}};
+    const Real dw[3][2] = {{-inv_dx, inv_dx}, {-inv_dy, inv_dy}, {-inv_dz, inv_dz}};
+    std::array<Real, 3> gne{0.0, 0.0, 0.0};
+    for (int kk = 0; kk <= (N > 2); kk++) {
+      for (int jj = 0; jj <= (N > 1); jj++) {
+        for (int ii = 0; ii <= 1; ii++) {
+          const int node_index[3] = {ii, jj, kk};
+          const Real node = ne_node(kk, jj, ii);
+          for (int d = 0; d < N; d++) {
+            // the product runs from the last direction to the first
+            Real weight = 1.0;
+            for (int e = N - 1; e >= 0; e--)
+              weight *= (e == d ? dw[e][node_index[e]] : w[e][node_index[e]]);
+            gne[d] += weight * node;
+          }
+        }
+      }
+    }
+    return gne;
+  }
+
   KOKKOS_INLINE_FUNCTION
   std::array<Real, 3> grad_ne(const Real x, const Real y, const Real z) const {
     const auto xc = cart_to_coord(x, y, z);
     Real wxb = (xc[0] - xlo<X1DIR>()) * inv_dx;
     Real wyb = (ndim > 1) * (xc[1] - xlo<X2DIR>()) * inv_dy;
     Real wzb = (ndim > 2) * (xc[2] - xlo<X3DIR>()) * inv_dz;
-    std::array<Real, 3> gne{0.0, 0.0, 0.0};
-    for (int d = 0; d < ndim; d++) {
-      for (int kk = 0; kk <= (ndim > 2); kk++) {
-        const Real wz = (d != 2) * ((1 - kk) * (1.0 - wzb) + kk * wzb) +
-                        (d == 2) * (-1 + 2 * kk) * inv_dz;
-        for (int jj = 0; jj <= (ndim > 1); jj++) {
-          const Real wy = (d != 1) * ((1 - jj) * (1.0 - wyb) + jj * wyb) +
-                          (d == 1) * (-1 + 2 * jj) * inv_dy;
-          for (int ii = 0; ii <= 1; ii++) {
-            const Real wx = (d != 0) * ((1 - ii) * (1.0 - wxb) + ii * wxb) +
-                            (d == 0) * (-1 + 2 * ii) * inv_dx;
-            gne[d] += wz * wy * wx * ne_node(kk, jj, ii);
-          }
-        }
-      }
-    }
+    std::array<Real, 3> gne = ndim == 1   ? grad_ne_nodes<1>(wxb, wyb, wzb)
+                              : ndim == 2 ? grad_ne_nodes<2>(wxb, wyb, wzb)
+                                          : grad_ne_nodes<3>(wxb, wyb, wzb);
 
     if constexpr (parthenon::IsCoord<parthenon::UniformCylindrical>()) {
       // we have {dn/dr, dn/dz, and dn/phi} from above, but we want
@@ -432,6 +476,10 @@ class ParticlePusher {
     constexpr Real critical_margin = 1.e-10;
     constexpr int root_iterations = 32;
     const Real target = (1.0 - critical_margin) * ne_crit(lp.lambda);
+    // A cell that does not reach the target anywhere has no critical surface in it
+    if constexpr (requires { c.max_node_ne(); }) {
+      if (c.max_node_ne() < target) return std::numeric_limits<Real>::max();
+    }
     if (c.ne(lp.x[0], lp.x[1], lp.x[2]) >= target) return 0.0;
 
     Real search_end = h;
@@ -515,6 +563,48 @@ class ParticlePusher {
     return hmin;
   }
 
+  // The time to the face along the straight line, as get_rk1_h gives it, and the relative
+  // change of that time when the velocity is changed by half the acceleration over it:
+  //   slope = 1/2 h0 (grad f . a) / (grad f . v),
+  // where f = 0 is the face that the line reaches first and the gradient is taken where
+  // it does. To first order, the time to the face along a path that accelerates is then
+  // h0 / (1 + slope).
+  template <typename Array_t>
+  KOKKOS_INLINE_FUNCTION Real get_rk1_h_and_slope(LaserParticle &p, const Array_t &accel,
+                                                  Real &slope) const {
+    constexpr Real big = std::numeric_limits<Real>::max();
+    Real hmin = big;
+    slope = 0.0;
+    if constexpr (parthenon::IsCoord<parthenon::UniformCartesian>()) {
+      for (int i = 0; i < c.ndim; i++) {
+        Real h = (c.xb[2 * i + (p.v[i] > 0)] - p.x[i]) / p.v[i];
+        h = (p.v[i] == 0.0 ? big : h);
+        if (h < hmin) {
+          hmin = h;
+          slope = 0.5 * h * accel[i] / p.v[i];
+        }
+      }
+    } else if constexpr (parthenon::IsCoord<parthenon::UniformCylindrical>()) {
+      const Real hr = radial_face_time(p, p.v[0], p.v[1]);
+      Real hz = (c.xb[2 + (p.v[2] > 0)] - p.x[2]) / p.v[2];
+      hz = p.v[2] == 0.0 ? big : hz;
+      if (hr < hz) {
+        hmin = hr;
+        // the face is a cylinder, whose normal is the position at which it is reached
+        const Real xe = p.x[0] + hr * p.v[0];
+        const Real ye = p.x[1] + hr * p.v[1];
+        const Real gv = xe * p.v[0] + ye * p.v[1];
+        slope = gv != 0.0 ? 0.5 * hr * (xe * accel[0] + ye * accel[1]) / gv : 0.0;
+      } else {
+        hmin = hz;
+        slope = hz < big ? 0.5 * hz * accel[2] / p.v[2] : 0.0;
+      }
+    } else {
+      PARTHENON_FAIL("Unsupported coordinate system in lasers.");
+    }
+    return hmin;
+  }
+
   template <typename Array_t>
   KOKKOS_INLINE_FUNCTION std::pair<Real, bool>
   get_converged_h(LaserParticle &p, Array_t &accel, const int max_iter) {
@@ -533,7 +623,9 @@ class ParticlePusher {
     Real dh = std::numeric_limits<Real>::max();
     int iter = 0;
     // simple estimate of step size
-    Real hk = get_rk1_h(p);
+    Real slope;
+    const Real h0 = get_rk1_h_and_slope(p, accel, slope);
+    Real hk = h0;
     // only iterate if no velocity component will change appreciably
     Real max_a = 0.0;
     if constexpr (parthenon::IsCoord<parthenon::UniformCylindrical>()) {
@@ -556,6 +648,11 @@ class ParticlePusher {
       }
     }
     if (max_a < a_tol) return {hk, true};
+    // Start the iteration from the first-order estimate of where it ends, which is mostly
+    // close enough for one pass of it to agree with its input. Where the acceleration
+    // changes the time by too much for that to be a good estimate, start from the
+    // straight line.
+    if (std::abs(slope) < 0.5) hk = h0 / (1.0 + slope);
     // now iterate using a simple fixed point
     // hnew = dx / (v + 0.5 hold a)
     do {

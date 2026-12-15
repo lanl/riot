@@ -121,3 +121,29 @@ TEST_CASE("Implicit laser absorption approaches frozen-temperature absorption") 
 
   CHECK(absorbed == Approx(incident_energy * (1.0 - std::exp(-tau0))));
 }
+
+TEST_CASE("Implicit laser absorption solves its equation for a small temperature rise") {
+  // The absorbed energy has to satisfy
+  //   absorbed = E (1 - exp(-tau0 (T / (T + absorbed / (C V)))^(3/2))).
+  // A small rise is solved in closed form, so check the residual across the range of
+  // optical depths and rises.
+  const Real incident_energy = 7.0;
+  const Real electron_temperature = 3.0;
+  const Real cell_volume = 1.0;
+  for (const Real tau0 : {1.0e-12, 1.0e-8, 1.0e-3, 0.1, 1.0, 3.0, 10.0, 40.0}) {
+    for (const Real rise : {1.0e-10, 1.0e-6, 1.0e-5, 1.0e-4, 1.1e-4, 1.0e-3}) {
+      // rise = E / (C V T)
+      const Real heat_capacity = incident_energy / (rise * electron_temperature);
+      const Real absorbed = Laser::ImplicitAbsorbedEnergy(
+          incident_energy, tau0, electron_temperature, heat_capacity, cell_volume);
+      const Real final_temperature =
+          electron_temperature + absorbed / (heat_capacity * cell_volume);
+      // expm1 keeps the accuracy for a small optical depth
+      const Real residual =
+          -incident_energy *
+          std::expm1(-tau0 * std::pow(electron_temperature / final_temperature, 1.5));
+      INFO("tau0 = " << tau0 << ", rise = " << rise);
+      CHECK(absorbed == Approx(residual).epsilon(1.0e-8));
+    }
+  }
+}

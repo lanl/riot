@@ -938,9 +938,11 @@ class LaserIntegrator : public RayTrace::IntegratorBase<Pack> {
     sync_cart_to_coord();
     if (!reached_critical_surface) snap_to_face();
 
+    // T^(-3/2) without pow
+    const Real temperature = std::max(electron_temperature, 1.0);
     Real kappa = ci.ne() * (ci.ne() / ncrit) *
                  packs.variables(block, ccbulk::ionization_zbar(), ci.k, ci.j, ci.i) *
-                 collision_coeff * std::pow(std::max(electron_temperature, 1.0), -1.5) /
+                 collision_coeff / (temperature * std::sqrt(temperature)) /
                  std::sqrt(1.0 - ci.ne() / ncrit);
     const Real tau = kappa * path_length;
     Kokkos::atomic_max(&packs.variables(block, ccbulk::laser_tau_max(), ci.k, ci.j, ci.i),
