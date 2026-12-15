@@ -65,6 +65,7 @@ TaskStatus AddOhmicHeating(MeshData<Real> *md, MeshData<Real> *dudt);
 bool InitializeElectronConduction(StateDescriptor *pkg, ParameterInput *pin);
 Real ElectronConductionTimestep(MeshData<Real> *md);
 Real electron_conduction_iterations(MeshData<Real> *md);
+Real electron_conduction_solver_iterations(MeshData<Real> *md);
 parthenon::TaskCollection ElectronConductionStep(Mesh *pmesh, parthenon::SimTime &tm,
                                                  const Real dt);
 } // namespace GeneralizedOhm

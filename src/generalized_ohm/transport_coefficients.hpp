@@ -122,6 +122,65 @@ KOKKOS_INLINE_FUNCTION Gyrotropic DaviesResistivity(const Real z, const Real x) 
   return alpha;
 }
 
+//----------------------------------------------------------------------------------------
+//! \brief Coefficients {gamma_1', gamma_0', delta_1, delta_0, gamma_1'', gamma_0''} of
+//!        Braginskii's electron thermal conductivity, Rev. Plasma Phys. 1, 205 (1965),
+//!        Table 2, interpolated linearly in 1 / Z between the rows Z = 1, 2, 3, 4 and
+//!        infinity. Z < 1 takes the Z = 1 row.
+KOKKOS_INLINE_FUNCTION void BraginskiiElectronConductivityCoefficients(const Real z,
+                                                                       Real c[6]) {
+  // Rows in order of decreasing 1 / Z
+  const Real inv_z[5] = {1.0, 0.5, 1.0 / 3.0, 0.25, 0.0};
+  const Real table[5][6] = {{4.664, 11.92, 14.79, 3.7703, 2.5, 21.67},
+                            {3.957, 5.118, 10.80, 1.0465, 2.5, 15.37},
+                            {3.721, 3.525, 9.618, 0.5814, 2.5, 13.53},
+                            {3.604, 2.841, 9.055, 0.4106, 2.5, 12.65},
+                            {3.25, 1.20, 7.482, 0.0961, 2.5, 10.23}};
+  const Real s = 1.0 / std::max(z, 1.0);
+  int r = 0;
+  while (r < 3 && s < inv_z[r + 1]) {
+    ++r;
+  }
+  const Real w = (inv_z[r] - s) / (inv_z[r] - inv_z[r + 1]);
+  for (int n = 0; n < 6; ++n) {
+    c[n] = (1.0 - w) * table[r][n] + w * table[r + 1][n];
+  }
+}
+
+//----------------------------------------------------------------------------------------
+//! \brief Dimensionless electron thermal conductivity kappa of Z >= 1 at Hall parameter
+//!        x >= 0, in units of n_e k_B^2 T_e tau_e / m_e, from Braginskii's fits,
+//!          kappa_perp = (gamma_1' x^2 + gamma_0') / Delta,
+//!          kappa_wedge = x (gamma_1'' x^2 + gamma_0'') / Delta,
+//!          Delta = x^4 + delta_1 x^2 + delta_0,
+//!        with kappa_par = gamma_0' / delta_0, the x = 0 limit of kappa_perp. kappa_perp
+//!        is held at kappa_par or below, which keeps kappa_par - kappa_perp >= 0 between
+//!        the rows of the table.
+KOKKOS_INLINE_FUNCTION Gyrotropic BraginskiiElectronConductivity(const Real z,
+                                                                 const Real x) {
+  Real c[6];
+  BraginskiiElectronConductivityCoefficients(z, c);
+  const Real x2 = x * x;
+  const Real inv_delta = 1.0 / (x2 * x2 + c[2] * x2 + c[3]);
+  Gyrotropic kappa;
+  kappa.par = c[1] / c[3];
+  kappa.perp = std::min((c[0] * x2 + c[1]) * inv_delta, kappa.par);
+  kappa.wedge = x * (c[4] * x2 + c[5]) * inv_delta;
+  return kappa;
+}
+
+//! d ln kappa_perp / d ln x of BraginskiiElectronConductivity, the logarithmic derivative
+//! of the perpendicular conductivity in the Hall parameter (<= 0)
+KOKKOS_INLINE_FUNCTION Real BraginskiiPerpendicularConductivitySlope(const Real z,
+                                                                     const Real x) {
+  Real c[6];
+  BraginskiiElectronConductivityCoefficients(z, c);
+  const Real x2 = x * x;
+  const Real num = c[0] * x2 + c[1];
+  const Real delta = x2 * x2 + c[2] * x2 + c[3];
+  return 2.0 * c[0] * x2 / num - (4.0 * x2 * x2 + 2.0 * c[2] * x2) / delta;
+}
+
 } // namespace Transport
 } // namespace GeneralizedOhm
 

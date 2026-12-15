@@ -15,8 +15,9 @@
 // Unit tests for the electron transport coefficients in
 // src/generalized_ohm/transport_coefficients.hpp: the plasma parameters against the NRL
 // Plasma Formulary, the Davies et al. (2021) resistivity fits against values from
-// gol_anisotropy.py and their limits, and the diffusivity scale against the Spitzer
-// model of the generalized Ohm's law package.
+// gol_anisotropy.py and their limits, the Braginskii (1965) conductivity fits against
+// the same script and their limits, and the diffusivity scale against the Spitzer model
+// of the generalized Ohm's law package.
 
 #include <cmath>
 #include <vector>
@@ -129,6 +130,76 @@ TEST_CASE("Transport: Davies resistivity limits and bounds", "[transport]") {
       CHECK(alpha.wedge >= 0.0);
       CHECK(alpha.wedge <= 0.33 * alpha.perp);
       last = alpha.perp;
+    }
+  }
+}
+
+TEST_CASE("Transport: Braginskii conductivity matches gol_anisotropy.py", "[transport]") {
+  // (Z, gamma_0, x, kappa_perp, kappa_wedge), from gol_anisotropy.py, with Z = 1e12 for
+  // the Z = infinity row
+  struct Ref {
+    Real z, par, x, perp, wedge;
+  };
+  const std::vector<Ref> refs{
+      {1.0, 3.1616, 0.1, 3.05403874129, 0.55368399561},
+      {1.0, 3.1616, 1.0, 0.847839757059, 1.23566611964},
+      {1.0, 3.1616, 10.0, 0.041655453127, 0.236589248851},
+      {2.0, 4.890, 1.0, 0.70641809053, 1.39104036119},
+      {3.0, 6.064, 0.1, 5.25647798371, 2.00020658718},
+      {4.0, 6.920, 10.0, 0.033306801543, 0.240832709558},
+      {1.0e12, 12.471, 0.1, 7.20675944334, 5.99637469302},
+      {1.0e12, 12.471, 1.0, 0.518762896212, 1.48401161096},
+  };
+  for (const auto &r : refs) {
+    const auto kappa = tc::BraginskiiElectronConductivity(r.z, r.x);
+    INFO("Z = " << r.z << ", x = " << r.x);
+    // kappa_par is gamma_0' / delta_0, which rounds gamma_0 of the table
+    CHECK(kappa.par == Approx(r.par).epsilon(2.0e-3));
+    CHECK(kappa.perp == Approx(r.perp).epsilon(1.0e-10));
+    CHECK(kappa.wedge == Approx(r.wedge).epsilon(1.0e-10));
+  }
+  // Between the rows, linear in 1 / Z, and Z < 1 takes the Z = 1 row
+  const auto k1 = tc::BraginskiiElectronConductivity(1.0, 0.0);
+  const auto k2 = tc::BraginskiiElectronConductivity(2.0, 0.0);
+  CHECK(tc::BraginskiiElectronConductivity(4.0 / 3.0, 0.0).perp > k1.perp);
+  CHECK(tc::BraginskiiElectronConductivity(4.0 / 3.0, 0.0).perp < k2.perp);
+  CHECK(tc::BraginskiiElectronConductivity(0.5, 1.0).perp ==
+        tc::BraginskiiElectronConductivity(1.0, 1.0).perp);
+}
+
+TEST_CASE("Transport: Braginskii conductivity limits and slope", "[transport]") {
+  for (const Real z : {1.0, 1.5, 2.0, 3.5, 13.0, 79.0, 1.0e3}) {
+    INFO("Z = " << z);
+    // Unmagnetized: isotropic
+    const auto kappa0 = tc::BraginskiiElectronConductivity(z, 0.0);
+    CHECK(kappa0.perp == kappa0.par);
+    CHECK(kappa0.wedge == 0.0);
+    CHECK(tc::BraginskiiPerpendicularConductivitySlope(z, 0.0) == 0.0);
+    // Strongly magnetized: kappa_perp -> gamma_1' / x^2 and kappa_wedge -> 5 / (2 x)
+    const Real xl = 1.0e4;
+    const auto kappa_inf = tc::BraginskiiElectronConductivity(z, xl);
+    CHECK(kappa_inf.perp * xl * xl > 3.2);
+    CHECK(kappa_inf.perp * xl * xl < 4.7);
+    CHECK(kappa_inf.wedge * xl == Approx(2.5).epsilon(1.0e-6));
+    CHECK(tc::BraginskiiPerpendicularConductivitySlope(z, xl) ==
+          Approx(-2.0).epsilon(1.0e-6));
+    // On a grid in x: kappa_perp <= kappa_par, decreasing, and the slope agrees with a
+    // centered difference of ln kappa_perp in ln x
+    Real last = kappa0.perp;
+    const Real h = 1.0e-4;
+    for (Real lx = -3.0; lx <= 4.0; lx += 0.01) {
+      const Real x = std::pow(10.0, lx);
+      const auto kappa = tc::BraginskiiElectronConductivity(z, x);
+      CHECK(kappa.perp <= kappa.par);
+      CHECK(kappa.perp <= last);
+      CHECK(kappa.wedge >= 0.0);
+      last = kappa.perp;
+      const Real fd =
+          (std::log(tc::BraginskiiElectronConductivity(z, x * std::exp(h)).perp) -
+           std::log(tc::BraginskiiElectronConductivity(z, x * std::exp(-h)).perp)) /
+          (2.0 * h);
+      CHECK(tc::BraginskiiPerpendicularConductivitySlope(z, x) ==
+            Approx(fd).margin(1.0e-6));
     }
   }
 }

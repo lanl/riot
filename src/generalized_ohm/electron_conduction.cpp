@@ -17,7 +17,10 @@
 // solved by iterating the linearized solve (rho c_ve + div q') delta = residual with
 // kappa and c_ve at the latest iterate, T_e -= delta. The first iteration is the
 // linearized step. The energies are then updated by the divergence of the heat flux of
-// the final iterate, so the step conserves energy whatever the tolerances.
+// the final iterate, so the step conserves energy whatever the tolerances. In a
+// magnetized plasma (the braginskii model), kappa = kappa_perp I + (kappa_par -
+// kappa_perp) bhat bhat, the isotropic kappa_perp part on the faces and the positive
+// semi-definite correction from the cell gradient (SetAnisoCellFlux, AddAnisoFluxes).
 
 #include <algorithm>
 #include <array>
@@ -40,6 +43,7 @@
 #include "riot_limits.hpp"
 #include "riot_utils/riot_loops.hpp"
 #include "riot_utils/riot_utils.hpp"
+#include "transport_coefficients.hpp"
 #include "variables.hpp"
 
 namespace GeneralizedOhm {
@@ -55,17 +59,124 @@ const std::string u_container = "gol_conduction_u";
 const std::string rhs_container = "gol_conduction_rhs";
 
 using reduce_t = parthenon::AllReduce<std::vector<Real>>;
-using solver_t = parthenon::solvers::BiCGSTABSolver<ConductionEquation>;
-using newton_solver_t = parthenon::solvers::BiCGSTABSolver<NewtonConductionEquation>;
+using parthenon::solvers::BiCGSTABSolver;
 
-//! The electron conductivity: a constant kappa_0, the power law kappa_0 (T_e / T_0)^n, or
-//! kappa_0 times the Spitzer-Harm conductivity, averaged over the materials by volume
-enum class Conductivity { Constant, PowerLaw, Spitzer };
+//! The electron conductivity: a constant kappa_0, the power law kappa_0 (T_e / T_0)^n,
+//! kappa_0 times the Spitzer-Harm conductivity, averaged over the materials by volume, or
+//! kappa_0 times the Braginskii conductivity tensor of a magnetized plasma, whose
+//! parallel part is the Spitzer-Harm conductivity
+enum class Conductivity { Constant, PowerLaw, Spitzer, Braginskii };
 
 Conductivity ConductivityFromString(const std::string &model) {
   if (model == "constant") return Conductivity::Constant;
   if (model == "power_law") return Conductivity::PowerLaw;
+  if (model == "braginskii") return Conductivity::Braginskii;
   return Conductivity::Spitzer;
+}
+
+//----------------------------------------------------------------------------------------
+//! \brief The braginskii conductivity in the cells of md, the entire domain: Dcell = dt
+//!        kappa_perp and Daniso = a with a a^T = dt (kappa_par - kappa_perp) bhat bhat,
+//!        a = sqrt(dt (kappa_par - kappa_perp)) bhat. kappa_par is the conductivity of
+//!        the spitzer model and kappa_perp = kappa_par r, with r the ratio of
+//!        BraginskiiElectronConductivity at the Hall parameter of each material, whose
+//!        conductivities are summed with their volume fractions. bhat, the direction of
+//!        the cell field, is zero at B = 0, where r = 1. With newton, dDcell_dT is the
+//!        derivative of Dcell, d ln kappa_perp / d ln T_e = 5/2 + 3/2 d ln r / d ln x_e
+//!        with x_e ~ T_e^3/2 (neglecting the Coulomb logarithm and the ionization). The
+//!        derivatives of a are left out of the Jacobian.
+template <bool newton>
+void BraginskiiCellConduction(MeshData<Real> *md, const Real dt) {
+  using TE = parthenon::TopologicalElement;
+  auto pm = md->GetParentPointer();
+  auto &pkg = pm->packages.Get("generalized_ohm");
+  const Real kappa0 = pkg->Param<Real>("electron_conductivity");
+  auto &ion_pkg = pm->packages.Get("ionization");
+  const auto log_kind = Ionization::ParseCoulombLogarithmKind(
+      ion_pkg->Param<std::string>("coulomb_logarithm"));
+  const Real zbar_floor = ion_pkg->Param<Real>("zbar_floor");
+  const Real ni_floor = ion_pkg->Param<Real>("ion_number_density_floor");
+  auto &materials = pm->packages.Get("materials");
+  const auto &ion_eos = materials->Param<RiotEOS::EOS_Array_t>("d.d.EOS");
+  const auto &eos_from_matid =
+      materials->Param<parthenon::ParArray1D<int>>("d.EOS_from_matid");
+  const auto &nphase = materials->Param<parthenon::ParArray1D<int>>("d.nphase");
+
+  auto v = riot::MakePack<cm::lT_cache, cm::lr_cache, cm::rho, ccmat::rho,
+                          ccbulk::electron_temperature, ccbulk::temperature,
+                          cm::ionization_zbar, ccmat::volume_fraction, ccbulk::bfield,
+                          cv::Dcell, cv::dDcell_dT, cv::Daniso>(md);
+  using lt = RiotUtils::LoopType<>;
+  auto idx_space = lt::GetIndexSpace(IndexDomain::entire, 0, v.GetNBlocks(), md, TE::CC);
+  RiotLoop::outer(
+      idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
+        const int nmat = v.GetSize(b, ccmat::rho());
+        std::array<int, MAX_MATERIALS> eos_map;
+        RiotEOS::FillEosMap<ccmat::rho>(v, b, nmat, eos_from_matid, nphase, eos_map);
+        auto d_perp = RiotLoop::make_var_view(idx_range, v, cv::Dcell());
+        // The sum of dt (kappa_par - kappa_perp) goes in the first component of Daniso
+        auto d_aniso = RiotLoop::make_var_view(idx_range, v, cv::Daniso(0));
+        // dDcell_dT is only registered, and so only viewed, with newton
+        auto dd_dt = [&]() {
+          if constexpr (newton) {
+            return RiotLoop::make_var_view(idx_range, v, cv::dDcell_dT());
+          } else {
+            return d_perp;
+          }
+        }();
+        auto tele = RiotLoop::make_var_view(idx_range, v, ccbulk::electron_temperature());
+        auto tion = RiotLoop::make_var_view(idx_range, v, ccbulk::temperature());
+        auto bx = RiotLoop::make_var_view(idx_range, v, ccbulk::bfield(0));
+        auto by = RiotLoop::make_var_view(idx_range, v, ccbulk::bfield(1));
+        auto bz = RiotLoop::make_var_view(idx_range, v, ccbulk::bfield(2));
+        for (int m = 0; m < nmat; ++m) {
+          auto rhom = RiotLoop::make_var_view(idx_range, v, cm::rho(m));
+          auto fvm = RiotLoop::make_var_view(idx_range, v, ccmat::volume_fraction(m));
+          auto zbarm = RiotLoop::make_var_view(idx_range, v, cm::ionization_zbar(m));
+          const Real mi = Ionization::CouplingModelConstants::amu *
+                          ion_eos(eos_map[m]).MeanAtomicMass();
+          RiotLoop::inner(idx_range, [&](const auto kji) {
+            const Real ni = rhom(kji) / mi;
+            const Real kappa = Ionization::SpitzerHarmConductivity(
+                tele(kji), tion(kji), zbarm(kji) * ni, ni, mi, zbarm(kji), log_kind,
+                zbar_floor, ni_floor);
+            // The Hall parameter with the floors of SpitzerHarmConductivity
+            const Real zbarf = std::max(zbarm(kji), zbar_floor);
+            const Real nif = std::max(ni, ni_floor);
+            const Real nef = std::max(zbarm(kji) * ni, zbar_floor * ni_floor);
+            const Real clog = Ionization::EvaluateCoulombLogarithm(
+                tele(kji), tion(kji), nef, nif, mi, zbarf, log_kind);
+            const Real tau =
+                Transport::ElectronCollisionTime(nef, tele(kji), zbarf, clog);
+            const Real bmag = std::sqrt(SQR(bx(kji)) + SQR(by(kji)) + SQR(bz(kji)));
+            const Real x = Transport::HallParameter(bmag, tau);
+            const auto ratio = Transport::BraginskiiElectronConductivity(zbarf, x);
+            const Real d_par = dt * kappa0 * fvm(kji) * kappa;
+            const Real d = d_par * ratio.perp / ratio.par;
+            d_perp(kji) = (m == 0) ? d : d_perp(kji) + d;
+            d_aniso(kji) = (m == 0) ? d_par - d : d_aniso(kji) + d_par - d;
+            if constexpr (newton) {
+              const Real dd =
+                  d *
+                  (2.5 +
+                   1.5 * Transport::BraginskiiPerpendicularConductivitySlope(zbarf, x)) /
+                  tele(kji);
+              dd_dt(kji) = (m == 0) ? dd : dd_dt(kji) + dd;
+            }
+          });
+          idx_range.TeamBarrier();
+        }
+        auto ay = RiotLoop::make_var_view(idx_range, v, cv::Daniso(1));
+        auto az = RiotLoop::make_var_view(idx_range, v, cv::Daniso(2));
+        RiotLoop::inner(idx_range, [&](const auto kji) {
+          const Real bmag = std::sqrt(SQR(bx(kji)) + SQR(by(kji)) + SQR(bz(kji)));
+          const Real scale =
+              bmag > 0.0 ? std::sqrt(std::max(d_aniso(kji), 0.0)) / bmag : 0.0;
+          d_aniso(kji) = scale * bx(kji);
+          ay(kji) = scale * by(kji);
+          az(kji) = scale * bz(kji);
+        });
+      });
 }
 
 //----------------------------------------------------------------------------------------
@@ -76,7 +187,13 @@ void CellConduction(MeshData<Real> *md, const Real dt) {
   auto pm = md->GetParentPointer();
   auto &pkg = pm->packages.Get("generalized_ohm");
   const Real kappa0 = pkg->Param<Real>("electron_conductivity");
-  if constexpr (model == Conductivity::Spitzer) {
+  if constexpr (model == Conductivity::Braginskii) {
+    if (pkg->Param<bool>("electron_conduction_newton")) {
+      BraginskiiCellConduction<true>(md, dt);
+    } else {
+      BraginskiiCellConduction<false>(md, dt);
+    }
+  } else if constexpr (model == Conductivity::Spitzer) {
     auto &ion_pkg = pm->packages.Get("ionization");
     const auto log_kind = Ionization::ParseCoulombLogarithmKind(
         ion_pkg->Param<std::string>("coulomb_logarithm"));
@@ -142,15 +259,17 @@ void CellConduction(MeshData<Real> *md, const Real dt) {
 //!        D is divided by 1 + |q| / (f q_fs), with |q| = D |T_R - T_L| / (dt dx) the
 //!        face-normal heat flux, q_fs = n_e k_B T_e sqrt(k_B T_e / m_e) the
 //!        free-streaming flux averaged over the two cells and f the
-//!        electron_flux_limiter, which bounds |q| by f q_fs
-template <bool limited>
+//!        electron_flux_limiter, which bounds |q| by f q_fs. With anisotropic, q includes
+//!        the anisotropic correction of aniso_flux (AnisoFaceFlux), which the limiter
+//!        then scales by the same factor (AddAnisoFluxes).
+template <bool limited, bool anisotropic>
 void DiffusionToFaces(MeshData<Real> *md, MeshData<Real> *md_out, const Real dt,
                       const Real flux_limiter) {
   using TE = parthenon::TopologicalElement;
   using Ionization::CouplingModelConstants::kberg;
   using Ionization::CouplingModelConstants::me;
   auto v = riot::MakePack<cv::Dcell, ccbulk::electron_temperature,
-                          ccbulk::electron_number_density>(md);
+                          ccbulk::electron_number_density, cv::aniso_flux>(md);
   auto v_out = riot::MakePack<cv::D>(md_out);
   const int ndim = md->GetParentPointer()->ndim;
   const Real inv_f_dt = limited ? 1.0 / (flux_limiter * dt) : 0.0;
@@ -180,7 +299,11 @@ void DiffusionToFaces(MeshData<Real> *md, MeshData<Real> *md_out, const Real dt,
                   v(b, ccbulk::electron_number_density(), k - koff, j - joff, i - ioff);
               const Real q_fs = 0.5 * (nr * (kberg * tr) * std::sqrt(kberg * tr / me) +
                                        nl * (kberg * tl) * std::sqrt(kberg * tl / me));
-              const Real q = d_face * std::abs(tr - tl) / coords.Dxc(dim + 1, k, j, i);
+              Real q = d_face * (tr - tl) / coords.Dxc(dim + 1, k, j, i);
+              if constexpr (anisotropic) {
+                q += AnisoFaceFlux(coords, v, b, dim, k, j, i, koff, joff, ioff);
+              }
+              q = std::abs(q);
               v_out(b, te, cv::D(), k, j, i) =
                   d_face / (1.0 + q * inv_f_dt / std::max(q_fs, tiny));
             } else {
@@ -195,16 +318,21 @@ template <Conductivity model>
 void Conduction(MeshData<Real> *md, MeshData<Real> *md_out, const Real dt,
                 const Real flux_limiter) {
   CellConduction<model>(md, dt);
+  constexpr bool anisotropic = model == Conductivity::Braginskii;
+  // The correction flux of T_e, for the limiter and the residual
+  if constexpr (anisotropic) SetAnisoCellFlux<ccbulk::electron_temperature>(md, md_out);
   if (flux_limiter > 0.0) {
-    DiffusionToFaces<true>(md, md_out, dt, flux_limiter);
+    DiffusionToFaces<true, anisotropic>(md, md_out, dt, flux_limiter);
   } else {
-    DiffusionToFaces<false>(md, md_out, dt, flux_limiter);
+    DiffusionToFaces<false, anisotropic>(md, md_out, dt, flux_limiter);
   }
 }
 
 //----------------------------------------------------------------------------------------
 //! \brief The diffusion coefficients at the current T_e: Dcell = dt kappa in the cells
-//!        of md and the face D, with the flux limiter, in md_out
+//!        of md and the face D, with the flux limiter, in md_out. With the braginskii
+//!        model, kappa is kappa_perp, and Daniso and the correction flux aniso_flux of
+//!        T_e are set as well.
 TaskStatus CalculateConduction(MeshData<Real> *md, MeshData<Real> *md_out,
                                const Real dt) {
   auto &pkg = md->GetParentPointer()->packages.Get("generalized_ohm");
@@ -218,6 +346,9 @@ TaskStatus CalculateConduction(MeshData<Real> *md, MeshData<Real> *md_out,
     break;
   case Conductivity::Spitzer:
     Conduction<Conductivity::Spitzer>(md, md_out, dt, flux_limiter);
+    break;
+  case Conductivity::Braginskii:
+    Conduction<Conductivity::Braginskii>(md, md_out, dt, flux_limiter);
     break;
   }
   return TaskStatus::complete;
@@ -238,6 +369,17 @@ TaskStatus SetNewtonCoefficient(MeshData<Real> *md) {
         v(b, cv::dDcell_dT(), k, j, i) = slope * v(b, cv::Dcell(), k, j, i) /
                                          v(b, ccbulk::electron_temperature(), k, j, i);
       });
+  return TaskStatus::complete;
+}
+
+//----------------------------------------------------------------------------------------
+//! \brief Add the anisotropic correction of T_e to the fluxes of delta of md_rhs. With
+//!        recompute, the correction flux is first set again from the T_e of md, since
+//!        the operator of the solve overwrites it.
+TaskStatus AddAnisoRHSFluxes(MeshData<Real> *md, MeshData<Real> *md_rhs,
+                             const bool recompute) {
+  if (recompute) SetAnisoCellFlux<ccbulk::electron_temperature>(md, md);
+  AddAnisoFluxes<cv::delta>(md, md_rhs);
   return TaskStatus::complete;
 }
 
@@ -353,6 +495,12 @@ TaskStatus Completion(std::shared_ptr<reduce_t> l1, std::shared_ptr<int> passes,
   *passes += 1;
   if (partition == 0) {
     *pkg->MutableParam<int>("conduction_passes") = *passes;
+    // The most linear iterations of an iteration of the step
+    const int linear =
+        pkg->Param<std::shared_ptr<parthenon::solvers::SolverBase>>("conduction_solver")
+            ->GetFinalIterations();
+    int *max_linear = pkg->MutableParam<int>("conduction_solver_iterations");
+    *max_linear = (*passes == 1) ? linear : std::max(*max_linear, linear);
     // A single iteration is the linearized step, which is not expected to converge
     if (!converged && *passes >= max_iterations && max_iterations > 1) {
       *pkg->MutableParam<int>("conduction_unconverged_steps") += 1;
@@ -424,12 +572,19 @@ bool InitializeElectronConduction(StateDescriptor *pkg, ParameterInput *pin) {
                            "generalized_ohm/electron_conduction requires "
                            "parthenon/mesh/multigrid = true");
 
-  const std::string model =
-      pin->GetOrAddString("generalized_ohm", "electron_conductivity_model", "spitzer",
-                          std::vector<std::string>{"constant", "power_law", "spitzer"},
-                          "Electron conductivity: constant, the power law kappa_0 (T_e / "
-                          "T_0)^n, or the Spitzer-Harm conductivity times kappa_0");
+  const std::string model = pin->GetOrAddString(
+      "generalized_ohm", "electron_conductivity_model", "spitzer",
+      std::vector<std::string>{"constant", "power_law", "spitzer", "braginskii"},
+      "Electron conductivity: constant, the power law kappa_0 (T_e / T_0)^n, the "
+      "Spitzer-Harm conductivity times kappa_0, or the Braginskii conductivity "
+      "tensor of a magnetized plasma times kappa_0");
   params.Add("electron_conductivity_model", ConductivityFromString(model));
+  const bool anisotropic = model == "braginskii";
+  PARTHENON_REQUIRE_THROWS(!anisotropic || pin->GetOrAddBoolean("physics", "mhd", false),
+                           "The braginskii electron conductivity needs physics/mhd = "
+                           "true");
+  PARTHENON_REQUIRE_THROWS(!anisotropic || parthenon::Globals::nghost > 1,
+                           "The braginskii electron conductivity needs nghost >= 2");
   params.Add("electron_conductivity",
              pin->GetOrAddReal("generalized_ohm", "electron_conductivity", 1.0,
                                "kappa_0 of the electron conductivity"));
@@ -441,7 +596,8 @@ bool InitializeElectronConduction(StateDescriptor *pkg, ParameterInput *pin) {
                         "n of the power_law electron conductivity");
   params.Add("electron_conductivity_exponent", exponent);
   // The exponent s of the conductivity in T_e for the Newton Jacobian, d kappa / d T_e =
-  // s kappa / T_e (5/2 for Spitzer, neglecting the Coulomb logarithm and the ionization)
+  // s kappa / T_e (5/2 for Spitzer, neglecting the Coulomb logarithm and the ionization).
+  // The braginskii model sets the derivative itself.
   const Real slope = model == "constant" ? 0.0 : model == "power_law" ? exponent : 2.5;
   params.Add("electron_conductivity_slope", slope);
 
@@ -504,23 +660,39 @@ bool InitializeElectronConduction(StateDescriptor *pkg, ParameterInput *pin) {
       {Metadata::Cell, Metadata::Intensive, Metadata::Derived, Metadata::OneCopy});
   pkg->AddField<cv::temperature_old>(m);
   pkg->AddField<cv::temp_tstep_criterion>(m);
+  if (anisotropic) {
+    // Used by the leaf grid operator only, so not restricted
+    auto m_aniso = Metadata({Metadata::Derived, Metadata::OneCopy, Metadata::Cell,
+                             Metadata::Vector, OperatorSplit},
+                            std::vector<int>{3});
+    pkg->AddField<cv::Daniso>(m_aniso);
+    pkg->AddField<cv::aniso_flux>(m_aniso);
+  }
 
   const std::string solver_params = "generalized_ohm/conduction_solver_params";
-  if (newton) {
-    params.Add("conduction_solver",
-               std::make_shared<newton_solver_t>(base_container, u_container,
-                                                 rhs_container, pin, solver_params));
+  auto make_solver =
+      [&](auto equation) -> std::shared_ptr<parthenon::solvers::SolverBase> {
+    return std::make_shared<BiCGSTABSolver<decltype(equation)>>(
+        base_container, u_container, rhs_container, pin, solver_params);
+  };
+  std::shared_ptr<parthenon::solvers::SolverBase> solver;
+  if (newton && anisotropic) {
+    solver = make_solver(ConductionOperator<true, true>());
+  } else if (newton) {
+    solver = make_solver(ConductionOperator<true, false>());
+  } else if (anisotropic) {
+    solver = make_solver(ConductionOperator<false, true>());
   } else {
-    params.Add("conduction_solver",
-               std::make_shared<solver_t>(base_container, u_container, rhs_container, pin,
-                                          solver_params));
+    solver = make_solver(ConductionEquation());
   }
+  params.Add("conduction_solver", solver);
   // {sum |dT_e|, sum T_e} of an iteration. The reducer dups the communicator on
   // construction, so it is made once.
   params.Add("conduction_l1", std::make_shared<reduce_t>());
   // Iterations of the latest step (history output) and the steps that did not converge
   params.Add("conduction_passes", 0, Params::Mutability::Mutable);
   params.Add("conduction_unconverged_steps", 0, Params::Mutability::Mutable);
+  params.Add("conduction_solver_iterations", 0, Params::Mutability::Mutable);
   // Added to the histories of the resistive solve, which are mutable
   parthenon::HstVar_list histories{};
   auto *hist = &histories;
@@ -529,6 +701,9 @@ bool InitializeElectronConduction(StateDescriptor *pkg, ParameterInput *pin) {
   }
   hist->emplace_back(parthenon::UserHistoryOperation::max, electron_conduction_iterations,
                      "electron_conduction_iterations");
+  hist->emplace_back(parthenon::UserHistoryOperation::max,
+                     electron_conduction_solver_iterations,
+                     "electron_conduction_solver_iterations");
   if (hist == &histories) pkg->AddParam<>(parthenon::hist_param_key, histories, true);
   return true;
 }
@@ -563,6 +738,16 @@ Real electron_conduction_iterations(MeshData<Real> *md) {
 }
 
 //----------------------------------------------------------------------------------------
+//! \fn  Real GeneralizedOhm::electron_conduction_solver_iterations
+//! \brief The most linear solver iterations of an iteration of the latest electron
+//!        conduction step (history output)
+Real electron_conduction_solver_iterations(MeshData<Real> *md) {
+  return md->GetMeshPointer()
+      ->packages.Get("generalized_ohm")
+      ->Param<int>("conduction_solver_iterations");
+}
+
+//----------------------------------------------------------------------------------------
 //! \fn  TaskCollection GeneralizedOhm::ElectronConductionStep
 //! \brief Backward Euler step of the electron conduction (see the top of this file)
 parthenon::TaskCollection ElectronConductionStep(Mesh *pmesh, parthenon::SimTime &tm,
@@ -575,12 +760,18 @@ parthenon::TaskCollection ElectronConductionStep(Mesh *pmesh, parthenon::SimTime
   auto &pkg = pmesh->packages.Get("generalized_ohm");
   const int iterations = pkg->Param<int>("electron_conduction_iterations");
   const bool newton = pkg->Param<bool>("electron_conduction_newton");
+  const bool anisotropic =
+      pkg->Param<Conductivity>("electron_conductivity_model") == Conductivity::Braginskii;
   auto l1 = pkg->Param<std::shared_ptr<reduce_t>>("conduction_l1");
+  auto solver =
+      pkg->Param<std::shared_ptr<parthenon::solvers::SolverBase>>("conduction_solver");
   std::vector<std::string> solver_vars{ccbulk::electron_temperature::name(),
                                        cv::D::name(), cv::diag_loc::name(),
                                        cv::delta::name()};
-  if (newton) {
-    solver_vars.insert(solver_vars.end(), {cv::Dcell::name(), cv::dDcell_dT::name()});
+  if (newton || anisotropic) solver_vars.push_back(cv::Dcell::name());
+  if (newton) solver_vars.push_back(cv::dDcell_dT::name());
+  if (anisotropic) {
+    solver_vars.insert(solver_vars.end(), {cv::Daniso::name(), cv::aniso_flux::name()});
   }
 
   const int num_partitions = pmesh->DefaultNumPartitions();
@@ -594,11 +785,6 @@ parthenon::TaskCollection ElectronConductionStep(Mesh *pmesh, parthenon::SimTime
     // The solver base container on the multigrid levels, which setup fills with the
     // restricted coefficients
     RiotUtils::AddMultigridSolverContainers(pmesh, i, base_container, solver_vars);
-
-    auto add_solve = [i, pmesh](parthenon::TaskList &tl, auto solver, const TaskID dep) {
-      auto setup = solver->AddSetupTasks(tl, dep, i, pmesh);
-      return solver->AddTasks(tl, setup, i, pmesh);
-    };
 
     auto store = tl.AddTask(none, StoreTemperature, md_base.get());
     auto [itl, iterate] = tl.AddSublist(store, {1, iterations});
@@ -617,18 +803,17 @@ parthenon::TaskCollection ElectronConductionStep(Mesh *pmesh, parthenon::SimTime
           coef,
           Ionization::CalculateRHSFluxes<ccbulk::electron_temperature, cv::D, cv::delta>,
           md, md_rhs);
+      if (anisotropic) {
+        flux = itl.AddTask(flux, AddAnisoRHSFluxes, md.get(), md_rhs.get(), false);
+      }
       auto rhs =
           Ionization::AddFluxContribution<cv::delta>(itl, flux | local, md, md_rhs);
-      TaskID solve;
-      if (newton) {
-        auto slope = itl.AddTask(coef, SetNewtonCoefficient, md_base.get());
-        solve = add_solve(
-            itl, pkg->Param<std::shared_ptr<newton_solver_t>>("conduction_solver"),
-            rhs | slope);
-      } else {
-        solve = add_solve(itl, pkg->Param<std::shared_ptr<solver_t>>("conduction_solver"),
-                          rhs);
+      // The braginskii model sets the derivative of Dcell with Dcell
+      if (newton && !anisotropic) {
+        rhs = rhs | itl.AddTask(coef, SetNewtonCoefficient, md_base.get());
       }
+      auto setup = solver->AddSetupTasks(itl, rhs, i, pmesh);
+      auto solve = solver->AddTasks(itl, setup, i, pmesh);
       // delta in the ghosts, so the iterate is current there for the coefficients
       auto exchange = parthenon::AddBoundaryExchangeTasks<parthenon::BoundaryType::any>(
           solve, itl, md_u, pmesh->multilevel);
@@ -649,6 +834,9 @@ parthenon::TaskCollection ElectronConductionStep(Mesh *pmesh, parthenon::SimTime
         iterate,
         Ionization::CalculateRHSFluxes<ccbulk::electron_temperature, cv::D, cv::delta>,
         md, md_rhs);
+    if (anisotropic) {
+      flux = tl.AddTask(flux, AddAnisoRHSFluxes, md.get(), md_rhs.get(), true);
+    }
     auto zero = tl.AddTask(
         flux, parthenon::solvers::utils::SetToZero<parthenon::TypeList<cv::delta>>,
         md_rhs);

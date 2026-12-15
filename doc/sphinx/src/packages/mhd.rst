@@ -82,7 +82,9 @@ MHD cannot be combined with material strength or the BHR mix model.
 Radiation transport and multigroup diffusion only change the internal
 energy, which the shared derived-state fill turns into a total energy that
 includes :math:`B^2/2`, so they need no MHD-specific coupling. With ionization the electron energy is advected as in
-hydro; conduction stays isotropic (it does not follow :math:`\vec{B}`). Sparse physics is turned off
+hydro; the conduction of the ionization package stays isotropic (it does not
+follow :math:`\vec{B}`), while the ``braginskii`` electron conductivity of the
+generalized Ohm's law package follows it (see :ref:`sec:gol-conduction`). Sparse physics is turned off
 automatically when MHD is enabled.
 
 Generalized Ohm's law
@@ -299,6 +301,17 @@ block.
   = ``electron_conductivity``, :math:`T_0` =
   ``electron_conductivity_temperature`` and :math:`n` =
   ``electron_conductivity_exponent``.
+- ``braginskii``: the conductivity tensor of a magnetized plasma,
+  :math:`\kappa = \kappa_\perp\mathsf{I} + (\kappa_\parallel -
+  \kappa_\perp)\hat{b}\hat{b}`, with :math:`\hat{b}` the direction of the
+  cell field. :math:`\kappa_\parallel` is the ``spitzer`` conductivity and
+  :math:`\kappa_\perp/\kappa_\parallel` is Braginskii's ratio (Rev. Plasma
+  Phys. 1, 205, 1965, Table 2, interpolated in :math:`1/Z`) at the Hall
+  parameter :math:`x_e = \omega_{ce}\tau_e` of each material, which falls from
+  1 at :math:`x_e = 0` as about :math:`x_e^{-2}`. The cross-field (Righi–Leduc)
+  part is not included. It needs ``physics/mhd = true`` and
+  ``parthenon/mesh/nghost`` of at least 2, and at :math:`\vec{B} = 0` it is
+  the ``spitzer`` model.
 
 The face conductivity is the mean of the two cells. With
 ``electron_conduction_newton`` the Jacobian also has its derivative with
@@ -306,15 +319,63 @@ respect to :math:`T_e` in either cell, with :math:`\partial\kappa/\partial T_e
 = s\,\kappa/T_e` and :math:`s` the exponent of the model in :math:`T_e` (0 for
 ``constant``, :math:`n` for ``power_law`` and 5/2 for ``spitzer``, neglecting
 the dependence of the Coulomb logarithm and the ionization on :math:`T_e`).
+For ``braginskii`` this is the derivative of :math:`\kappa_\perp`, with
+:math:`x_e \propto T_e^{3/2}`, and the anisotropic part is lagged.
 This Jacobian is not symmetric; the multigrid preconditioner keeps the
 lagged-coefficient operator.
+
+With ``braginskii`` the isotropic part :math:`\kappa_\perp` takes the face
+fluxes above, and the correction :math:`(\kappa_\parallel -
+\kappa_\perp)\hat{b}\hat{b} = \vec{a}\vec{a}^T/\Delta t` adds to each face
+the mean over its two cells of :math:`\vec{a}(\vec{a}\cdot\nabla T_e)`, from
+centered cell gradients and weighted by the cell volumes. Its divergence is
+the adjoint of the cell gradient, so the correction is symmetric and positive
+semi-definite, and vanishes on faces of zero area (the axis). It is part of
+the residual and of the Jacobian on the leaf grid, but the multigrid levels
+hold only :math:`\kappa_\perp`, so the preconditioner is isotropic and the
+iterations grow with the anisotropy. In ``conduction_aniso.py --noise 8``
+(hydrogen at :math:`10^7` K and :math:`10^{-3}` g/cm\ :sup:`3`), the linear
+iterations of a nonlinear iteration (``electron_conduction_solver_iterations``)
+are
+
+.. list-table::
+   :header-rows: 1
+
+   * - :math:`x_e`
+     - :math:`\kappa_\parallel/\kappa_\perp`
+     - :math:`32^2`
+     - :math:`64^2`
+   * - 0
+     - 1
+     - 10
+     - 12
+   * - 0.56
+     - 2.0
+     - 15
+     - 17
+   * - 1.7
+     - 6.7
+     - 24
+     - 32
+   * - 3.3
+     - 14.5
+     - 30
+     - 38
+   * - 6.7
+     - 38
+     - 36
+     - 54
+
+so the model is meant for mild anisotropy, :math:`x_e \lesssim 1` and
+:math:`\kappa_\parallel/\kappa_\perp \lesssim 10`.
 
 Setting ``electron_flux_limiter`` to :math:`f > 0` limits the heat flux
 smoothly, dividing the conductivity on each face by :math:`1 + |q|/(f
 q_{fs})`, with :math:`|q| = \kappa\,|T_R - T_L|/\Delta x` the face-normal
 Spitzer–Härm flux and :math:`q_{fs} = n_e k_B T_e \sqrt{k_B T_e/m_e}` the
 free-streaming flux, averaged over the two cells. The flux is then bounded by
-:math:`f q_{fs}`. The limiter is evaluated at each iterate and lagged in the
+:math:`f q_{fs}`. With ``braginskii``, :math:`|q|` includes the anisotropic
+correction. The limiter is evaluated at each iterate and lagged in the
 Jacobian, so Newton iterations converge only linearly where it acts.
 
 The time step limits the change of :math:`T_e` in a step to about
@@ -362,7 +423,8 @@ round-off. With implicit resistivity it also records
 ``resistivity_iterations``, the BiCGSTAB iterations of the latest
 resistive solve. With electron conduction it records
 ``electron_conduction_iterations``, the nonlinear iterations of the latest
-step. The cell-centered field ``ccbulk::bfield`` and the divergence
+step, and ``electron_conduction_solver_iterations``, the most linear solver
+iterations of one of them. The cell-centered field ``ccbulk::bfield`` and the divergence
 ``ccbulk::divb`` can be added to the HDF5 outputs.
 
 Example Decks
@@ -388,7 +450,9 @@ layers whose power law diffusivities differ by ``--contrast``, and
 threaded by a uniform field ``--b0``, and its temperature matches the run
 without a field. ``resistive_aniso.py`` decays a Fourier mode across or along a
 strong uniform field in hydrogen with the ``braginskii`` model, and ``--noise``
-adds a broad spectrum of modes. Each deck takes ``--help``.
+adds a broad spectrum of modes. ``conduction_aniso.py`` decays an electron
+temperature mode with the ``braginskii`` conductivity in a uniform field along
+``--bdir``, across or along the wave vector, also with ``--noise``. Each deck takes ``--help``.
 
 Input Parameters
 ----------------
@@ -465,7 +529,7 @@ Input Parameters
    * - electron_conductivity_model
      - string
      - ``spitzer``
-     - ``constant``, ``power_law`` or ``spitzer``.
+     - ``constant``, ``power_law``, ``spitzer`` or ``braginskii`` (requires ``physics/mhd`` and ``nghost`` :math:`\ge` 2).
    * - electron_conductivity
      - Real
      - ``1``
@@ -587,3 +651,7 @@ addition to those of Chapter :ref:`chap:hydro`. ``ffbulk`` is
      - :math:`T_e^n`
      - 1, 1
      - Cell, Derived, OneCopy; electron temperature at the start of the step and the time step criterion of its change.
+   * - gol::Daniso, gol::aniso_flux
+     - :math:`\vec{a}`, :math:`\vec{a}(\vec{a}\cdot\nabla T)`
+     - 3, 3
+     - Cell, Derived, OneCopy, Vector, OperatorSplit; anisotropic correction :math:`\vec{a} = \sqrt{\Delta t\,(\kappa_\parallel - \kappa_\perp)}\,\hat{b}` of the ``braginskii`` model and its cell flux (scratch). ``braginskii`` only.
