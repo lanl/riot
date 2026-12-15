@@ -12,6 +12,7 @@
 //========================================================================================
 // This file was made in part with generative AI.
 
+#include <algorithm>
 #include <limits>
 #include <memory>
 #include <set>
@@ -101,16 +102,13 @@ Real ResistiveTimestep(MeshData<Real> *md) {
         });
       });
 }
-} // namespace
-
 //----------------------------------------------------------------------------------------
-//! \fn  std::shared_ptr<StateDescriptor> GeneralizedOhm::Initialize
-//! \brief Parameters and fields of the generalized Ohm's law package
-std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
-  auto pkg = std::make_shared<StateDescriptor>("generalized_ohm");
+//! \brief Parameters and fields of the Ohmic resistivity
+void InitializeResistivity(StateDescriptor *pkg, ParameterInput *pin) {
   Params &params = pkg->AllParams();
-
   const bool do_ionization = pin->GetOrAddBoolean("physics", "ionization", false);
+  PARTHENON_REQUIRE_THROWS(pin->GetOrAddBoolean("physics", "mhd", false),
+                           "The resistivity of the generalized Ohm's law requires MHD");
 
   const Real eta = pin->GetReal(
       "generalized_ohm", "eta",
@@ -245,13 +243,35 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
     scalar_histories.emplace_back(parthenon::UserHistoryOperation::max,
                                   resistivity_iterations, "resistivity_iterations");
     pkg->AddParam<>(parthenon::hist_param_key, scalar_histories, true);
+  } else if (do_ionization) {
+    pkg->RegisterMeshDataSubset("dudt", RiotUtils::MakePackageDudtRequirements(
+                                            {ccbulk::electron_internal_energy::name()}));
+  }
+}
+} // namespace
+
+//----------------------------------------------------------------------------------------
+//! \fn  std::shared_ptr<StateDescriptor> GeneralizedOhm::Initialize
+//! \brief Parameters and fields of the generalized Ohm's law package
+std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
+  auto pkg = std::make_shared<StateDescriptor>("generalized_ohm");
+  Params &params = pkg->AllParams();
+
+  const bool resistivity = pin->GetOrAddBoolean("generalized_ohm", "resistivity", true,
+                                                "Ohmic resistivity in the induction "
+                                                "equation");
+  params.Add("resistivity", resistivity);
+  if (resistivity) {
+    InitializeResistivity(pkg.get(), pin);
   } else {
+    params.Add("implicit", false);
+  }
+  // The resistive EMF of the hydro step
+  const bool explicit_resistivity = resistivity && !params.Get<bool>("implicit");
+  params.Add("explicit_resistivity", explicit_resistivity);
+  const bool electron_conduction = InitializeElectronConduction(pkg.get(), pin);
+  if (explicit_resistivity || electron_conduction) {
     pkg->EstimateTimestepMesh = EstimateTimestepMesh;
-    if (do_ionization) {
-      pkg->RegisterMeshDataSubset("dudt",
-                                  RiotUtils::MakePackageDudtRequirements(
-                                      {ccbulk::electron_internal_energy::name()}));
-    }
   }
 
   return pkg;
@@ -259,18 +279,25 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
 
 //----------------------------------------------------------------------------------------
 //! \fn  Real GeneralizedOhm::EstimateTimestepMesh
-//! \brief The explicit resistive limit, cfl / sum_d 2 eta / dx_d^2 with the hydro cfl and
-//!        eta in the cells from the current state. With the braginskii model eta is the
-//!        largest eigenvalue D_perp of the tensor, D_par plus half the trace of its
-//!        anisotropic part.
+//! \brief With explicit resistivity, the explicit resistive limit, cfl / sum_d 2 eta /
+//!        dx_d^2 with the hydro cfl and eta in the cells from the current state. With the
+//!        braginskii model eta is the largest eigenvalue D_perp of the tensor, D_par plus
+//!        half the trace of its anisotropic part. With electron conduction, the limit on
+//!        the change of T_e (ElectronConductionTimestep).
 Real EstimateTimestepMesh(MeshData<Real> *md) {
   auto pm = md->GetParentPointer();
-  FillCellResistivity(md, IndexDomain::interior);
-  const Real min_dt = pm->packages.Get("generalized_ohm")->Param<bool>("anisotropic")
-                          ? ResistiveTimestep<true>(md)
-                          : ResistiveTimestep<false>(md);
-  const Real cfl = pm->packages.Get("hydro")->Param<Real>("cfl");
-  return cfl * min_dt;
+  auto &pkg = pm->packages.Get("generalized_ohm");
+  Real dt = std::numeric_limits<Real>::max();
+  if (pkg->Param<bool>("explicit_resistivity")) {
+    FillCellResistivity(md, IndexDomain::interior);
+    const Real min_dt = pkg->Param<bool>("anisotropic") ? ResistiveTimestep<true>(md)
+                                                        : ResistiveTimestep<false>(md);
+    dt = pm->packages.Get("hydro")->Param<Real>("cfl") * min_dt;
+  }
+  if (pkg->Param<bool>("electron_conduction")) {
+    dt = std::min(dt, ElectronConductionTimestep(md));
+  }
+  return dt;
 }
 
 //----------------------------------------------------------------------------------------

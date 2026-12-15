@@ -113,8 +113,9 @@ RiotDriver::RiotDriver(ParameterInput *pin, ApplicationInput *app_in, Mesh *pm)
   sparse_dealloc = riot_pkg->Param<bool>("sparse_dealloc");
   use_general_pte = (do_hydro) ? mat_pkg->Param<bool>("use_general_pte") : false;
   do_mhd = (do_hydro) ? hydro_pkg->Param<bool>("do_mhd") : false;
-  do_explicit_resistivity = riot_pkg->Param<bool>("do_generalized_ohm") &&
-                            !pm->packages.Get("generalized_ohm")->Param<bool>("implicit");
+  do_explicit_resistivity =
+      riot_pkg->Param<bool>("do_generalized_ohm") &&
+      pm->packages.Get("generalized_ohm")->Param<bool>("explicit_resistivity");
 }
 
 //----------------------------------------------------------------------------------------

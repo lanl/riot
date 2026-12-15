@@ -12,10 +12,7 @@
 //========================================================================================
 // This file was made in part with generative AI.
 
-#include <cmath>
-#include <limits>
 #include <memory>
-#include <vector>
 
 #include <ports-of-call/robust_utils.hpp>
 
@@ -93,9 +90,9 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
   physics->AddParam("electron_thermal_conduction", electron_thermal_conduction);
   const std::string electron_conductivity_model = pin->GetOrAddString(
       "ionization", "electron_conductivity_model", "spitzer_volume_average_arithmetic",
-      std::vector<std::string>{
-          "constant", "power_law", "spitzer_volume_average_arithmetic",
-          "spitzer_volume_average_harmonic", "spitzer_electron_number_density_average"},
+      std::vector<std::string>{"constant", "spitzer_volume_average_arithmetic",
+                               "spitzer_volume_average_harmonic",
+                               "spitzer_electron_number_density_average"},
       "Model to use for electron thermal conductivity");
   physics->AddParam("electron_conductivity_model", electron_conductivity_model);
   const std::string coulomb_logarithm =
@@ -107,72 +104,6 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
       pin->GetOrAddReal("ionization", "electron_conductivity", 0e0,
                         "Electron thermal conductivity if constant model is selected");
   physics->AddParam("electron_conductivity", electron_conductivity);
-  const Real electron_conductivity_temperature = pin->GetOrAddReal(
-      "ionization", "electron_conductivity_temperature", 1.0,
-      "Reference temperature T_0 of the power_law electron conductivity");
-  physics->AddParam("electron_conductivity_temperature",
-                    electron_conductivity_temperature);
-  const Real electron_conductivity_exponent =
-      pin->GetOrAddReal("ionization", "electron_conductivity_exponent", 2.5,
-                        "Exponent n of the power_law electron conductivity, "
-                        "electron_conductivity (T_e / T_0)^n");
-  physics->AddParam("electron_conductivity_exponent", electron_conductivity_exponent);
-
-  // Nonlinear electron conduction: with iterations > 0 the backward Euler step is solved
-  // by iterating the linearized solve with the conductivity and heat capacity at the
-  // latest iterate, to a relative L1 change of tolerance in T_e, and the electron
-  // energy is updated by the divergence of the final heat flux
-  const int conduction_iterations = pin->GetOrAddInteger(
-      "ionization", "electron_conduction_iterations", 0,
-      "Maximum nonlinear iterations of the electron conduction step (0 for the "
-      "single linearized solve)");
-  PARTHENON_REQUIRE_THROWS(conduction_iterations >= 0,
-                           "ionization/electron_conduction_iterations must be >= 0");
-  physics->AddParam("electron_conduction_iterations", conduction_iterations);
-  const Real conduction_tolerance = pin->GetOrAddReal(
-      "ionization", "electron_conduction_tolerance", 1.0e-8,
-      "Relative L1 change of T_e at which the nonlinear electron conduction stops");
-  physics->AddParam("electron_conduction_tolerance", conduction_tolerance);
-  // Newton iterations: the Jacobian adds the derivative of the conductivity, taken as
-  // d kappa / d T_e = s kappa / T_e with s the exponent of the model in T_e (5/2 for
-  // Spitzer, neglecting the Coulomb logarithm and the ionization state)
-  const bool conduction_newton = pin->GetOrAddBoolean(
-      "ionization", "electron_conduction_newton", false,
-      "Newton (rather than lagged-coefficient) Jacobian of the nonlinear electron "
-      "conduction iterations");
-  const Real flux_limiter = pin->GetOrAddReal(
-      "ionization", "electron_flux_limiter", 0.0,
-      "Electron heat flux limiter f, bounding the flux by f n_e k_B T_e v_te; 0 for "
-      "none");
-  PARTHENON_REQUIRE_THROWS(flux_limiter >= 0.0,
-                           "ionization/electron_flux_limiter must be non-negative");
-  physics->AddParam("electron_flux_limiter", flux_limiter);
-  physics->AddParam("electron_conduction_newton",
-                    conduction_newton && conduction_iterations > 0);
-  {
-    const auto model =
-        ElectronConductivityModelEnumFromString(electron_conductivity_model);
-    const Real slope = model == ElectronThermalConductivityModel::Constant ? 0.0
-                       : model == ElectronThermalConductivityModel::PowerLaw
-                           ? electron_conductivity_exponent
-                           : 2.5;
-    physics->AddParam("electron_conductivity_slope", slope);
-  }
-  if (conduction_iterations > 0) {
-    // {sum |dT_e|, sum T_e} of an iteration. The reducer dups the communicator on
-    // construction, so it is made once.
-    physics->AddParam<>("conduction_l1",
-                        std::make_shared<parthenon::AllReduce<std::vector<Real>>>());
-    // Iterations of the latest step (history output) and the steps that did not converge
-    physics->AddParam<>("conduction_passes", 0, parthenon::Params::Mutability::Mutable);
-    physics->AddParam<>("conduction_unconverged_steps", 0,
-                        parthenon::Params::Mutability::Mutable);
-    parthenon::HstVar_list scalar_histories{};
-    scalar_histories.emplace_back(parthenon::UserHistoryOperation::max,
-                                  ElectronConductionIterations,
-                                  "electron_conduction_iterations");
-    physics->AddParam<>(parthenon::hist_param_key, scalar_histories, true);
-  }
 
   // timestep control. options:
   // explicit: explicit diffusion timescale dt ~ (dx)^2 / D
@@ -267,16 +198,6 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
   auto m_Dcell =
       Metadata({Metadata::Derived, Metadata::OneCopy, Metadata::Cell, OperatorSplit});
   physics->AddField<Dcell>(m_Dcell);
-  if (physics->Param<bool>("electron_conduction_newton")) {
-    physics->AddField<dDcell_dT>(m_Dcell);
-    using newton_solver_t =
-        parthenon::solvers::BiCGSTABSolver<NewtonDiffusionEquation<delta>>;
-    physics->AddParam<>("MGBiCGSTABsolver_newton",
-                        std::make_shared<newton_solver_t>(
-                            conduction_base_container, conduction_u_container,
-                            conduction_rhs_container, pin,
-                            "ionization/linear_solver_params"));
-  }
 
   auto m_D = Metadata({Metadata::Derived, Metadata::OneCopy, Metadata::Face,
                        Metadata::GMGRestrict, Metadata::CellMemAligned, OperatorSplit});
@@ -732,27 +653,6 @@ parthenon::TaskCollection ConductionStep(Mesh *pmesh, parthenon::SimTime &tm,
   std::shared_ptr<solver_t> bicgstab_solver =
       pkg->Param<std::shared_ptr<solver_t>>("MGBiCGSTABsolver");
 
-  const int nonlinear_iterations = Species == TransportSpecies::Electron
-                                       ? pkg->Param<int>("electron_conduction_iterations")
-                                       : 0;
-  const bool newton = Species == TransportSpecies::Electron &&
-                      pkg->Param<bool>("electron_conduction_newton");
-  using newton_solver_t =
-      parthenon::solvers::BiCGSTABSolver<NewtonDiffusionEquation<delta>>;
-  std::shared_ptr<newton_solver_t> newton_solver;
-  auto solver_vars = parthenon::GetNames<all_vars_tl>();
-  if (newton) {
-    newton_solver =
-        pkg->Param<std::shared_ptr<newton_solver_t>>("MGBiCGSTABsolver_newton");
-    solver_vars.push_back(Dcell::name());
-    solver_vars.push_back(dDcell_dT::name());
-  }
-  std::shared_ptr<parthenon::AllReduce<std::vector<Real>>> l1;
-  if (nonlinear_iterations > 0) {
-    l1 = pkg->Param<std::shared_ptr<parthenon::AllReduce<std::vector<Real>>>>(
-        "conduction_l1");
-  }
-
   const int num_partitions = pmesh->DefaultNumPartitions();
   parthenon::TaskRegion &tr = tc.AddRegion(num_partitions);
 
@@ -761,7 +661,8 @@ parthenon::TaskCollection ConductionStep(Mesh *pmesh, parthenon::SimTime &tm,
     auto &md_base = pmesh->mesh_data.GetOrAdd("base", i);
 
     // core container used by solver
-    auto &md = pmesh->mesh_data.Add(conduction_base_container, md_base, solver_vars);
+    auto &md = pmesh->mesh_data.Add(conduction_base_container, md_base,
+                                    parthenon::GetNames<all_vars_tl>());
     auto &md_u = pmesh->mesh_data.Add(conduction_u_container, md, {delta::name()});
 
     // holds solution
@@ -769,74 +670,7 @@ parthenon::TaskCollection ConductionStep(Mesh *pmesh, parthenon::SimTime &tm,
 
     // Build the solver base container from base on the multigrid partitions too
     RiotUtils::AddMultigridSolverContainers(pmesh, i, conduction_base_container,
-                                            solver_vars);
-
-    if (nonlinear_iterations > 0) {
-      // Backward Euler for T_e, E_e(T) - E_e(T^n) + div q(T) = 0 with q = -dt kappa(T)
-      // grad T, by iterating the linearized solve (rho c_ve + div q') delta = residual
-      // with kappa and c_ve at the latest iterate T, T -= delta (see
-      // ApplyNonlinearConductionUpdate). The first iteration is the linearized step.
-      using parthenon::TaskQualifier;
-      using reduce_t = parthenon::AllReduce<std::vector<Real>>;
-      auto store = tl.AddTask(none, StoreConductionTemperature, md_base.get());
-      auto [itl, iterate] = tl.AddSublist(store, {1, nonlinear_iterations});
-      {
-        auto passes = std::make_shared<int>(0);
-        auto reset = itl.AddTask(
-            TaskQualifier::once_per_region | TaskQualifier::local_sync, none,
-            [](reduce_t *l1) {
-              l1->val.assign(2, 0.0);
-              return TaskStatus::complete;
-            },
-            l1.get());
-        auto coef = itl.AddTask(reset, CalculateElectronThermalDiffusionCoefficient,
-                                md_base.get(), md.get(), dt);
-        auto local = itl.AddTask(reset, SetNonlinearConductionLocal, md_base.get(),
-                                 md.get(), md_rhs.get());
-        auto flux = itl.AddTask(
-            coef, CalculateRHSFluxes<ccbulk::electron_temperature, D, delta>, md, md_rhs);
-        auto rhs = AddFluxContribution<delta>(itl, flux | local, md, md_rhs);
-        auto add_solve = [i, pmesh](parthenon::TaskList &tl, auto &solver,
-                                    const parthenon::TaskID dep) {
-          auto setup = solver->AddSetupTasks(tl, dep, i, pmesh);
-          return solver->AddTasks(tl, setup, i, pmesh);
-        };
-        parthenon::TaskID solve;
-        if (newton) {
-          auto slope = itl.AddTask(coef, SetConductionNewtonCoefficient, md_base.get());
-          solve = add_solve(itl, newton_solver, rhs | slope);
-        } else {
-          solve = add_solve(itl, bicgstab_solver, rhs);
-        }
-        // delta in the ghosts, so the iterate is current there for the coefficients
-        auto exchange = parthenon::AddBoundaryExchangeTasks<parthenon::BoundaryType::any>(
-            solve, itl, md_u, pmesh->multilevel);
-        // local_sync, so every partition has added its sums before the reduction starts
-        auto update = itl.AddTask(TaskQualifier::local_sync, exchange,
-                                  ApplyNonlinearConductionUpdate, md_base.get(),
-                                  md_u.get(), l1.get());
-        auto start = itl.AddTask(TaskQualifier::once_per_region, update,
-                                 &reduce_t::StartReduce, l1.get(), MPI_SUM);
-        auto reduce =
-            itl.AddTask(TaskQualifier::once_per_region | TaskQualifier::local_sync, start,
-                        &reduce_t::CheckReduce, l1.get());
-        itl.AddTask(TaskQualifier::completion, reduce, NonlinearConductionCompletion, l1,
-                    passes, pmesh, i);
-      }
-      // Update the energies by the divergence of the heat flux of the final iterate,
-      // with the coefficients of the last iteration, so the step conserves energy
-      // whatever the tolerances
-      auto flux =
-          tl.AddTask(iterate, CalculateRHSFluxes<ccbulk::electron_temperature, D, delta>,
-                     md, md_rhs);
-      auto zero = tl.AddTask(
-          flux, parthenon::solvers::utils::SetToZero<parthenon::TypeList<delta>>, md_rhs);
-      auto div = AddFluxContribution<delta>(tl, zero, md, md_rhs);
-      auto update = tl.AddTask(div, UpdateStateFromConductionFluxes, md_base.get(),
-                               md_rhs.get(), dt);
-      RiotUtils::AddOperatorSplitFinalizeTasks(tl, update, md_base);
-      continue;
-    }
+                                            parthenon::GetNames<all_vars_tl>());
 
     parthenon::TaskID compute_conductivity;
     if constexpr (Species == TransportSpecies::Electron) {
@@ -888,60 +722,6 @@ template parthenon::TaskCollection
 ConductionStep<TransportSpecies::Ion>(Mesh *pmesh, parthenon::SimTime &tm, const Real dt);
 
 //----------------------------------------------------------------------------------------
-//! \fn  void Ionization::ElectronDiffusionToFaces
-//! \brief Average Dcell to the faces, D = (D_L + D_R) / 2. With limited, D is divided by
-//!        1 + |q| / (f q_fs), with |q| = D |T_R - T_L| / (dt dx) the face-normal heat
-//!        flux, q_fs = n_e k_B T_e sqrt(k_B T_e / m_e) the free-streaming flux averaged
-//!        over the two cells and f the electron_flux_limiter, which bounds |q| by f q_fs
-template <bool limited, class pack_t, class pack_out_t>
-void ElectronDiffusionToFaces(MeshData<Real> *md, const pack_t &v,
-                              const pack_out_t &v_out, const Real dt,
-                              const Real flux_limiter) {
-  using TE = parthenon::TopologicalElement;
-  namespace ccbulk = cell_variables::cell_averaged::bulk;
-  using CouplingModelConstants::kberg;
-  using CouplingModelConstants::me;
-  const int ndim = md->GetParentPointer()->ndim;
-  const Real inv_f_dt = limited ? 1.0 / (flux_limiter * dt) : 0.0;
-  // Without electrons (q_fs = 0) the limited flux vanishes
-  constexpr Real tiny = std::numeric_limits<Real>::min();
-  // The stencil reaches the low-side neighbor, so this loop uses (k, j, i)
-  for (int dim = 0; dim < ndim; ++dim) {
-    const auto te = dim == 0 ? TE::F1 : (dim == 1 ? TE::F2 : TE::F3);
-    const int ioff = dim == 0;
-    const int joff = dim == 1;
-    const int koff = dim == 2;
-    using lt = RiotUtils::LoopType<>;
-    auto idx_space_face =
-        lt::GetIndexSpace(IndexDomain::interior, 0, v.GetNBlocks(), md, te);
-    RiotLoop::outer(
-        idx_space_face, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
-          const auto &coords = v.GetCoordinates(b);
-          RiotLoop::inner(idx_range, [&](const int k, const int j, const int i) {
-            const Real d_face =
-                0.5 * (v(b, Ionization::Dcell(), k, j, i) +
-                       v(b, Ionization::Dcell(), k - koff, j - joff, i - ioff));
-            if constexpr (limited) {
-              const Real tr = v(b, ccbulk::electron_temperature(), k, j, i);
-              const Real tl =
-                  v(b, ccbulk::electron_temperature(), k - koff, j - joff, i - ioff);
-              const Real nr = v(b, ccbulk::electron_number_density(), k, j, i);
-              const Real nl =
-                  v(b, ccbulk::electron_number_density(), k - koff, j - joff, i - ioff);
-              const Real q_fs = 0.5 * (nr * (kberg * tr) * std::sqrt(kberg * tr / me) +
-                                       nl * (kberg * tl) * std::sqrt(kberg * tl / me));
-              const Real q = d_face * std::abs(tr - tl) / coords.Dxc(dim + 1, k, j, i);
-              v_out(b, te, Ionization::D(), k, j, i) =
-                  d_face / (1.0 + q * inv_f_dt / std::max(q_fs, tiny));
-            } else {
-              v_out(b, te, Ionization::D(), k, j, i) = d_face;
-            }
-          });
-        });
-  }
-}
-
-//----------------------------------------------------------------------------------------
 //! \fn  TaskStatus Ionization::CalculateElectronThermalDiffusionCoefficient
 //! \brief Electron thermal diffusion coefficient
 TaskStatus CalculateElectronThermalDiffusionCoefficient(MeshData<Real> *md,
@@ -955,8 +735,6 @@ TaskStatus CalculateElectronThermalDiffusionCoefficient(MeshData<Real> *md,
   auto pm = md->GetParentPointer();
   auto &options = pm->packages.Get("ionization");
   const Real k_e_const = options->Param<Real>("electron_conductivity");
-  const Real k_e_temperature = options->Param<Real>("electron_conductivity_temperature");
-  const Real k_e_exponent = options->Param<Real>("electron_conductivity_exponent");
   const std::string electron_conductivity_model =
       options->Param<std::string>("electron_conductivity_model");
   const ElectronThermalConductivityModel electron_model =
@@ -1038,13 +816,6 @@ TaskStatus CalculateElectronThermalDiffusionCoefficient(MeshData<Real> *md,
                   (m == 0) ? (dt * fvm(kji) * nem * k_mat / ccbulk_ne(kji))
                            : (d_cell(kji) + dt * fvm(kji) * nem * k_mat / ccbulk_ne(kji));
             });
-          } else if (electron_model == ElectronThermalConductivityModel::PowerLaw) {
-            RiotLoop::inner(idx_range, [&](const auto kji) {
-              const Real k_mat =
-                  k_e_const * std::pow(tele(kji) / k_e_temperature, k_e_exponent);
-              d_cell(kji) = (m == 0) ? (dt * fvm(kji) * k_mat)
-                                     : (d_cell(kji) + dt * fvm(kji) * k_mat);
-            });
           } else { // constant
             RiotLoop::inner(idx_range, [&](const auto kji) {
               d_cell(kji) = (m == 0) ? (dt * fvm(kji) * k_e_const) // folding dt in here
@@ -1062,11 +833,23 @@ TaskStatus CalculateElectronThermalDiffusionCoefficient(MeshData<Real> *md,
         }
       });
 
-  const Real flux_limiter = options->Param<Real>("electron_flux_limiter");
-  if (flux_limiter > 0.0) {
-    ElectronDiffusionToFaces<true>(md, v, v_out, dt, flux_limiter);
-  } else {
-    ElectronDiffusionToFaces<false>(md, v, v_out, dt, flux_limiter);
+  // --- Average kcell to faces. Dcell is cell-centered while D lives on faces, and the
+  // stencil reaches the low-side neighbor, so this loop uses (k, j, i).
+  for (int dim = 0; dim < ndim; ++dim) {
+    const auto te = dim == 0 ? TE::F1 : (dim == 1 ? TE::F2 : TE::F3);
+    const int ioff = dim == 0;
+    const int joff = dim == 1;
+    const int koff = dim == 2;
+    using lt = RiotUtils::LoopType<>;
+    auto idx_space_face = lt::GetIndexSpace(IndexDomain::interior, 0, nblocks, md, te);
+    RiotLoop::outer(
+        idx_space_face, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
+          RiotLoop::inner(idx_range, [&](const int k, const int j, const int i) {
+            v_out(b, te, Ionization::D(), k, j, i) =
+                0.5 * (v(b, Ionization::Dcell(), k, j, i) +
+                       v(b, Ionization::Dcell(), k - koff, j - joff, i - ioff));
+          });
+        });
   }
   return TaskStatus::complete;
 } // CalculateElectronThermalDiffusionCoefficient
@@ -1400,213 +1183,6 @@ template TaskStatus UpdateStateFromConduction<TransportSpecies::Electron>(
 template TaskStatus
 UpdateStateFromConduction<TransportSpecies::Ion>(MeshData<Real> *md_base,
                                                  MeshData<Real> *md_u, const Real dt);
-
-//----------------------------------------------------------------------------------------
-//! \fn  TaskStatus Ionization::SetConductionNewtonCoefficient
-//! \brief dDcell_dT = s Dcell / T_e, the derivative of the cell diffusion coefficient
-//!        with s the exponent of the conductivity model in T_e, for the Newton Jacobian
-TaskStatus SetConductionNewtonCoefficient(MeshData<Real> *md) {
-  namespace ccbulk = cell_variables::cell_averaged::bulk;
-  const Real slope = md->GetMeshPointer()
-                         ->packages.Get("ionization")
-                         ->Param<Real>("electron_conductivity_slope");
-  auto v = riot::MakePack<ccbulk::electron_temperature, Ionization::Dcell,
-                          Ionization::dDcell_dT>(md);
-  RiotFlatLoop::four_d(
-      "Ionization::SetConductionNewtonCoefficient",
-      RiotFlatLoop::GetIndexSpace(IndexDomain::entire, v.GetNBlocks(), md),
-      KOKKOS_LAMBDA(const int b, const int k, const int j, const int i) {
-        v(b, Ionization::dDcell_dT(), k, j, i) =
-            slope * v(b, Ionization::Dcell(), k, j, i) /
-            v(b, ccbulk::electron_temperature(), k, j, i);
-      });
-  return TaskStatus::complete;
-}
-
-//----------------------------------------------------------------------------------------
-//! \fn  Real Ionization::ElectronConductionIterations
-//! \brief Nonlinear iterations of the latest electron conduction step (history output)
-Real ElectronConductionIterations(MeshData<Real> *md) {
-  return md->GetMeshPointer()
-      ->packages.Get("ionization")
-      ->Param<int>("conduction_passes");
-}
-
-//----------------------------------------------------------------------------------------
-//! \fn  TaskStatus Ionization::StoreConductionTemperature
-//! \brief Store T_e^n in temperature_old, the start of the nonlinear conduction step
-TaskStatus StoreConductionTemperature(MeshData<Real> *md) {
-  namespace ccbulk = cell_variables::cell_averaged::bulk;
-  auto v = riot::MakePack<ccbulk::electron_temperature, Ionization::temperature_old>(md);
-  auto space = RiotFlatLoop::GetIndexSpace(IndexDomain::entire, v.GetNBlocks(), md);
-  RiotFlatLoop::four_d(
-      "Ionization::StoreConductionTemperature", space,
-      KOKKOS_LAMBDA(const int b, const int k, const int j, const int i) {
-        v(b, Ionization::temperature_old(), k, j, i) =
-            v(b, ccbulk::electron_temperature(), k, j, i);
-      });
-  return TaskStatus::complete;
-}
-
-//----------------------------------------------------------------------------------------
-//! \fn  TaskStatus Ionization::SetNonlinearConductionLocal
-//! \brief The heat capacity sum_m f_m rho_m c_ve,m at the iterate T_e in diag_loc of
-//!        md_out, and the local part of the residual, sum_m f_m rho_m (e_m(T_e) -
-//!        e_m(T_e^n)), in delta of md_rhs, with T_e^n from temperature_old
-TaskStatus SetNonlinearConductionLocal(MeshData<Real> *md, MeshData<Real> *md_out,
-                                       MeshData<Real> *md_rhs) {
-  namespace ccbulk = cell_variables::cell_averaged::bulk;
-  namespace ccmat = cell_variables::cell_averaged::mat;
-  namespace cm = cell_variables::material_averaged;
-
-  auto pm = md->GetParentPointer();
-  auto &materials = pm->packages.Get("materials");
-  const auto &electron_eos = materials->Param<RiotEOS::EOS_Array_t>("d.d.electron_EOS");
-  const auto &eos_from_matid =
-      materials->Param<parthenon::ParArray1D<int>>("d.EOS_from_matid");
-  const auto &nphase = materials->Param<parthenon::ParArray1D<int>>("d.nphase");
-
-  auto v = riot::MakePack<cm::lT_cache, cm::lr_cache, cm::rho, ccmat::rho,
-                          ccbulk::electron_temperature, cm::ionization_zbar,
-                          ccmat::volume_fraction, Ionization::temperature_old>(md);
-  auto v_out = riot::MakePack<Ionization::diag_loc>(md_out);
-  auto v_rhs = riot::MakePack<Ionization::delta>(md_rhs);
-  const int nblocks = v.GetNBlocks();
-
-  using lt = RiotUtils::LoopType<>;
-  auto idx_space = lt::GetIndexSpace(IndexDomain::entire, 0, nblocks, md,
-                                     parthenon::TopologicalElement::CC);
-  RiotLoop::outer(
-      idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
-        const int nmat = v.GetSize(b, ccmat::rho());
-        std::array<int, MAX_MATERIALS> eos_map;
-        RiotEOS::FillEosMap<ccmat::rho>(v, b, nmat, eos_from_matid, nphase, eos_map);
-
-        RiotLoop::inner(idx_range, [&](const int k, const int j, const int i) {
-          const Real tele = v(b, ccbulk::electron_temperature(), k, j, i);
-          const Real tele_old = v(b, Ionization::temperature_old(), k, j, i);
-          Real rhocve_sum = 0.0;
-          Real de_sum = 0.0;
-          RiotEOS::LambdaIndexerMulti<decltype(v)> lambda(v, b, k, j, i);
-          for (int m = 0; m < nmat; ++m) {
-            auto &eose = electron_eos(eos_map[m]);
-            const Real rhom = v(b, cm::rho(m), k, j, i);
-            const Real fvm = v(b, ccmat::volume_fraction(m), k, j, i);
-            rhocve_sum += rhom * fvm *
-                          eose.SpecificHeatFromDensityTemperature(rhom, tele, lambda[m]);
-            de_sum +=
-                rhom * fvm *
-                (eose.InternalEnergyFromDensityTemperature(rhom, tele, lambda[m]) -
-                 eose.InternalEnergyFromDensityTemperature(rhom, tele_old, lambda[m]));
-          }
-          v_out(b, Ionization::diag_loc(), k, j, i) = rhocve_sum;
-          v_rhs(b, Ionization::delta(), k, j, i) = de_sum;
-        });
-      });
-  return TaskStatus::complete;
-}
-
-//----------------------------------------------------------------------------------------
-//! \fn  TaskStatus Ionization::ApplyNonlinearConductionUpdate
-//! \brief T_e -= delta, as T_e exp(-delta / T_e) where that would lower T_e by more than
-//!        90%, which keeps it positive. Adds sum |delta| and sum T_e over the interior to
-//!        l1, for the convergence test.
-TaskStatus ApplyNonlinearConductionUpdate(MeshData<Real> *md_base, MeshData<Real> *md_u,
-                                          parthenon::AllReduce<std::vector<Real>> *l1) {
-  namespace ccbulk = cell_variables::cell_averaged::bulk;
-  auto v = riot::MakePack<Ionization::delta>(md_u);
-  auto v_base = riot::MakePack<ccbulk::electron_temperature>(md_base);
-  const int nblocks = v.GetNBlocks();
-
-  using rt =
-      RiotFlatReduce::ReductionType<RiotUtils::GlobalSum<Real, Kokkos::HostSpace, 2>>;
-  const auto sums = rt::four_d(
-      "Ionization::NonlinearConductionChange",
-      rt::GetIndexSpace(IndexDomain::interior, nblocks, md_u),
-      KOKKOS_LAMBDA(const int b, const int k, const int j, const int i,
-                    RiotUtils::array_type<Real, 2> &lsum) {
-        lsum.my_array[0] += std::abs(v(b, Ionization::delta(), k, j, i));
-        lsum.my_array[1] += v_base(b, ccbulk::electron_temperature(), k, j, i);
-      });
-  RiotFlatLoop::four_d(
-      "Ionization::ApplyNonlinearConductionUpdate",
-      RiotFlatLoop::GetIndexSpace(IndexDomain::entire, nblocks, md_u),
-      KOKKOS_LAMBDA(const int b, const int k, const int j, const int i) {
-        Real &tele = v_base(b, ccbulk::electron_temperature(), k, j, i);
-        const Real change = -v(b, Ionization::delta(), k, j, i);
-        tele = change < -0.9 * tele ? tele * std::exp(change / tele) : tele + change;
-      });
-  Kokkos::fence();
-  l1->val[0] += sums.my_array[0];
-  l1->val[1] += sums.my_array[1];
-  return TaskStatus::complete;
-}
-
-//----------------------------------------------------------------------------------------
-//! \fn  TaskStatus Ionization::NonlinearConductionCompletion
-//! \brief Stop the nonlinear conduction iterations when sum |delta| / sum T_e is below
-//!        the tolerance. After the maximum iterations the step continues from the last
-//!        iterate, and the unconverged step is counted and reported.
-TaskStatus
-NonlinearConductionCompletion(std::shared_ptr<parthenon::AllReduce<std::vector<Real>>> l1,
-                              std::shared_ptr<int> passes, Mesh *pmesh,
-                              const int partition) {
-  auto &pkg = pmesh->packages.Get("ionization");
-  const int max_iterations = pkg->Param<int>("electron_conduction_iterations");
-  const Real tolerance = pkg->Param<Real>("electron_conduction_tolerance");
-  const Real change = l1->val[0] / std::max(l1->val[1], std::numeric_limits<Real>::min());
-  const bool converged = change < tolerance;
-  *passes += 1;
-  if (partition == 0) {
-    *pkg->MutableParam<int>("conduction_passes") = *passes;
-    // A single iteration is the linearized step, which is not expected to converge
-    if (!converged && *passes >= max_iterations && max_iterations > 1) {
-      *pkg->MutableParam<int>("conduction_unconverged_steps") += 1;
-      if (parthenon::Globals::my_rank == 0) {
-        printf("WARNING: electron conduction did not converge in %i iterations "
-               "(relative change %e, tolerance %e)\n",
-               *passes, change, tolerance);
-      }
-    }
-  }
-  return converged ? TaskStatus::complete : TaskStatus::iterate;
-}
-
-//----------------------------------------------------------------------------------------
-//! \fn  TaskStatus Ionization::UpdateStateFromConductionFluxes
-//! \brief Add -div q, held in delta of md_rhs, to the electron and total energies. T_e
-//!        is the final iterate, the guess for the temperature of the new energy.
-TaskStatus UpdateStateFromConductionFluxes(MeshData<Real> *md_base,
-                                           MeshData<Real> *md_rhs, const Real dt) {
-  namespace ccbulk = cell_variables::cell_averaged::bulk;
-  auto &options = md_base->GetParentPointer()->packages.Get("ionization");
-  const Real T_scale_floor = options->Param<Real>("T_scale_floor");
-  const Real fractional_change_scale = options->Param<Real>("fractional_change_scale");
-
-  auto v = riot::MakePack<Ionization::delta>(md_rhs);
-  auto v_base =
-      riot::MakePack<ccbulk::electron_temperature, ccbulk::total_material_energy,
-                     ccbulk::electron_internal_energy, Ionization::temperature_old,
-                     Ionization::temp_tstep_criterion>(md_base);
-  RiotFlatLoop::four_d(
-      "Ionization::UpdateStateFromConductionFluxes",
-      RiotFlatLoop::GetIndexSpace(IndexDomain::interior, v.GetNBlocks(), md_rhs),
-      KOKKOS_LAMBDA(const int b, const int k, const int j, const int i) {
-        const Real dE = -v(b, Ionization::delta(), k, j, i);
-        v_base(b, ccbulk::electron_internal_energy(), k, j, i) += dE;
-        v_base(b, ccbulk::total_material_energy(), k, j, i) += dE;
-        // The ~logarithmic change for the timestep control, as UpdateStateFromConduction
-        const Real tele = v_base(b, ccbulk::electron_temperature(), k, j, i);
-        const Real tele_old = v_base(b, Ionization::temperature_old(), k, j, i);
-        const Real Tscale = std::max(tele, tele_old);
-        const Real del = Tscale > T_scale_floor
-                             ? std::abs(tele - tele_old) /
-                                   ((Tscale + T_scale_floor) * fractional_change_scale)
-                             : 0.0;
-        v_base(b, Ionization::temp_tstep_criterion(), k, j, i) = std::min(del, 2.0) / dt;
-      });
-  return TaskStatus::complete;
-}
 
 // Plasma viscosity calculation
 // See Arnault (2013), High Energy Density Physics
@@ -2033,8 +1609,6 @@ ElectronThermalConductivityModel
 ElectronConductivityModelEnumFromString(const std::string &model) {
   if (model == "constant") {
     return ElectronThermalConductivityModel::Constant;
-  } else if (model == "power_law") {
-    return ElectronThermalConductivityModel::PowerLaw;
   } else if (model == "spitzer_volume_average_arithmetic") {
     return ElectronThermalConductivityModel::SpitzerVolumeAverageArithmetic;
   } else if (model == "spitzer_volume_average_harmonic") {

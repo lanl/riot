@@ -103,19 +103,9 @@ using a BiCGSTAB linear solve. In a mixed cell the effective conductivity is a v
                 \frac{k_B^{7/2}}{e^4\sqrt{m_e}}\,\frac{T_e^{5/2}}{\ln\Lambda},
      \qquad \alpha(\bar{Z}_m) = \frac{1}{1 + 3.3/\bar{Z}_m},
 
-and the per-material ion conductivity :math:`\kappa_{i,m}` to the Braginskii form. Either may instead be set to a constant, and the electron conductivity to the power law :math:`\kappa_{e,m} = \kappa_0\,(T_e/T_0)^n` (``power_law``, with :math:`\kappa_0` = ``electron_conductivity``).
+and the per-material ion conductivity :math:`\kappa_{i,m}` to the Braginskii form. Either may instead be set to a constant.
 
-By default the step is linearized: :math:`\kappa` and :math:`c_v` are frozen at :math:`T^n` and the energy is updated by :math:`\rho c_v\,\delta T`. With a conductivity that rises steeply with temperature, such as Spitzer–Härm, a step much longer than the explicit diffusion time then lags a heat front, which advances into cold material only at its cold conductivity. Setting ``electron_conduction_iterations`` to :math:`N > 0` instead solves the backward-Euler equation for :math:`T_e` fully nonlinearly,
-
-.. math::
-
-     \sum_m f_m \rho_m \left[e_{e,m}(T_e) - e_{e,m}(T_e^n)\right] - \Delta t\,\nabla\!\cdot\!\left(\kappa(T_e)\,\nabla T_e\right) = 0 ,
-
-by up to :math:`N` iterations of the linearized solve with :math:`\kappa` and :math:`c_v` refreshed at the latest iterate (a lagged-coefficient Jacobian, without the :math:`\partial\kappa/\partial T` terms, so convergence is linear). An update that would lower :math:`T_e` by more than 90% is applied as :math:`T_e\,e^{-\delta/T_e}`, which keeps it positive. The iterations stop when :math:`\sum|\delta|/\sum T_e` over the mesh falls below ``electron_conduction_tolerance``; otherwise the step continues from the last iterate with a warning. The energies are then updated by the divergence of the heat flux at the final iterate, so the step conserves energy to round-off whether or not it converged. One iteration reproduces the linearized step. The iterations of the latest step are in the ``electron_conduction_iterations`` history column. ``heat_wave.py`` in ``inputs/ionization`` runs the Zel'dovich heat wave of :math:`\kappa \propto T^{5/2}`; at about 450 explicit diffusion times per step, the converged step keeps the front within a cell of the self-similar solution, where the linearized step lags it by a quarter, in 16 to 35 iterations per step.
-
-With ``electron_conduction_newton`` the Jacobian also has the derivative of the face conductivity, :math:`\tfrac12(\kappa_L+\kappa_R)`, with respect to :math:`T_e` in either cell, with :math:`\partial\kappa/\partial T_e = s\,\kappa/T_e` and :math:`s` the exponent of the model in :math:`T_e` (0 for ``constant``, ``electron_conductivity_exponent`` for ``power_law`` and 5/2 for the Spitzer models, neglecting the dependence of the Coulomb logarithm and the ionization on :math:`T_e`). The Jacobian is not symmetric; it is solved by BiCGSTAB, with the multigrid preconditioner on the lagged-coefficient operator. On the heat wave the iterations drop to 5 to 11 per step, to the same solution.
-
-Setting ``electron_flux_limiter`` to :math:`f > 0` limits the electron heat flux smoothly, dividing the conductivity on each face by :math:`1 + |q|/(f q_{fs})`, with :math:`|q| = \kappa\,|T_R - T_L|/\Delta x` the face-normal Spitzer–Härm flux and :math:`q_{fs} = n_e k_B T_e \sqrt{k_B T_e/m_e}` the free-streaming flux, averaged over the two cells. The flux is then bounded by :math:`f q_{fs}`. The limiter is evaluated with the conductivity, at :math:`T^n` for the linearized step and at each iterate of the nonlinear iterations, where it is lagged in the Jacobian, so Newton iterations converge only linearly where the limiter acts.
+The step is linearized, with :math:`\kappa` and :math:`c_v` frozen at :math:`T^n`. The generalized Ohm's law package has a nonlinear electron conduction step, which iterates to the backward-Euler solution and conserves energy to round-off (``generalized_ohm/electron_conduction``, Chapter :ref:`chap:mhd`); it replaces ``electron_thermal_conduction``, and the two cannot both be enabled.
 
 Plasma Viscosity
 ~~~~~~~~~~~~~~~~
@@ -195,35 +185,11 @@ Ionization is enabled with the ``ionization`` toggle in the ``<physics>`` block 
    * - electron_conductivity_model
      - string
      - ``spitzer_volume_average_arithmetic``
-     - Electron conductivity model (Spitzer variants, ``constant`` or ``power_law``).
+     - Electron conductivity model (Spitzer variants or ``constant``).
    * - electron_conductivity
      - Real
      - ``0.0``
-     - Constant electron conductivity, or :math:`\kappa_0` of ``power_law``.
-   * - electron_conductivity_temperature
-     - Real
-     - ``1.0``
-     - :math:`T_0` of ``power_law``.
-   * - electron_conductivity_exponent
-     - Real
-     - ``2.5``
-     - :math:`n` of ``power_law``.
-   * - electron_conduction_iterations
-     - int
-     - ``0``
-     - Maximum nonlinear iterations of the electron conduction step; 0 for the linearized step.
-   * - electron_conduction_tolerance
-     - Real
-     - ``1e-8``
-     - Tolerance on :math:`\sum|\delta T_e|/\sum T_e` of the nonlinear iterations.
-   * - electron_conduction_newton
-     - bool
-     - ``false``
-     - Add the :math:`\partial\kappa/\partial T_e` terms to the Jacobian of the nonlinear iterations (Newton).
-   * - electron_flux_limiter
-     - Real
-     - ``0``
-     - Heat flux limiter :math:`f`, bounding the electron heat flux by :math:`f n_e k_B T_e v_{te}`; 0 for none.
+     - Constant electron conductivity (if selected).
    * - ion_thermal_conduction
      - bool
      - ``false``

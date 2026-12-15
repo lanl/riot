@@ -27,6 +27,8 @@ set (SRC_LIST
   diagnostics/riot_viz.hpp
   diagnostics/stb_impl.c
 
+  generalized_ohm/electron_conduction.cpp
+  generalized_ohm/electron_conduction_equation.hpp
   generalized_ohm/generalized_ohm.cpp
   generalized_ohm/generalized_ohm.hpp
   generalized_ohm/resistive_operator.cpp

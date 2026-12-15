@@ -14,7 +14,8 @@
 #define GENERALIZED_OHM_GENERALIZED_OHM_HPP_
 // This file was made in part with generative AI.
 //
-// Generalized Ohm's law package, so far Ohmic resistivity for CT MHD, dB/dt =
+// Generalized Ohm's law package, so far Ohmic resistivity for CT MHD and the electron
+// heat conduction. The resistivity is dB/dt =
 // -curl(eta J) with J = curl B, for B in Heaviside-Lorentz units and the factors of c
 // absorbed into J and the EMF
 // (J = J_HL / c, EMF = c E_HL). Throughout the package eta (and the Deta fields) is the
@@ -27,6 +28,11 @@
 // The explicit mode adds eta J to the ideal EMF and eta J x B to the energy flux in the
 // hydro step (AddResistiveFluxes). The implicit mode is an operator split backward Euler
 // step (ResistiveStep).
+//
+// With electron_conduction the package also has the electron heat conduction, an
+// operator split backward Euler step for T_e after the B solve (ElectronConductionStep),
+// solved fully nonlinearly with an optional heat flux limiter. The resistivity can be
+// turned off (resistivity = false), leaving the conduction, which does not need MHD.
 
 #include <memory>
 
@@ -54,6 +60,13 @@ TaskStatus CopyBToResistiveSolve(MeshData<Real> *md_base, MeshData<Real> *md_u,
 TaskStatus SetImplicitResistiveFluxes(MeshData<Real> *md_u, MeshData<Real> *md_base);
 TaskStatus UpdateResistiveEnergy(MeshData<Real> *md, const Real dt);
 TaskStatus AddOhmicHeating(MeshData<Real> *md, MeshData<Real> *dudt);
+
+// electron_conduction.cpp
+bool InitializeElectronConduction(StateDescriptor *pkg, ParameterInput *pin);
+Real ElectronConductionTimestep(MeshData<Real> *md);
+Real electron_conduction_iterations(MeshData<Real> *md);
+parthenon::TaskCollection ElectronConductionStep(Mesh *pmesh, parthenon::SimTime &tm,
+                                                 const Real dt);
 } // namespace GeneralizedOhm
 
 #endif // GENERALIZED_OHM_GENERALIZED_OHM_HPP_

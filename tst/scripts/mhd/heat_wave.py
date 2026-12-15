@@ -13,13 +13,13 @@
 # This file was made in part with generative AI.
 
 #
-# Regression test for the nonlinear electron conduction step
-# (ionization/electron_conduction_iterations > 0): the planar Zel'dovich heat wave of
-# kappa ~ T^5/2, in 10 steps of about 450 explicit diffusion times each. The converged
-# nonlinear step must track the self-similar solution (L1 error and front position),
-# where the linearized step, with kappa frozen at T^n, stalls the front. A single
-# iteration must reproduce the linearized step to the solver tolerance, and the
-# electron and total energies must be conserved to round-off whether or not the
+# Regression test for the nonlinear electron conduction step of the generalized Ohm's
+# law: the planar Zel'dovich heat wave of kappa ~ T^5/2, in 10 steps of about 450
+# explicit diffusion times each. The converged nonlinear step must track the
+# self-similar solution (L1 error and front position), where the linearized step (a
+# single iteration), with kappa frozen at T^n, stalls the front. With a constant kappa a
+# single iteration must reproduce the linearized electron conduction of the ionization
+# package to the solver tolerance, and the electron and total energies must be conserved to round-off whether or not the
 # iterations converge (the energies are updated by the divergence of the heat flux). The
 # iterations of each step, from the history, are bounded, and the error decreases with
 # the step. With the Newton Jacobian (electron_conduction_newton) the step must converge
@@ -41,7 +41,7 @@ sys.path.insert(
 )
 from phdf import phdf
 
-sys.path[:0] = [riot.riot_input_path, riot.singularity_path, "../inputs/ionization"]
+sys.path[:0] = [riot.riot_input_path, riot.singularity_path, "../inputs/mhd"]
 from heat_wave import solution, start_time
 
 logger = logging.getLogger("riot" + __name__[7:])  # set logger name
@@ -55,8 +55,9 @@ FLUX_LIMIT = 0.3
 LIMITED = ["--nsteps", "1", "--growth", "1.2", "--flux_limit", str(FLUX_LIMIT)]
 # (problem_id, generator arguments)
 RUNS = [
-    ("heat_wave_linear", ["--iterations", "0"]),
     ("heat_wave_one", ["--iterations", "1"]),
+    ("heat_wave_constant", ["--iterations", "1", "--model", "constant"]),
+    ("heat_wave_ionization", ["--ionization"]),
     ("heat_wave", ["--iterations", "60"]),
     ("heat_wave_20", ["--iterations", "60", "--nsteps", "20"]),
     ("heat_wave_loose", ["--iterations", "3", "--tol", "1.0e-2"]),
@@ -66,10 +67,12 @@ RUNS = [
     ("heat_wave_limited_newton", ["--iterations", "60", "--newton"] + LIMITED),
 ]
 # Max L1 error of the converged runs over the L1 norm of the solution, measured 0.0246
-# (10 steps) and 0.0140 (20 steps), and min of the linearized run, measured 0.309
+# (10 steps) and 0.0140 (20 steps), and min of the linearized run (one iteration),
+# measured 0.309
 MAX_L1 = {"heat_wave": 0.03, "heat_wave_20": 0.017, "heat_wave_newton": 0.03}
 MIN_L1_LINEAR = 0.2
-# Max |T_one - T_linear| / T_c, measured 1.9e-13
+# Max |T_constant - T_ionization| / T_c of the linearized steps of constant kappa
+# (measured 1.1e-14)
 MAX_ONE_DIFF = 1.0e-10
 # Max relative change of the electron and total energies, measured 3.6e-16
 MAX_ENERGY_ERR = 1.0e-14
@@ -97,16 +100,14 @@ MIN_LIMITING = 4.0
 
 def run_one(problem_id, generator_args):
     logger.debug("Generating input " + __name__ + " " + problem_id)
-    riot.generate("ionization/heat_wave.py", generator_args)
+    riot.generate("mhd/heat_wave.py", generator_args)
     # Parthenon appends to an existing history file, so remove one left by a previous
     # run in a reused build directory
     hst = "build/src/" + problem_id + ".out0.hst"
     if os.path.exists(hst):
         os.remove(hst)
     logger.debug("Runnning test " + __name__ + " " + problem_id)
-    riot.mpirun(
-        nranks, "ionization/heat_wave.rin", ["parthenon/job/problem_id=" + problem_id]
-    )
+    riot.mpirun(nranks, "mhd/heat_wave.rin", ["parthenon/job/problem_id=" + problem_id])
 
 
 # Run riot
@@ -179,11 +180,11 @@ def analyze():
             analyze_status = False
             continue
 
-        # Uniform cells, so the totals are the sums over the cells. The linearized step
+        # Uniform cells, so the totals are the sums over the cells. The ionization step
         # updates the energies by rho c_ve delta, conservative only to the solver
         # tolerance (measured 3e-13).
         checked = ["electron_internal_energy", "total_material_energy"]
-        for var in [] if problem_id == "heat_wave_linear" else checked:
+        for var in [] if problem_id == "heat_wave_ionization" else checked:
             e0 = data0.Get("c.c.bulk." + var).sum()
             de = abs(data.Get("c.c.bulk." + var).sum() - e0) / e0
             logger.debug("{0}: {1} change {2:g}".format(problem_id, var, de))
@@ -214,7 +215,7 @@ def analyze():
                     )
                 )
                 analyze_status = False
-        if problem_id == "heat_wave_linear" and not l1 >= MIN_L1_LINEAR:
+        if problem_id == "heat_wave_one" and not l1 >= MIN_L1_LINEAR:
             logger.warning(
                 "{0}: L1 error {1:g} < {2:g}, the test no longer discriminates".format(
                     problem_id, l1, MIN_L1_LINEAR
@@ -225,10 +226,9 @@ def analyze():
         if "limited" in problem_id:
             analyze_status &= check_limited(problem_id, data0, data)
 
-        # time, dt, cycle, nbtotal, electron_conduction_iterations
         if problem_id in MAX_ITERS:
-            hst = np.loadtxt("build/src/" + problem_id + ".out0.hst", ndmin=2)
-            iters = hst[1:, 4].max()
+            hst = riot.history(problem_id)
+            iters = hst["electron_conduction_iterations"][1:].max()
             logger.debug("{0}: max iterations {1:g}".format(problem_id, iters))
             if iters > MAX_ITERS[problem_id]:
                 logger.warning(
@@ -238,11 +238,11 @@ def analyze():
                 )
                 analyze_status = False
 
-    diff = np.abs(final["heat_wave_one"] - final["heat_wave_linear"]).max()
-    logger.debug("One iteration - linearized step {0:g}".format(diff))
+    diff = np.abs(final["heat_wave_constant"] - final["heat_wave_ionization"]).max()
+    logger.debug("One iteration - ionization linearized step {0:g}".format(diff))
     if not diff <= MAX_ONE_DIFF:
         logger.warning(
-            "One iteration differs from the linearized step by {0:g} > {1:g}".format(
+            "One iteration differs from the ionization step by {0:g} > {1:g}".format(
                 diff, MAX_ONE_DIFF
             )
         )

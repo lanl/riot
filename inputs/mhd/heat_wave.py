@@ -21,9 +21,12 @@
 # with the front x_f growing as t^(1 / (n + 2)) at constant energy. The wave starts at
 # x_f = --xf0 with T_c = 1, at t0 = n xf0^2 / (2 (n + 2)), over a cold background --tfloor,
 # held at rest, and runs until x_f has grown by --growth, in --nsteps equal steps.
-# --iterations sets ionization/electron_conduction_iterations, 0 for the linearized step,
-# --newton ionization/electron_conduction_newton, and --flux_limit F the heat flux
-# limiter, which bounds the flux by F T^(3/2).
+# The conduction is the electron conduction of the generalized Ohm's law, without the
+# resistivity or MHD. --iterations sets generalized_ohm/electron_conduction_iterations, 1
+# for the linearized step, --newton generalized_ohm/electron_conduction_newton, and
+# --flux_limit F the heat flux limiter, which bounds the flux by F T^(3/2). --model
+# constant takes kappa = 1 instead, and --ionization the linearized electron conduction
+# of the ionization package, with the constant kappa.
 
 import argparse
 import numpy as np
@@ -59,6 +62,12 @@ def make_input():
     parser.add_argument("--tfloor", type=float, default=1.0e-3, help="Background T")
     parser.add_argument("--nsteps", type=int, default=10, help="Number of steps")
     parser.add_argument("--iterations", type=int, default=20, help="Nonlinear iters")
+    parser.add_argument(
+        "--model", choices=["power_law", "constant"], default="power_law"
+    )
+    parser.add_argument(
+        "--ionization", action="store_true", help="Ionization package conduction"
+    )
     parser.add_argument("--tol", type=float, default=1.0e-8, help="Nonlinear tolerance")
     parser.add_argument("--newton", action="store_true", help="Newton Jacobian")
     parser.add_argument(
@@ -124,27 +133,15 @@ def make_input():
         mean_atomic_number=1,
     )
 
-    riot.input("physics", hydro=True, ionization=True, fixed_fluid=True)
-    riot.input("hydro", recon="plm", cfl=0.8)
     riot.input(
-        "ionization",
-        root_tol=1.0e-20,
-        fully_ionized=True,
-        electron_ion_coupling=False,
-        electron_thermal_conduction=True,
-        electron_conductivity_model="power_law",
-        electron_conductivity=1.0,
-        electron_conductivity_temperature=1.0,
-        electron_conductivity_exponent=N,
-        electron_conduction_iterations=args.iterations,
-        electron_conduction_tolerance=args.tol,
-        electron_conduction_newton=args.newton,
-        electron_flux_limiter=args.flux_limit / free_streaming_scale(),
-        # Only the forced step
-        fractional_change_scale=1.0e10,
+        "physics",
+        hydro=True,
+        ionization=True,
+        fixed_fluid=True,
+        generalized_ohm=not args.ionization,
     )
-    riot.input(
-        "ionization/linear_solver_params",
+    riot.input("hydro", recon="plm", cfl=0.8)
+    solver_params = dict(
         residual_tolerance=1.0e-12,
         max_coarsenings=10000,
         precondition=True,
@@ -152,6 +149,35 @@ def make_input():
         smoother="SRJ2",
         print_per_step=False,
     )
+    riot.input(
+        "ionization",
+        root_tol=1.0e-20,
+        fully_ionized=True,
+        electron_ion_coupling=False,
+        electron_thermal_conduction=args.ionization,
+        electron_conductivity_model="constant",
+        electron_conductivity=1.0,
+        # Only the forced step
+        fractional_change_scale=1.0e10,
+    )
+    if args.ionization:
+        riot.input("ionization/linear_solver_params", **solver_params)
+    else:
+        riot.input(
+            "generalized_ohm",
+            resistivity=False,
+            electron_conduction=True,
+            electron_conductivity_model=args.model,
+            electron_conductivity=1.0,
+            electron_conductivity_temperature=1.0,
+            electron_conductivity_exponent=N,
+            electron_conduction_iterations=args.iterations,
+            electron_conduction_tolerance=args.tol,
+            electron_conduction_newton=args.newton,
+            electron_flux_limiter=args.flux_limit / free_streaming_scale(),
+            fractional_change_scale=1.0e10,
+        )
+        riot.input("generalized_ohm/conduction_solver_params", **solver_params)
 
     riot.input("regions", file=__file__, name="heat_wave")
     riot.input(

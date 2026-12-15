@@ -14,10 +14,6 @@
 #define IONIZATION_CONDUCTION_EQUATION_HPP_
 // This file was made in part with generative AI.
 
-#include <algorithm>
-#include <limits>
-#include <memory>
-
 #include <parthenon/package.hpp>
 #include <singularity-eos/eos/eos.hpp>
 #include <utils/constants.hpp>
@@ -175,63 +171,9 @@ AddFluxContribution(parthenon::TaskList &tl, parthenon::TaskID depends_on,
   return tl.AddTask(flux_res, FluxMultiplyMatrix<var_t>, md_in, md_out);
 }
 
-//----------------------------------------------------------------------------------------
-//! \fn  parthenon::TaskStatus AddNewtonFluxes
-//! \brief Add the linearization of the face diffusion coefficients to the fluxes of
-//!        md, -phi (dD/dT_L var_L + dD/dT_R var_R) (T_R - T_L) / dx, with D = (D_L + D_R)
-//!        / 2 on the face of cells L and R from the cell coefficients Dcell_t,
-//!        dD/dT = dDdT_t / 2 and T temp_t of md_mat. phi, the face coefficient D_t over D
-//!        (1 but for the flux limiter), is lagged.
-template <class var_t, class temp_t, class Dcell_t, class dDdT_t>
-inline parthenon::TaskStatus
-AddNewtonFluxes(std::shared_ptr<parthenon::MeshData<Real>> &md_mat,
-                std::shared_ptr<parthenon::MeshData<Real>> &md) {
-  using namespace parthenon;
-  using TE = parthenon::TopologicalElement;
-
-  const int ndim = md->GetMeshPointer()->ndim;
-
-  static auto desc =
-      parthenon::MakePackDescriptor<var_t>(md.get(), {}, {PDOpt::WithFluxes});
-  static auto desc_mat =
-      parthenon::MakePackDescriptor<temp_t, Dcell_t, dDdT_t, D>(md_mat.get());
-  auto pack = desc.GetPack(md.get());
-  auto pack_mat = desc_mat.GetPack(md_mat.get());
-
-  for (int dim = 0; dim < ndim; ++dim) {
-    const auto te = dim == 0 ? TE::F1 : (dim == 1 ? TE::F2 : TE::F3);
-    const int ioff = dim == 0;
-    const int joff = dim == 1;
-    const int koff = dim == 2;
-    const int dir = dim + 1;
-    using lt = RiotUtils::LoopType<LoopConstraint::NoGhost>;
-    auto idx_space =
-        lt::GetIndexSpace(IndexDomain::interior, 0, pack.GetNBlocks(), md.get(), te);
-    RiotLoop::outer(
-        idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
-          const auto &coords = pack.GetCoordinates(b);
-          RiotLoop::inner(idx_range, [&](const int k, const int j, const int i) {
-            const Real grad = (pack_mat(b, temp_t(), k, j, i) -
-                               pack_mat(b, temp_t(), k - koff, j - joff, i - ioff)) /
-                              coords.Dxc(dim + 1, k, j, i);
-            const Real d_mean =
-                0.5 * (pack_mat(b, Dcell_t(), k, j, i) +
-                       pack_mat(b, Dcell_t(), k - koff, j - joff, i - ioff));
-            // D = 0 where the conductivities of both cells vanish
-            const Real phi = pack_mat(b, te, D(), k, j, i) /
-                             std::max(d_mean, std::numeric_limits<Real>::min());
-            pack.flux(b, dir, var_t(), k, j, i) -=
-                0.5 * phi * grad *
-                (pack_mat(b, dDdT_t(), k, j, i) * pack(b, var_t(), k, j, i) +
-                 pack_mat(b, dDdT_t(), k - koff, j - joff, i - ioff) *
-                     pack(b, var_t(), k - koff, j - joff, i - ioff));
-          });
-        });
-  }
-  return TaskStatus::complete;
-}
-
-template <class var_t>
+//! The linearized diffusion operator, diag_loc_t var + div(-D_t grad var), with the face
+//! coefficients D_t and the local term diag_loc_t of md_mat
+template <class var_t, class D_t = D, class diag_loc_t = diag_loc>
 class LinearizedDiffusionEquation {
  public:
   using IndependentVars = parthenon::TypeList<var_t>;
@@ -242,9 +184,9 @@ class LinearizedDiffusionEquation {
                        std::shared_ptr<parthenon::MeshData<Real>> &md_mat,
                        std::shared_ptr<parthenon::MeshData<Real>> &md_in,
                        std::shared_ptr<parthenon::MeshData<Real>> &md_out) {
-    auto diag = tl.AddTask(depends_on, CalculateLocalLinear<var_t, diag_loc>, md_mat,
+    auto diag = tl.AddTask(depends_on, CalculateLocalLinear<var_t, diag_loc_t>, md_mat,
                            md_in, md_out);
-    auto flux = tl.AddTask(depends_on, CalculateFluxes<var_t, D>, md_mat, md_in);
+    auto flux = tl.AddTask(depends_on, CalculateFluxes<var_t, D_t>, md_mat, md_in);
     return AddFluxContribution<var_t>(tl, diag | flux, md_in, md_out);
   }
 
@@ -257,7 +199,7 @@ class LinearizedDiffusionEquation {
     using namespace parthenon;
     const int ndim = md_mat->GetMeshPointer()->ndim;
 
-    static auto desc_mat = parthenon::MakePackDescriptor<D, D, diag_loc>(md_mat.get());
+    static auto desc_mat = parthenon::MakePackDescriptor<D_t, diag_loc_t>(md_mat.get());
     static auto desc = parthenon::MakePackDescriptor<var_t>(md_diag.get());
     auto pack = desc.GetPack(md_diag.get());
     auto pack_mat = desc_mat.GetPack(md_mat.get());
@@ -273,61 +215,34 @@ class LinearizedDiffusionEquation {
           const auto &coords = pack.GetCoordinates(b);
           auto pout = RiotLoop::make_pack_view(idx_range, pack);
           RiotLoop::inner(idx_range, [&](const int k, const int j, const int i) {
-            Real diag_elem = (pack_mat(b, TE::F1, D(), k, j, i) *
+            Real diag_elem = (pack_mat(b, TE::F1, D_t(), k, j, i) *
                                   coords.template FaceArea<X1DIR>(k, j, i) /
                                   coords.template Dxc<X1DIR>(k, j, i) +
-                              pack_mat(b, TE::F1, D(), k, j, i + 1) *
+                              pack_mat(b, TE::F1, D_t(), k, j, i + 1) *
                                   coords.template FaceArea<X1DIR>(k, j, i + 1) /
                                   coords.template Dxc<X1DIR>(k, j, i + 1)) /
                              coords.CellVolume(k, j, i);
             diag_elem += (ndim > 1) *
-                         (pack_mat(b, TE::F2, D(), k, j, i) *
+                         (pack_mat(b, TE::F2, D_t(), k, j, i) *
                               coords.template FaceArea<X2DIR>(k, j, i) /
                               coords.template Dxc<X2DIR>(k, j, i) +
-                          pack_mat(b, TE::F2, D(), k, j + (ndim > 1), i) *
+                          pack_mat(b, TE::F2, D_t(), k, j + (ndim > 1), i) *
                               coords.template FaceArea<X2DIR>(k, j + (ndim > 1), i) /
                               coords.template Dxc<X2DIR>(k, j + (ndim > 1), i)) /
                          coords.CellVolume(k, j, i);
             diag_elem += (ndim > 2) *
-                         (pack_mat(b, TE::F3, D(), k, j, i) *
+                         (pack_mat(b, TE::F3, D_t(), k, j, i) *
                               coords.template FaceArea<X3DIR>(k, j, i) /
                               coords.template Dxc<X3DIR>(k, j, i) +
-                          pack_mat(b, TE::F3, D(), k + (ndim > 2), j, i) *
+                          pack_mat(b, TE::F3, D_t(), k + (ndim > 2), j, i) *
                               coords.template FaceArea<X3DIR>(k + (ndim > 2), j, i) /
                               coords.template Dxc<X3DIR>(k + (ndim > 2), j, i)) /
                          coords.CellVolume(k, j, i);
-            pout(var_t(), k, j, i) = pack_mat(b, diag_loc(), k, j, i) + diag_elem;
+            pout(var_t(), k, j, i) = pack_mat(b, diag_loc_t(), k, j, i) + diag_elem;
           });
         });
 
     return TaskStatus::complete;
-  }
-};
-
-//! The Newton Jacobian of the electron conduction residual: the linearized diffusion
-//! operator plus, on the leaf grid of the outer solver, the derivative of the face
-//! diffusion coefficients with respect to the electron temperature (AddNewtonFluxes),
-//! which makes it non-symmetric. The multigrid preconditioner, whose levels hold only the
-//! restricted D, keeps the linearized operator.
-template <class var_t>
-class NewtonDiffusionEquation : public LinearizedDiffusionEquation<var_t> {
- public:
-  parthenon::TaskID Ax(parthenon::TaskList &tl, parthenon::TaskID depends_on,
-                       std::shared_ptr<parthenon::MeshData<Real>> &md_mat,
-                       std::shared_ptr<parthenon::MeshData<Real>> &md_in,
-                       std::shared_ptr<parthenon::MeshData<Real>> &md_out) {
-    namespace ccbulk = cell_variables::cell_averaged::bulk;
-    if (md_mat->grid.IsMultigrid()) {
-      return LinearizedDiffusionEquation<var_t>::Ax(tl, depends_on, md_mat, md_in,
-                                                    md_out);
-    }
-    auto diag = tl.AddTask(depends_on, CalculateLocalLinear<var_t, diag_loc>, md_mat,
-                           md_in, md_out);
-    auto flux = tl.AddTask(depends_on, CalculateFluxes<var_t, D>, md_mat, md_in);
-    auto newton = tl.AddTask(
-        flux, AddNewtonFluxes<var_t, ccbulk::electron_temperature, Dcell, dDcell_dT>,
-        md_mat, md_in);
-    return AddFluxContribution<var_t>(tl, diag | newton, md_in, md_out);
   }
 };
 

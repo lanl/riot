@@ -347,13 +347,24 @@ VARIABLE_FACE(rmg, DeltaX, false);
 namespace Ionization {
 VARIABLE_FACE(ion, D, false);
 VARIABLE_SCALAR(ion, Dcell, false);
-VARIABLE_SCALAR(ion, dDcell_dT, false);
 VARIABLE_SCALAR(ion, diag_loc, false);
 VARIABLE_SCALAR(ion, delta, false);
 
 VARIABLE_SCALAR(ion, temperature_old, false);
 VARIABLE_SCALAR(ion, temp_tstep_criterion, false);
 } // namespace Ionization
+
+namespace GeneralizedOhm {
+namespace ConductionVars {
+VARIABLE_FACE(gol, D, false);
+VARIABLE_SCALAR(gol, Dcell, false);
+VARIABLE_SCALAR(gol, dDcell_dT, false);
+VARIABLE_SCALAR(gol, diag_loc, false);
+VARIABLE_SCALAR(gol, delta, false);
+VARIABLE_SCALAR(gol, temperature_old, false);
+VARIABLE_SCALAR(gol, temp_tstep_criterion, false);
+} // namespace ConductionVars
+} // namespace GeneralizedOhm
 
 namespace Levelsets {
 VARIABLE_SCALAR(levelset, levelset, false);

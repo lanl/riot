@@ -107,9 +107,8 @@ Packages_t RiotDriver::ProcessPackages(std::unique_ptr<ParameterInput> &pin) {
                            "Enable prescribed sources as a function of time");
   const bool do_tracers =
       pin->GetOrAddBoolean("physics", "tracers", false, "Enable tracer particles");
-  const bool do_generalized_ohm =
-      pin->GetOrAddBoolean("physics", "generalized_ohm", false,
-                           "Enable the generalized Ohm's law (requires MHD)");
+  const bool do_generalized_ohm = pin->GetOrAddBoolean(
+      "physics", "generalized_ohm", false, "Enable the generalized Ohm's law");
 
   // check for compatibility
   if (do_thinc) PARTHENON_REQUIRE(do_hydro, "THINC requires hydro.");
@@ -144,7 +143,7 @@ Packages_t RiotDriver::ProcessPackages(std::unique_ptr<ParameterInput> &pin) {
     PARTHENON_REQUIRE(!do_mix, "MHD with the BHR mix model is not yet supported.");
   }
   if (do_generalized_ohm)
-    PARTHENON_REQUIRE(do_mhd, "The generalized Ohm's law requires MHD.");
+    PARTHENON_REQUIRE(do_hydro, "The generalized Ohm's law requires hydro.");
 
   // add options to params
   riot->AddParam("do_hydro", do_hydro);
@@ -212,6 +211,10 @@ Packages_t RiotDriver::ProcessPackages(std::unique_ptr<ParameterInput> &pin) {
     packages.Add(gol_pkg);
     if (gol_pkg->Param<bool>("implicit")) {
       OperatorSplitTasks.push_back(GeneralizedOhm::ResistiveStep);
+    }
+    // The electron conduction follows the B solve and its Ohmic heating
+    if (gol_pkg->Param<bool>("electron_conduction")) {
+      OperatorSplitTasks.push_back(GeneralizedOhm::ElectronConductionStep);
     }
   }
   if (do_strength)

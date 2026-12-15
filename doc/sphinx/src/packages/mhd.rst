@@ -88,8 +88,13 @@ automatically when MHD is enabled.
 Generalized Ohm's law
 ---------------------
 
-``physics/generalized_ohm = true`` (with ``physics/mhd = true``) enables the
-generalized Ohm's law package, which adds Ohmic resistivity through the magnetic
+``physics/generalized_ohm = true`` enables the generalized Ohm's law package.
+It has two parts: Ohmic resistivity (``resistivity``, on by default, which
+needs ``physics/mhd = true``) and a nonlinear electron conduction step
+(``electron_conduction``, off by default, which needs ``physics/ionization =
+true``; see :ref:`sec:gol-conduction` below). Either may be turned off, so the
+conduction step can also run on a hydro problem without a field. Resistivity
+works through the magnetic
 diffusivity :math:`D_\eta > 0` (length\ :sup:`2`/time) set by ``eta`` of the
 ``<generalized_ohm>`` block. It is built from the Gaussian resistivity
 :math:`\eta` (s) as :math:`D_\eta = c^2\eta/4\pi`. Ohm's law
@@ -240,6 +245,89 @@ iteration count only mildly: across two layers with a :math:`D_\eta` contrast of
 :math:`10^6` and :math:`D_\eta\Delta t\,\lambda_\mathrm{max}\sim5\times10^7`,
 BiCGSTAB takes about 10 iterations to a tolerance of :math:`10^{-12}`.
 
+.. _`sec:gol-conduction`:
+
+Electron Conduction
+~~~~~~~~~~~~~~~~~~~
+
+``electron_conduction = true`` adds an operator-split backward-Euler step for
+the electron temperature after the resistive step,
+
+.. math::
+
+     E_e(T_e^{n+1}) - E_e^n = \Delta t\,\nabla\!\cdot\!\left(\kappa(T_e^{n+1})\nabla T_e^{n+1}\right),
+
+with :math:`E_e` the electron internal energy of the ionization package
+(Chapter :ref:`chap:ionization`), which supplies :math:`T_e` and the electron
+heat capacity. It replaces ``ionization/electron_thermal_conduction``, the
+linearized step with :math:`\kappa` and :math:`c_v` frozen at :math:`T^n`;
+enabling both is an error. Ion conduction stays in the ionization package.
+With a conductivity that rises steeply with :math:`T_e`, such as Spitzer–Härm,
+a linearized step much longer than the explicit diffusion time lags a heat
+front, which advances into cold material only at its cold conductivity. This
+step instead solves the equation above fully nonlinearly, by up to
+``electron_conduction_iterations`` iterations of the linear solve
+
+.. math::
+
+     \left[\rho c_v(T^k) - \Delta t\,\nabla\!\cdot\!\kappa(T^k)\nabla\right]\delta
+       = E_e^n - E_e(T^k) + \Delta t\,\nabla\!\cdot\!\left(\kappa(T^k)\nabla T^k\right),
+     \qquad T^{k+1} = T^k + \delta,
+
+with the coefficients refreshed at each iterate (a lagged-coefficient
+Jacobian, without the :math:`\partial\kappa/\partial T` terms, so convergence
+is linear). An update that would lower :math:`T_e` by more than 90% is applied
+as :math:`T_e\,e^{\delta/T_e}`, which keeps it positive. The iterations stop
+when :math:`\sum|\delta|/\sum T_e` over the mesh falls below
+``electron_conduction_tolerance``; otherwise the step continues from the last
+iterate with a warning. The energies are then updated by the divergence of
+the heat flux at the final iterate, not by :math:`\rho c_v\delta`, so the step
+conserves energy to round-off whether or not it converged. One iteration
+is the linearized step of the ionization package. The solver is BiCGSTAB
+preconditioned by geometric multigrid (``parthenon/mesh/multigrid = true`` is
+required), with its options in the ``<generalized_ohm/conduction_solver_params>``
+block.
+
+``electron_conductivity_model`` sets :math:`\kappa` in each cell:
+
+- ``spitzer`` (default): ``electron_conductivity`` times the Spitzer–Härm
+  conductivity of the ionization package, with its ``coulomb_logarithm``,
+  ``zbar_floor`` and ``ion_number_density_floor``. The materials of a mixed
+  cell add with their volume fractions (the arithmetic mean).
+- ``constant``: :math:`\kappa` = ``electron_conductivity``.
+- ``power_law``: :math:`\kappa = \kappa_0\,(T_e/T_0)^n`, with :math:`\kappa_0`
+  = ``electron_conductivity``, :math:`T_0` =
+  ``electron_conductivity_temperature`` and :math:`n` =
+  ``electron_conductivity_exponent``.
+
+The face conductivity is the mean of the two cells. With
+``electron_conduction_newton`` the Jacobian also has its derivative with
+respect to :math:`T_e` in either cell, with :math:`\partial\kappa/\partial T_e
+= s\,\kappa/T_e` and :math:`s` the exponent of the model in :math:`T_e` (0 for
+``constant``, :math:`n` for ``power_law`` and 5/2 for ``spitzer``, neglecting
+the dependence of the Coulomb logarithm and the ionization on :math:`T_e`).
+This Jacobian is not symmetric; the multigrid preconditioner keeps the
+lagged-coefficient operator.
+
+Setting ``electron_flux_limiter`` to :math:`f > 0` limits the heat flux
+smoothly, dividing the conductivity on each face by :math:`1 + |q|/(f
+q_{fs})`, with :math:`|q| = \kappa\,|T_R - T_L|/\Delta x` the face-normal
+Spitzer–Härm flux and :math:`q_{fs} = n_e k_B T_e \sqrt{k_B T_e/m_e}` the
+free-streaming flux, averaged over the two cells. The flux is then bounded by
+:math:`f q_{fs}`. The limiter is evaluated at each iterate and lagged in the
+Jacobian, so Newton iterations converge only linearly where it acts.
+
+The time step limits the change of :math:`T_e` in a step to about
+``fractional_change_scale`` of :math:`\max(T_e, T_\mathrm{floor})`, with
+:math:`T_\mathrm{floor}` = ``T_scale_floor``.
+
+``heat_wave.py`` in ``inputs/mhd`` runs the Zel'dovich heat wave of
+:math:`\kappa \propto T^{5/2}` (``power_law``) against its self-similar
+solution. At about 450 explicit diffusion times per step the linearized step
+(``--iterations 1``) lags the front by a quarter, while the converged step
+keeps it within a cell, in 16 to 35 iterations per step (5 to 11 with
+``--newton``).
+
 Initial Conditions
 ------------------
 
@@ -272,7 +360,9 @@ of :math:`|\nabla\!\cdot\!\vec{B}|\,\Delta x` (``max_divB_dx``, with
 :math:`\Delta x` the smallest width of each cell), which should stay at
 round-off. With implicit resistivity it also records
 ``resistivity_iterations``, the BiCGSTAB iterations of the latest
-resistive solve. The cell-centered field ``ccbulk::bfield`` and the divergence
+resistive solve. With electron conduction it records
+``electron_conduction_iterations``, the nonlinear iterations of the latest
+step. The cell-centered field ``ccbulk::bfield`` and the divergence
 ``ccbulk::divb`` can be added to the HDF5 outputs.
 
 Example Decks
@@ -319,7 +409,7 @@ Input Parameters
    * - generalized_ohm
      - bool
      - ``false``
-     - Enable the generalized Ohm's law package (requires ``mhd``).
+     - Enable the generalized Ohm's law package (requires hydro).
 
 .. list-table:: Parameters of the ``<generalized_ohm>`` block (with ``physics/generalized_ohm = true``).
    :class: wraptable
@@ -330,6 +420,11 @@ Input Parameters
      - Type
      - Default
      - Description
+   * - resistivity
+     - bool
+     - ``true``
+     - Ohmic resistivity (requires ``physics/mhd``); the parameters from ``eta`` to
+       ``mode`` apply only with it.
    * - eta
      - Real
      - —
@@ -362,6 +457,51 @@ Input Parameters
      - ``explicit``
      - ``explicit`` resistive EMF, or an operator-split ``implicit`` backward
        Euler step, which needs ``parthenon/mesh/multigrid = true``.
+   * - electron_conduction
+     - bool
+     - ``false``
+     - Nonlinear electron conduction step (requires ``physics/ionization`` and
+       ``parthenon/mesh/multigrid``; excludes ``ionization/electron_thermal_conduction``).
+   * - electron_conductivity_model
+     - string
+     - ``spitzer``
+     - ``constant``, ``power_law`` or ``spitzer``.
+   * - electron_conductivity
+     - Real
+     - ``1``
+     - :math:`\kappa_0`: the constant, the power-law coefficient or the multiplier of ``spitzer``.
+   * - electron_conductivity_temperature
+     - Real
+     - ``1``
+     - :math:`T_0` of ``power_law``.
+   * - electron_conductivity_exponent
+     - Real
+     - ``2.5``
+     - :math:`n` of ``power_law``.
+   * - electron_conduction_iterations
+     - int
+     - ``20``
+     - Maximum nonlinear iterations; 1 for the linearized step.
+   * - electron_conduction_tolerance
+     - Real
+     - ``1e-8``
+     - Tolerance on :math:`\sum|\delta T_e|/\sum T_e` of the iterations.
+   * - electron_conduction_newton
+     - bool
+     - ``false``
+     - Add the :math:`\partial\kappa/\partial T_e` terms to the Jacobian (Newton).
+   * - electron_flux_limiter
+     - Real
+     - ``0``
+     - Heat flux limiter :math:`f`, bounding the flux by :math:`f n_e k_B T_e v_{te}`; 0 for none.
+   * - fractional_change_scale
+     - Real
+     - ``0.1``
+     - Allowed fractional change of :math:`T_e` in a step (time step limit).
+   * - T_scale_floor
+     - Real
+     - ``1``
+     - Temperature floor of the fractional change.
 
 The reconstruction (``recon``, ``plm_slope_limit``) and ``cfl`` of the
 ``<hydro>`` block apply to MHD as well (Chapter :ref:`chap:hydro`).
@@ -435,3 +575,15 @@ addition to those of Chapter :ref:`chap:hydro`. ``ffbulk`` is
      - :math:`\mathsf{W}\vec{J}`
      - 3
      - Cell, Derived, OneCopy; cell-centered anisotropic EMF of the ``braginskii`` model (scratch). Also OperatorSplit with implicit resistivity.
+   * - gol::D, gol::Dcell, gol::dDcell_dT
+     - :math:`\Delta t\,\kappa`
+     - —, 1, 1
+     - Face and Cell, Derived, OneCopy, OperatorSplit; face and cell :math:`\Delta t\,\kappa` of the electron conduction step, and :math:`\partial(\Delta t\,\kappa)/\partial T_e` (``electron_conduction_newton`` only). The face values are also GMGRestrict.
+   * - gol::delta, gol::diag_loc
+     - :math:`\delta`, :math:`\rho c_v`
+     - 1, 1
+     - Cell, Derived, OperatorSplit, GMGRestrict; unknown and heat capacity of the electron conduction iterations (``delta`` also WithFluxes, FillGhost, GMGProlongate; ``diag_loc`` also OneCopy).
+   * - gol::temperature_old, gol::temp_tstep_criterion
+     - :math:`T_e^n`
+     - 1, 1
+     - Cell, Derived, OneCopy; electron temperature at the start of the step and the time step criterion of its change.
