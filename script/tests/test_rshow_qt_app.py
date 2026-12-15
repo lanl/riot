@@ -74,7 +74,6 @@ class ColormapTest(unittest.TestCase):
         self.assertEqual(settings.values["visualization/colormap"], "gist_earth")
 
 
-
 @unittest.skipUnless(HAVE_QT, "PySide6/matplotlib not installed")
 class ResultsViewerTest(unittest.TestCase):
 
@@ -218,7 +217,9 @@ class ResultsViewerTest(unittest.TestCase):
         controller.plot_request.return_value = request
         rshow = SimpleNamespace(
             RSHOW_CAPABILITIES={"viewer_orchestration_v1", "fast_amr_rendering_v1"},
-            PanelLayout=SimpleNamespace(AUTO="auto", HORIZONTAL="horizontal", VERTICAL="vertical"),
+            PanelLayout=SimpleNamespace(
+                AUTO="auto", HORIZONTAL="horizontal", VERTICAL="vertical"
+            ),
             AxisLimits=Mock(return_value="limits"),
             PlotStyle=lambda **values: SimpleNamespace(**values),
         )
@@ -241,7 +242,14 @@ class ResultsViewerTest(unittest.TestCase):
             theme=control("classic"),
             limit_editors={
                 name: control("")
-                for name in ("x_min", "x_max", "y_min", "y_max", "value_min", "value_max")
+                for name in (
+                    "x_min",
+                    "x_max",
+                    "y_min",
+                    "y_max",
+                    "value_min",
+                    "value_max",
+                )
             },
         )
 
@@ -520,9 +528,7 @@ class ResultsViewerTest(unittest.TestCase):
             _show_error=Mock(),
         )
         updated = SimpleNamespace(
-            spec=SimpleNamespace(
-                plane=Plane("xz"), position=0.4, swap_axes=False
-            )
+            spec=SimpleNamespace(plane=Plane("xz"), position=0.4, swap_axes=False)
         )
 
         ResultsViewerWidget._update_selected_scene_slice(viewer, updated)
@@ -689,10 +695,10 @@ class ResultsViewerTest(unittest.TestCase):
         )
         viewer._pause_playback = MethodType(ResultsViewerWidget._pause_playback, viewer)
 
-        with patch(
-            "rshowlib.qt_app.QMessageBox.warning"
-        ) as warning:
-            ResultsViewerWidget._show_error(viewer, "Plot results", ValueError("bad frame"))
+        with patch("rshowlib.qt_app.QMessageBox.warning") as warning:
+            ResultsViewerWidget._show_error(
+                viewer, "Plot results", ValueError("bad frame")
+            )
 
         play_timer.stop.assert_called_once_with()
         viewer.resize_timer.stop.assert_called_once_with()
@@ -796,7 +802,9 @@ if __name__ == "__main__":
         toolbar.close()
         parent.close()
 
-    def test_slice_position_editor_accepts_scientific_notation_on_enter_and_tab(self) -> None:
+    def test_slice_position_editor_accepts_scientific_notation_on_enter_and_tab(
+        self,
+    ) -> None:
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
         from PySide6.QtCore import Qt
         from PySide6.QtTest import QTest

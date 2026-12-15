@@ -330,7 +330,9 @@ class PanelDialog(QDialog):
             return
         info = self._dataset.variable_info(name)
         self.shape.setText(
-            "{} · selectable axes {}".format(info.shape, info.selectable_shape or "none")
+            "{} · selectable axes {}".format(
+                info.shape, info.selectable_shape or "none"
+            )
         )
         if reset:
             self.indices.setText(",".join("0" for _ in info.selectable_shape))
@@ -366,8 +368,12 @@ class ResultsViewerWidget(QWidget):
         rshow = rshow if rshow is not None else importlib.import_module(__package__)
         self._rshow = rshow
         self._settings = settings or QSettings()
-        self._viewer = rshow.RshowViewer() if supports_viewer_orchestration(rshow) else None
-        self._session = self._viewer.session if self._viewer is not None else rshow.RshowSession()
+        self._viewer = (
+            rshow.RshowViewer() if supports_viewer_orchestration(rshow) else None
+        )
+        self._session = (
+            self._viewer.session if self._viewer is not None else rshow.RshowSession()
+        )
         if supports_render_customizer(rshow):
             self._renderer = rshow.RshowRenderer(customizer=self._customize_render)
         else:
@@ -663,7 +669,9 @@ class ResultsViewerWidget(QWidget):
         controls_layout.addWidget(self.auto_style)
         self.fast_render = QCheckBox("Fast AMR rendering")
         self.fast_render.setChecked(True)
-        self.fast_render.setVisible(supports_capability(self._rshow, "fast_amr_rendering_v1"))
+        self.fast_render.setVisible(
+            supports_capability(self._rshow, "fast_amr_rendering_v1")
+        )
         self.fast_render.toggled.connect(lambda _enabled: self._render())
         controls_layout.addWidget(self.fast_render)
         self.lock_value_scale = QCheckBox("Lock value scale across dumps")
@@ -760,19 +768,27 @@ class ResultsViewerWidget(QWidget):
         index = self.layout_mode.findData(layout)
         if index >= 0:
             self.layout_mode.setCurrentIndex(index)
-        self.font_size.setValue(float(self._settings.value(self._setting("fontSize"), 14.0)))
-        self.log_floor.setText(str(self._settings.value(self._setting("logFloor"), "1e-30")))
+        self.font_size.setValue(
+            float(self._settings.value(self._setting("fontSize"), 14.0))
+        )
+        self.log_floor.setText(
+            str(self._settings.value(self._setting("logFloor"), "1e-30"))
+        )
         self.block_outlines.setChecked(
-            str(self._settings.value(self._setting("blockOutlines"), "false")).lower() == "true"
+            str(self._settings.value(self._setting("blockOutlines"), "false")).lower()
+            == "true"
         )
         self.equal_aspect.setChecked(
-            str(self._settings.value(self._setting("equalAspect"), "true")).lower() == "true"
+            str(self._settings.value(self._setting("equalAspect"), "true")).lower()
+            == "true"
         )
         self.auto_style.setChecked(
-            str(self._settings.value(self._setting("autoStyle"), "true")).lower() == "true"
+            str(self._settings.value(self._setting("autoStyle"), "true")).lower()
+            == "true"
         )
         self.fast_render.setChecked(
-            str(self._settings.value(self._setting("fastRender"), "true")).lower() == "true"
+            str(self._settings.value(self._setting("fastRender"), "true")).lower()
+            == "true"
         )
         self.lock_value_scale.setChecked(
             str(self._settings.value(self._setting("lockValueScale"), "false")).lower()
@@ -839,7 +855,11 @@ class ResultsViewerWidget(QWidget):
 
     @Slot()
     def _choose_dump(self) -> None:
-        current = self._session.dump_info.path.parent if self._session.dump_info else Path.cwd()
+        current = (
+            self._session.dump_info.path.parent
+            if self._session.dump_info
+            else Path.cwd()
+        )
         filename, _ = QFileDialog.getOpenFileName(
             self, "Open PHDF dump", str(current), "PHDF dumps (*.phdf);;All files (*)"
         )
@@ -855,7 +875,11 @@ class ResultsViewerWidget(QWidget):
             previous_indices = self.indices.text()
             if self._viewer is not None and self._session.dataset is not None:
                 self._plot_request()
-            info = self._viewer.open(path) if self._viewer is not None else self._session.open(path)
+            info = (
+                self._viewer.open(path)
+                if self._viewer is not None
+                else self._session.open(path)
+            )
             self._suspended_path = None
             self._suspended_signature = None
             self._updating = True
@@ -866,8 +890,12 @@ class ResultsViewerWidget(QWidget):
             self.dump_combo.setCurrentIndex(max(dump_index, 0))
             self.variable.clear()
             self.variable.addItems([variable.name for variable in info.variables])
-            primary = self._viewer.primary_selection if self._viewer is not None else None
-            selected_variable = primary.variable if primary is not None else previous_variable
+            primary = (
+                self._viewer.primary_selection if self._viewer is not None else None
+            )
+            selected_variable = (
+                primary.variable if primary is not None else previous_variable
+            )
             if selected_variable and self.variable.findText(selected_variable) >= 0:
                 self.variable.setCurrentText(selected_variable)
             if self._viewer is not None:
@@ -879,7 +907,9 @@ class ResultsViewerWidget(QWidget):
                 self._additional_panels = [
                     panel
                     for panel in self._additional_panels
-                    if any(variable.name == panel.variable for variable in info.variables)
+                    if any(
+                        variable.name == panel.variable for variable in info.variables
+                    )
                 ]
             self._refresh_panels()
             self._updating = False
@@ -927,12 +957,16 @@ class ResultsViewerWidget(QWidget):
     def _step_dump(self, amount: int) -> None:
         if self.dump_combo.count() == 0:
             return
-        target = max(0, min(self.dump_combo.count() - 1, self.dump_combo.currentIndex() + amount))
+        target = max(
+            0, min(self.dump_combo.count() - 1, self.dump_combo.currentIndex() + amount)
+        )
         if target == self.dump_combo.currentIndex():
             return
         self._open_dump(Path(str(self.dump_combo.itemData(target))))
 
-    def _variable_changed(self, name: str, preferred_indices: Optional[str] = None) -> None:
+    def _variable_changed(
+        self, name: str, preferred_indices: Optional[str] = None
+    ) -> None:
         if self._updating or not name or self._session.dataset is None:
             return
         info = self._session.dataset.variable_info(name)
@@ -967,7 +1001,11 @@ class ResultsViewerWidget(QWidget):
     def _choose_comparison(self) -> None:
         if self._viewer is None:
             return
-        current = self._session.dump_info.path.parent if self._session.dump_info else Path.cwd()
+        current = (
+            self._session.dump_info.path.parent
+            if self._session.dump_info
+            else Path.cwd()
+        )
         filename, _ = QFileDialog.getOpenFileName(
             self,
             "Open comparison PHDF dump",
@@ -1052,9 +1090,7 @@ class ResultsViewerWidget(QWidget):
             self.slice_position.setSingleStep(state.step)
             self.slice_position.setValue(state.spec.position)
             self.slice_swap_axes.setChecked(state.spec.swap_axes)
-            normal = {"xy": "z", "xz": "y", "yz": "x"}[
-                state.spec.plane.value
-            ]
+            normal = {"xy": "z", "xz": "y", "yz": "x"}[state.spec.plane.value]
             self.slice_axis_label.setText("{} =".format(normal))
         finally:
             for widget, previous in zip(widgets, blocked):
@@ -1153,9 +1189,7 @@ class ResultsViewerWidget(QWidget):
                 self.slice_swap_axes.isChecked(),
             )
             row = self.scene_slices.currentRow()
-            self._viewer.update_scene_slice(
-                row, state.spec, self.scene_opacity.value()
-            )
+            self._viewer.update_scene_slice(row, state.spec, self.scene_opacity.value())
             self._refresh_scene_slices(row)
             self._auto_ranges()
         except Exception as exc:
@@ -1205,17 +1239,14 @@ class ResultsViewerWidget(QWidget):
         self._render_fresh()
 
     def _update_selected_scene_slice(self, state: Any) -> None:
-        if (
-            self._viewer is None
-            or not supports_capability(self._rshow, "three_dimensional_scene_v1")
+        if self._viewer is None or not supports_capability(
+            self._rshow, "three_dimensional_scene_v1"
         ):
             return
         row = self.scene_slices.currentRow()
         if row < 0 or row >= len(self._viewer.scene_slices):
             return
-        self._viewer.update_scene_slice(
-            row, state.spec, self.scene_opacity.value()
-        )
+        self._viewer.update_scene_slice(row, state.spec, self.scene_opacity.value())
 
     @Slot(int)
     def _slice_plane_changed(self, _index: int) -> None:
@@ -1301,7 +1332,9 @@ class ResultsViewerWidget(QWidget):
         row = self.panels.currentRow()
         if row < 0 or self._session.dataset is None:
             return
-        dialog = PanelDialog(self._rshow, self._session.dataset, self, self._additional_panels[row])
+        dialog = PanelDialog(
+            self._rshow, self._session.dataset, self, self._additional_panels[row]
+        )
         if dialog.exec() == QDialog.DialogCode.Accepted:
             self._additional_panels[row] = dialog.selection()
             self._refresh_panels()
@@ -1380,11 +1413,15 @@ class ResultsViewerWidget(QWidget):
         self._viewer.set_value_scale_locked(self.lock_value_scale.isChecked())
         return self._viewer.plot_request()
 
-    def _apply_ranges(self, ranges: Any, names: Optional[tuple[str, ...]] = None) -> None:
+    def _apply_ranges(
+        self, ranges: Any, names: Optional[tuple[str, ...]] = None
+    ) -> None:
         limits = ranges.limits
         for name in names or tuple(self.limit_editors):
             value = getattr(limits, name)
-            self.limit_editors[name].setText("" if value is None else "{:.8g}".format(value))
+            self.limit_editors[name].setText(
+                "" if value is None else "{:.8g}".format(value)
+            )
 
     def _suggested_ranges(
         self, primary: Any, preserve_spatial_limits: bool = False
@@ -1416,7 +1453,8 @@ class ResultsViewerWidget(QWidget):
             if preserve_spatial_limits and self._viewer is None:
                 names = (
                     ("y_min", "y_max", "value_min", "value_max")
-                    if self._session.dump_info.dimension is self._rshow.PlotDimension.ONE_D
+                    if self._session.dump_info.dimension
+                    is self._rshow.PlotDimension.ONE_D
                     else ("value_min", "value_max")
                 )
             self._apply_ranges(ranges, names)
@@ -1473,7 +1511,9 @@ class ResultsViewerWidget(QWidget):
             self.canvas.draw_idle()
             self.status_label.setText(
                 "{} · {} panel{}".format(
-                    result.title, result.panel_count, "s" if result.panel_count != 1 else ""
+                    result.title,
+                    result.panel_count,
+                    "s" if result.panel_count != 1 else "",
                 )
             )
         except Exception as exc:
@@ -1597,13 +1637,16 @@ class ResultsViewerWidget(QWidget):
                 self._pause_playback()
                 return
             next_index = 0
-        self._open_dump(Path(str(self.dump_combo.itemData(next_index))), pause_playback=False)
+        self._open_dump(
+            Path(str(self.dump_combo.itemData(next_index))), pause_playback=False
+        )
 
     def _save_figure(self) -> None:
         if self._session.dump_info is None:
             return
         default = "{}_{}.pdf".format(
-            self._session.dump_info.path.stem, self.variable.currentText().replace(".", "_")
+            self._session.dump_info.path.stem,
+            self.variable.currentText().replace(".", "_"),
         )
         filename, _ = QFileDialog.getSaveFileName(
             self,
@@ -1641,7 +1684,9 @@ class ResultsViewerWidget(QWidget):
         def update(number: int, count: int, path: Path) -> None:
             progress.setMaximum(count)
             progress.setValue(number)
-            progress.setLabelText("Exporting {} of {}: {}".format(number, count, path.name))
+            progress.setLabelText(
+                "Exporting {} of {}: {}".format(number, count, path.name)
+            )
             QApplication.processEvents()
 
         try:
@@ -1698,9 +1743,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     application.setOrganizationName("riot")
     window = QMainWindow()
     window.setWindowTitle("PHDF Plot Viewer")
-    viewer = ResultsViewerWidget(
-        Path(args.phdf) if args.phdf else None, parent=window
-    )
+    viewer = ResultsViewerWidget(Path(args.phdf) if args.phdf else None, parent=window)
     window.setCentralWidget(viewer)
     window.resize(1300, 920)
     if args.comparison_phdf:

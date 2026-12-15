@@ -43,9 +43,14 @@ def main(argv=None) -> int:
         else:
             remaining.append(arg)
     if choice not in ("auto", *FRONTENDS):
-        print("rshow: unknown GUI '{}' (use qt, tk or auto)".format(choice), file=sys.stderr)
+        print(
+            "rshow: unknown GUI '{}' (use qt, tk or auto)".format(choice),
+            file=sys.stderr,
+        )
         return 2
-    order = ["qt", "tk"] if choice == "auto" else [choice, "tk" if choice == "qt" else "qt"]
+    order = (
+        ["qt", "tk"] if choice == "auto" else [choice, "tk" if choice == "qt" else "qt"]
+    )
     errors = []
     for name in order:
         try:
@@ -55,7 +60,9 @@ def main(argv=None) -> int:
             continue
         if errors:
             print(
-                "rshow: falling back to {} front end ({})".format(name, "; ".join(errors)),
+                "rshow: falling back to {} front end ({})".format(
+                    name, "; ".join(errors)
+                ),
                 file=sys.stderr,
             )
         return module.main(remaining)
