@@ -147,15 +147,9 @@ Real ImplicitAbsorbedEnergy(const Real incident_energy, const Real tau0,
   return incident_energy * fraction;
 }
 
-constexpr Real fuzzy_check_nudge = 0.0;
-
 struct PhaseArray {
   KOKKOS_FUNCTION
   PhaseArray() : t(0.0), x({0.0, 0.0, 0.0}), v({0.0, 0.0, 0.0}) {}
-  KOKKOS_FUNCTION
-  PhaseArray(const Real t, const Real x1, const Real x2, const Real x3, const Real x4,
-             const Real x5, const Real x6)
-      : t(t), x({x1, x2, x3}), v({x4, x5, x6}) {}
 
   KOKKOS_INLINE_FUNCTION
   Real vmag() { return std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]); }
@@ -167,12 +161,6 @@ struct PhaseArray {
 struct LaserParticle : public PhaseArray {
   KOKKOS_FUNCTION
   LaserParticle() = default;
-
-  KOKKOS_INLINE_FUNCTION
-  LaserParticle &operator=(const PhaseArray &p) {
-    PhaseArray::operator=(p);
-    return *this;
-  }
 
   Real energy;
   Real lambda;
@@ -215,7 +203,6 @@ struct CellInfo {
           coords.template Xf<X3DIR>(k), coords.template Xf<X3DIR>(k + 1)};
 
     dxf = {xb[1] - xb[0], xb[3] - xb[2], xb[5] - xb[4]};
-    min_dx = std::min(std::min(dxf[0], dxf[1]), dxf[2]);
     inv_dx = 1.0 / dx<X1DIR>();
     inv_dy = 1.0 / dx<X2DIR>();
     inv_dz = 1.0 / dx<X3DIR>();
@@ -237,8 +224,15 @@ struct CellInfo {
     return dxf[dir - 1];
   }
 
+  // The smallest cell width, along the directions the problem has. The width along the
+  // others is not a size of the cell: it is the extent of the domain, or an angle.
   KOKKOS_FORCEINLINE_FUNCTION
-  Real min_size() const { return min_dx; }
+  Real min_size() const {
+    Real size = dxf[0];
+    if (ndim > 1) size = std::min(size, dxf[1]);
+    if (ndim > 2) size = std::min(size, dxf[2]);
+    return size;
+  }
 
   KOKKOS_FORCEINLINE_FUNCTION
   Real volume() const { return vol; }
@@ -352,7 +346,7 @@ struct CellInfo {
   int b, i, j, k;
   std::array<Real, 6> xb;
   std::array<Real, 3> dxf;
-  Real min_dx, inv_dx, inv_dy, inv_dz, vol;
+  Real inv_dx, inv_dy, inv_dz, vol;
   const int dj, dk, ndim;
   T &v;
 };
@@ -363,7 +357,6 @@ class ParticlePusher {
   KOKKOS_FUNCTION
   ParticlePusher(LaserParticle &lpin, T &ci, const bool enable_refraction = true)
       : lp(lpin), c(ci), enable_refraction(enable_refraction) {
-    using pc = parthenon::constants::PhysicalConstants<parthenon::constants::CGS>;
     accel_coeff = lp.lambda * lp.lambda * pc::qe * pc::qe / (2.0 * M_PI * pc::me);
   }
 
@@ -386,7 +379,7 @@ class ParticlePusher {
     // get initial accleration and velocity magnitude
     auto accel = c.grad_ne(lp.x[0], lp.x[1], lp.x[2]);
     for (int i = 0; i < 3; i++)
-      accel[i] = enable_refraction ? -accel_coeff * accel[i] : 0.0;
+      accel[i] = -accel_coeff * accel[i];
     auto vmag0 = lp.vmag();
 
     // compute step size to put particle close to boundary
@@ -416,7 +409,7 @@ class ParticlePusher {
     // get new acceleration
     accel = c.grad_ne(lp.x[0], lp.x[1], lp.x[2]);
     for (int i = 0; i < 3; i++) {
-      accel[i] = enable_refraction ? -accel_coeff * accel[i] : 0.0;
+      accel[i] = -accel_coeff * accel[i];
       // kick
       lp.v[i] += 0.5 * h * accel[i];
     }
@@ -490,9 +483,7 @@ class ParticlePusher {
     constexpr int root_iterations = 32;
     const Real target = (1.0 - critical_margin) * ne_crit(lp.lambda);
     // A cell that does not reach the target anywhere has no critical surface in it
-    if constexpr (requires { c.max_node_ne(); }) {
-      if (c.max_node_ne() < target) return std::numeric_limits<Real>::max();
-    }
+    if (c.max_node_ne() < target) return std::numeric_limits<Real>::max();
     if (c.ne(lp.x[0], lp.x[1], lp.x[2]) >= target) return 0.0;
 
     Real search_end = h;
@@ -523,9 +514,7 @@ class ParticlePusher {
 
   template <typename Array_t>
   KOKKOS_INLINE_FUNCTION Real get_acceleration_limited_h(const Array_t &accel) const {
-    Real min_dx = c.xb[1] - c.xb[0];
-    if (c.ndim > 1) min_dx = std::min(min_dx, c.xb[3] - c.xb[2]);
-    if (c.ndim > 2) min_dx = std::min(min_dx, c.xb[5] - c.xb[4]);
+    const Real min_dx = c.min_size();
 
     const Real amag =
         std::sqrt(accel[0] * accel[0] + accel[1] * accel[1] + accel[2] * accel[2]);
@@ -556,27 +545,45 @@ class ParticlePusher {
     return RayTrace::radial_out(aq, bq, r2, c.xb[1]);
   }
 
-  KOKKOS_INLINE_FUNCTION
-  Real get_rk1_h(LaserParticle &p) const {
-    Real hmin = std::numeric_limits<Real>::max();
+  // The time for a ray that starts at p.x and moves in a straight line with the velocity
+  // vel to reach a face of the cell, and which face that is: the direction of its normal
+  // for Cartesian coordinates, 0 for the cylinders of the radial faces in cylindrical
+  // coordinates, and 2 for the axial faces.
+  template <typename Vel_t>
+  KOKKOS_INLINE_FUNCTION Real face_time(const LaserParticle &p, const Vel_t &vel,
+                                        int &face) const {
+    constexpr Real big = std::numeric_limits<Real>::max();
+    Real hmin = big;
+    face = 0;
     if constexpr (parthenon::IsCoord<parthenon::UniformCartesian>()) {
       for (int i = 0; i < c.ndim; i++) {
-        Real h = (c.xb[2 * i + (p.v[i] > 0)] - p.x[i]) / p.v[i];
-        h = (p.v[i] == 0.0 ? std::numeric_limits<Real>::max() : h);
-        hmin = std::min(h, hmin);
+        Real h = (c.xb[2 * i + (vel[i] > 0)] - p.x[i]) / vel[i];
+        h = (vel[i] == 0.0 ? big : h);
+        if (h < hmin) {
+          hmin = h;
+          face = i;
+        }
       }
     } else if constexpr (parthenon::IsCoord<parthenon::UniformCylindrical>()) {
-      hmin = std::min(radial_face_time(p, p.v[0], p.v[1]), hmin);
-      Real h = (c.xb[2 + (p.v[2] > 0)] - p.x[2]) / p.v[2];
-      h = p.v[2] == 0.0 ? std::numeric_limits<Real>::max() : h;
-      hmin = std::min(h, hmin);
+      const Real hr = radial_face_time(p, vel[0], vel[1]);
+      Real hz = (c.xb[2 + (vel[2] > 0)] - p.x[2]) / vel[2];
+      hz = vel[2] == 0.0 ? big : hz;
+      hmin = hr < hz ? hr : hz;
+      face = hr < hz ? 0 : 2;
     } else {
       PARTHENON_FAIL("Unsupported coordinate system in lasers.");
     }
     return hmin;
   }
 
-  // The time to the face along the straight line, as get_rk1_h gives it, and the relative
+  // The time to a face along the straight line
+  KOKKOS_INLINE_FUNCTION
+  Real get_rk1_h(LaserParticle &p) const {
+    int face;
+    return face_time(p, p.v, face);
+  }
+
+  // The time to a face along the straight line, as get_rk1_h gives it, and the relative
   // change of that time when the velocity is changed by half the acceleration over it:
   //   slope = 1/2 h0 (grad f . a) / (grad f . v),
   // where f = 0 is the face that the line reaches first and the gradient is taken where
@@ -585,37 +592,22 @@ class ParticlePusher {
   template <typename Array_t>
   KOKKOS_INLINE_FUNCTION Real get_rk1_h_and_slope(LaserParticle &p, const Array_t &accel,
                                                   Real &slope) const {
-    constexpr Real big = std::numeric_limits<Real>::max();
-    Real hmin = big;
+    int face;
+    const Real h0 = face_time(p, p.v, face);
     slope = 0.0;
-    if constexpr (parthenon::IsCoord<parthenon::UniformCartesian>()) {
-      for (int i = 0; i < c.ndim; i++) {
-        Real h = (c.xb[2 * i + (p.v[i] > 0)] - p.x[i]) / p.v[i];
-        h = (p.v[i] == 0.0 ? big : h);
-        if (h < hmin) {
-          hmin = h;
-          slope = 0.5 * h * accel[i] / p.v[i];
-        }
-      }
-    } else if constexpr (parthenon::IsCoord<parthenon::UniformCylindrical>()) {
-      const Real hr = radial_face_time(p, p.v[0], p.v[1]);
-      Real hz = (c.xb[2 + (p.v[2] > 0)] - p.x[2]) / p.v[2];
-      hz = p.v[2] == 0.0 ? big : hz;
-      if (hr < hz) {
-        hmin = hr;
+    if (!(h0 < std::numeric_limits<Real>::max())) return h0;
+    if constexpr (parthenon::IsCoord<parthenon::UniformCylindrical>()) {
+      if (face == 0) {
         // the face is a cylinder, whose normal is the position at which it is reached
-        const Real xe = p.x[0] + hr * p.v[0];
-        const Real ye = p.x[1] + hr * p.v[1];
+        const Real xe = p.x[0] + h0 * p.v[0];
+        const Real ye = p.x[1] + h0 * p.v[1];
         const Real gv = xe * p.v[0] + ye * p.v[1];
-        slope = gv != 0.0 ? 0.5 * hr * (xe * accel[0] + ye * accel[1]) / gv : 0.0;
-      } else {
-        hmin = hz;
-        slope = hz < big ? 0.5 * hz * accel[2] / p.v[2] : 0.0;
+        slope = gv != 0.0 ? 0.5 * h0 * (xe * accel[0] + ye * accel[1]) / gv : 0.0;
+        return h0;
       }
-    } else {
-      PARTHENON_FAIL("Unsupported coordinate system in lasers.");
     }
-    return hmin;
+    slope = 0.5 * h0 * accel[face] / p.v[face];
+    return h0;
   }
 
   template <typename Array_t>
@@ -669,24 +661,11 @@ class ParticlePusher {
     // now iterate using a simple fixed point
     // hnew = dx / (v + 0.5 hold a)
     do {
-      hnew = std::numeric_limits<Real>::max();
-      if constexpr (parthenon::IsCoord<parthenon::UniformCartesian>()) {
-        for (int i = 0; i < c.ndim; i++) {
-          const Real vs = p.v[i] + 0.5 * hk * accel[i];
-          Real h = (c.xb[2 * i + (vs > 0)] - p.x[i]) / vs;
-          h = (vs == 0.0 ? std::numeric_limits<Real>::max() : h);
-          hnew = std::min(h, hnew);
-        }
-      } else if constexpr (parthenon::IsCoord<parthenon::UniformCylindrical>()) {
-        const Real vsx = p.v[0] + 0.5 * hk * accel[0];
-        const Real vsy = p.v[1] + 0.5 * hk * accel[1];
-        hnew = std::min(hnew, radial_face_time(p, vsx, vsy));
-        const Real vsz = p.v[2] + 0.5 * hk * accel[2];
-        Real h = (c.xb[2 + (vsz > 0)] - p.x[2]) / vsz;
-        hnew = std::min(hnew, (vsz == 0 ? std::numeric_limits<Real>::max() : h));
-      } else {
-        PARTHENON_FAIL("Unsupported coordinate system in lasers.");
-      }
+      const std::array<Real, 3> vs{p.v[0] + 0.5 * hk * accel[0],
+                                   p.v[1] + 0.5 * hk * accel[1],
+                                   p.v[2] + 0.5 * hk * accel[2]};
+      int face;
+      hnew = face_time(p, vs, face);
       dh = std::abs(hnew - hk) / hk;
       hk = hnew;
       iter++;
@@ -748,7 +727,6 @@ KOKKOS_INLINE_FUNCTION Real cell_to_node_2ndorder(const VAR &field, const int k,
 
 template <int order>
 TaskStatus SetElectronsImpl(MeshData<Real> *md) {
-  using pc = parthenon::constants::PhysicalConstants<parthenon::constants::CGS>;
   namespace ccbulk = cell_variables::cell_averaged::bulk;
   namespace ccmat = cell_variables::cell_averaged::mat;
   using TE = parthenon::TopologicalElement;
@@ -794,13 +772,11 @@ TaskCollection LaserUpdateTasks(Mesh *pmesh, const Real t0, const Real dt);
 TaskCollection LaserDepositionTasks(Mesh *pm, const Real dt);
 TaskStatus InitializeLaserSweep(MeshData<Real> *md, MeshData<Real> *md_dudt,
                                 const Real t0, const Real dt);
-TaskStatus Update(MeshData<Real> *md, MeshData<Real> *md_dudt, const Real t0,
-                  const Real dt); //, AllReduce<int> &num_active);
+TaskStatus Update(MeshData<Real> *md, MeshData<Real> *md_dudt, const Real dt);
 TaskStatus SetElectrons(MeshData<Real> *md);
 TaskStatus SetElectronHeatCapacity(MeshData<Real> *md);
 TaskStatus UpdateMatEnergy(MeshData<Real> *md, const Real dt);
 bool CheckDt(Mesh *pm, Real *dt);
-void RescaleSources(Mesh *pm, const Real t0, const Real dt_trial, const Real dt_used);
 Real EstimateTimestepMesh(MeshData<Real> *md);
 
 } // namespace Laser

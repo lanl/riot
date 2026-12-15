@@ -59,23 +59,6 @@ Real LaserEnergy::GetEnergy(const Real tlo, const Real thi) const {
   return CumulativeEnergy(thi) - CumulativeEnergy(tlo);
 }
 
-Real SourceRescaleFactor(const std::vector<LaserEnergy> &lasers, const Real t0,
-                         const Real dt_trial, const Real dt_used) {
-  PARTHENON_REQUIRE(dt_trial > 0.0 && dt_used > 0.0,
-                    "Laser timesteps must be positive when rescaling sources.");
-  Real trial_energy = 0.0;
-  Real used_energy = 0.0;
-  for (const auto &laser : lasers) {
-    trial_energy += laser.GetEnergy(t0, t0 + dt_trial);
-    used_energy += laser.GetEnergy(t0, t0 + dt_used);
-  }
-  if (trial_energy <= 0.0) return 1.0;
-  return used_energy / trial_energy * dt_trial / dt_used;
-}
-
-//
-// LaserProfile
-//
 LaserProfile::LaserProfile(ParameterInput *pin, const std::string &name) {
   auto dist = pin->GetString(name, "distribution");
   smajor = pin->GetReal(name, "power_semi_major_axis");

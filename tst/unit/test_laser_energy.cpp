@@ -22,43 +22,6 @@
 using Catch::Approx;
 using parthenon::Real;
 
-namespace {
-
-Laser::LaserEnergy MakeLaserEnergy(std::vector<Real> power) {
-  std::vector<Real> time{0.0, 1.0, 2.0};
-  return Laser::LaserEnergy(time, power);
-}
-
-} // namespace
-
-TEST_CASE("Laser source rescaling preserves integrated pulse energy") {
-  const Real time = 0.0;
-  const Real dt_trial = 2.0e-9;
-  const Real dt_used = 0.25e-9;
-
-  std::vector<Laser::LaserEnergy> lasers;
-  lasers.emplace_back(MakeLaserEnergy({0.0, 1.0, 2.0}));
-
-  Real trial_energy = 0.0;
-  Real used_energy = 0.0;
-  for (const auto &laser : lasers) {
-    trial_energy += laser.GetEnergy(time, time + dt_trial);
-    used_energy += laser.GetEnergy(time, time + dt_used);
-  }
-
-  const Real scale = Laser::SourceRescaleFactor(lasers, time, dt_trial, dt_used);
-  const Real applied_energy = scale * trial_energy / dt_trial * dt_used;
-  REQUIRE(scale == Approx(0.125));
-  REQUIRE(applied_energy == Approx(used_energy));
-}
-
-TEST_CASE("Laser source rescaling is unity without timestep reduction") {
-  std::vector<Laser::LaserEnergy> lasers;
-  lasers.emplace_back(MakeLaserEnergy({1.0, 1.0, 1.0}));
-  const Real scale = Laser::SourceRescaleFactor(lasers, 0.0, 0.5e-9, 0.5e-9);
-  REQUIRE(scale == Approx(1.0));
-}
-
 TEST_CASE("Laser energy interpolation accounts for a nonzero start time") {
   std::vector<Real> shifted_time{2.0, 3.0, 4.0};
   std::vector<Real> shifted_power{1.0, 1.0, 1.0};

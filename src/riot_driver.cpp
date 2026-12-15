@@ -15,6 +15,7 @@
 #include <fstream>
 #include <limits>
 #include <memory>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -159,6 +160,14 @@ TaskListStatus RiotDriver::Step() {
       if (status != TaskListStatus::complete) return status;
       reset_dt = Laser::CheckDt(pmesh, &integrator->dt);
       tm.dt = integrator->dt;
+      if (reset_dt && parthenon::Globals::my_rank == 0) {
+        // every retry traces all of the rays again
+        std::stringstream msg;
+        msg << "The laser energy deposition limits the time step: reducing dt to "
+            << integrator->dt << " and tracing the lasers again (attempt "
+            << laser_attempt << ").";
+        PARTHENON_WARN(msg);
+      }
     } while (reset_dt);
   }
 
