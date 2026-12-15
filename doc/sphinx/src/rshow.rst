@@ -11,9 +11,13 @@ scene.
 Requirements
 ------------
 
-The viewer requires Python with Tkinter support, NumPy, Matplotlib, and the
-Parthenon ``phdf`` reader. The reader must be importable as either ``phdf`` or
-``parthenon_tools.phdf``.
+The viewer requires Python, NumPy, Matplotlib, h5py, and the Parthenon ``phdf``
+reader. The reader must be importable as either ``phdf`` or
+``parthenon_tools.phdf``. In addition, one GUI toolkit is needed:
+
+* **Qt front end** (preferred): PySide6, installed with
+  ``python -m pip install PySide6``.
+* **Tk front end**: Python built with Tkinter support.
 
 MP4 export additionally requires ``ffmpeg``. On macOS it can be installed
 with::
@@ -23,6 +27,38 @@ with::
 GIF export requires Pillow::
 
    python -m pip install pillow
+
+Front ends
+----------
+
+rshow has two front ends over the same toolkit-independent ``rshowlib`` core:
+a Qt front end (``rshowlib.qt_app``) and a Tk front end (``rshowlib.tk_app``).
+Both provide the features described below, although control names and layout
+differ slightly. The Qt front end names its second-run button **Open run B...**,
+adds a **Theme** selector (dark and classic light), a **Colormap** selector that
+lists every registered Matplotlib colormap, and **Y-axis labels** for
+per-panel labels separated by ``|``, and it remembers its preferences between
+sessions with ``QSettings``. Where this document names a control, the Qt label
+is the same except as noted here.
+
+By default (``auto``) ``rshow.py`` uses Qt when PySide6 can be imported and
+otherwise Tk. Select one explicitly with::
+
+   python path/to/rshow.py --gui qt problem.out0.00000.phdf
+   python path/to/rshow.py --gui tk problem.out0.00000.phdf
+
+``--qt`` and ``--tk`` are shorthand for ``--gui qt`` and ``--gui tk``. The
+``RSHOW_GUI`` environment variable (``qt``, ``tk``, or ``auto``) sets the
+default. If the requested front end cannot be imported because PySide6 or
+Tkinter is missing, rshow falls back to the other one and prints a note to
+standard error; it exits with an error only when neither is available. The
+fallback applies to import failures only. A front end that imports but then
+fails at run time is not replaced.
+
+The launcher uses ``python3`` from the active environment. To use a different
+interpreter, set ``RIOT_PYTHON`` for the installed ``rshow`` command, or run
+the desired interpreter on ``rshow.py`` directly. A common cause of an
+unexpected Tk fallback is that this interpreter does not have PySide6.
 
 Running the viewer
 ------------------
@@ -39,8 +75,11 @@ Pass a second dump to start with two runs in comparison mode::
 
    python path/to/rshow.py path/to/runA.out0.00000.phdf path/to/runB.out0.00000.phdf
 
+Both front ends open an empty window when no dump is given; load one with
+**Open dump...**.
+
 Opening a dump also discovers frames from the same Parthenon output series in
-the directory. They become available in the **Dump** menu, through **Previous**
+the directory. They become available in the **Dump** selector, through **Previous**
 and **Next**, and for playback and movie export. Other output streams in the
 same directory are excluded.
 
@@ -107,7 +146,7 @@ output series. A genuinely new result resets automatic camera limits.
 Run comparison
 --------------
 
-Use **Open second run...** to add run B. Every selected variable is then shown
+Use **Open second run...** (**Open run B...** in the Qt front end) to add run B. Every selected variable is then shown
 as an A/B panel pair with common spatial and value ranges. By default, each
 run-B frame is matched to the run-A frame nearest in simulation time. Disable
 **Match B to A by time** to match by output index instead. Matching tolerates
@@ -136,7 +175,7 @@ physical scaling in the displayed axes. **Auto-scale plot styling** adjusts
 fonts, tick marks, axes frames, and line widths as the window is resized. The
 **Base font size** controls the reference size.
 
-**Fast rendering** composites visible AMR blocks into one image per panel.
+**Fast rendering** (**Fast AMR rendering** in the Qt front end) composites visible AMR blocks into one image per panel.
 The image is regenerated at the current screen or output resolution after
 zooming, resizing, or saving. Disable it when individual Matplotlib mesh
 artists are required.
@@ -169,12 +208,41 @@ even-sized, fixed-resolution H.264 frames with ``yuv420p`` compatibility. A
 failed export removes its partial output and includes captured ffmpeg details
 in the error message.
 
-Embedding in another frontend
------------------------------
+Embedding in another application
+--------------------------------
+
+Qt applications should embed the Qt front end rather than reimplementing it.
+``rshowlib.qt_app.ResultsViewerWidget`` is a ``QWidget`` that provides the
+complete viewer, and ``rshowlib.qt_app.main`` is the standalone window used by
+``rshow.py``. Importing ``rshowlib.qt_app`` requires PySide6; importing
+``rshowlib`` itself does not. The ``qt_viewer_v1`` entry in
+``RSHOW_CAPABILITIES`` advertises it::
+
+   from PySide6.QtCore import QSettings
+   from rshowlib.qt_app import ResultsViewerWidget
+
+   viewer = ResultsViewerWidget(dump_path, settings=QSettings(), parent=parent)
+   viewer.open_comparison(other_dump_path)   # optional
+   viewer.dump_changed.connect(on_dump_changed)  # signal carrying the file name
+   ...
+   viewer.shutdown()    # on close: stops playback, saves settings, closes files
+
+``dump_path`` may be omitted to start empty, and ``rshow`` defaults to the
+``rshowlib`` package containing the widget. Preferences are stored under the
+``SETTINGS_PREFIX`` key (``visualization``), which subclasses may override. Host
+applications that need extra behavior should subclass the widget; RiotUI, for
+example, adds an automation API in a mixin and composes it with the widget from
+the selected Riot install. ``suspend_file_access()`` and
+``resume_file_access()`` close and reopen the current dump so a host can let a
+simulation overwrite it, and ``current_path`` reports the open file.
+Because the widget is installed with ``rshowlib``, a host application never
+needs its own copy of the viewer.
+
+Non-Qt frontends use the toolkit-independent API below.
 
 ``rshowlib.RshowViewer`` is the toolkit-independent state and orchestration
 API. Frontends should use it instead of reproducing the behavior of the Tk
-application. It owns the primary and comparison sessions, field selections,
+or Qt applications. It owns the primary and comparison sessions, field selections,
 three-dimensional slice state, comparison frame matching, persistent value
 ranges, plot request construction, and renderer handoff. Scheduling playback,
 dialogs, progress reporting, and widget synchronization remain frontend
@@ -258,7 +326,7 @@ this API is available in an installed Riot bundle.
 
 ``rshowlib.publication_appearance()`` returns the same publication-oriented
 fonts, inward ticks, top and right ticks, minor ticks, and scientific-number
-formatting used by the Tk frontend as a backend-neutral ``PlotAppearance``.
+formatting used by the Tk frontend (and the light theme of the Qt frontend) as a backend-neutral ``PlotAppearance``.
 Pass it as ``PlotStyle(appearance=rshowlib.publication_appearance())`` from any
 frontend. It does not mutate Matplotlib ``rcParams`` or other process-global
 state.

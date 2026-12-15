@@ -75,7 +75,9 @@ directories to `PYTHONPATH`, and defines `RIOT_ROOT`, `RIOT_SOURCE_DIR`,
 
 The `rshow` launcher uses `python3` from the active environment. Set `RIOT_PYTHON` to
 an alternative interpreter if needed. That Python environment must provide rshow's
-runtime dependencies, including NumPy, Matplotlib, Cycler, h5py, and Tk. The bundle
+runtime dependencies, including NumPy, Matplotlib, Cycler, h5py, and either PySide6
+(preferred Qt front end) or Tk. Choose a front end with `rshow --gui qt|tk` (see the
+rshow documentation). The bundle
 provides Parthenon's `phdf` reader through the installed `parthenon_tools` package.
 
 Nested third-party source trees such as Kokkos, Kokkos-Kernels, Catch2, Eigen,
