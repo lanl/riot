@@ -297,13 +297,7 @@ parthenon::TaskCollection ResistiveStep(Mesh *pmesh, parthenon::SimTime &tm,
     // The cell field of B^n, for the Ohmic heating of the electrons
     auto cell_b = set;
     if (heat_electrons) {
-      cell_b = tl.AddTask(
-          set,
-          [](MeshData<Real> *md) {
-            Hydro::FaceToCellB(md, IndexDomain::interior);
-            return TaskStatus::complete;
-          },
-          md_base.get());
+      cell_b = tl.AddTask(set, Hydro::FaceToCellB, md_base.get(), IndexDomain::interior);
     }
     auto update_b = tl.AddTask(cell_b, Hydro::UpdateFaceFields, md_base.get(),
                                md_base.get(), 1.0, 0.0, dt);

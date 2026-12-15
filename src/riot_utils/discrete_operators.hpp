@@ -108,27 +108,25 @@ KOKKOS_FORCEINLINE_FUNCTION Real EdgeControlVolume(const Coords_t &coords,
 //!        grid, where the normal face field of direction d is the d component of B; a
 //!        non-orthogonal (e.g. patched) mesh would need the face fluxes mapped through
 //!        the metric. This is the cell field of the total energy (Hydro::FaceToCellB).
-template <int d, int NDIM, typename var_t, typename Coords_t, typename View_t,
-          typename Idx_t, typename Off_t>
+template <int d, typename var_t, typename Coords_t, typename View_t, typename Idx_t,
+          typename Off_t>
 KOKKOS_FORCEINLINE_FUNCTION Real CellFaceComponent(const Coords_t &coords,
                                                    const Index3 &c, const View_t &pv,
                                                    const Idx_t ci, const Off_t dd) {
   constexpr TE te = FaceTE(d);
-  if constexpr (d < NDIM) {
-    const Real blo = pv(te, var_t(), ci);
-    const Real bhi = pv(te, var_t(), ci + dd);
-    if constexpr (parthenon::IsCoord<parthenon::UniformCartesian>()) {
-      return 0.5 * (blo + bhi);
-    } else {
-      constexpr auto dir = Dir(d);
-      const int n = (d == 0) ? c.i : ((d == 1) ? c.j : c.k);
-      const Real xlo = coords.template Xf<dir>(n);
-      const Real xhi = coords.template Xf<dir>(n + 1);
-      const Real xc = coords.template Xc<dir>(n);
-      return ((xhi - xc) * blo + (xc - xlo) * bhi) / (xhi - xlo);
-    }
+  // dd is zero along collapsed directions, where both faces are the same and the
+  // interpolation returns it exactly
+  const Real blo = pv(te, var_t(), ci);
+  const Real bhi = pv(te, var_t(), ci + dd);
+  if constexpr (parthenon::IsCoord<parthenon::UniformCartesian>()) {
+    return 0.5 * (blo + bhi);
   } else {
-    return pv(te, var_t(), ci);
+    constexpr auto dir = Dir(d);
+    const int n = (d == 0) ? c.i : ((d == 1) ? c.j : c.k);
+    const Real xlo = coords.template Xf<dir>(n);
+    const Real xhi = coords.template Xf<dir>(n + 1);
+    const Real xc = coords.template Xc<dir>(n);
+    return blo + (xc - xlo) / (xhi - xlo) * (bhi - blo);
   }
 }
 
