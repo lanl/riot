@@ -156,10 +156,20 @@ def run_one(problem_id, generator_args):
     )
 
 
+def cartesian(problem_id):
+    """Whether the build is UniformCartesian, from the first output of problem_id"""
+    data = phdf("build/src/" + problem_id + ".out1.00000.phdf")
+    return data.Coordinates == "UniformCartesian"
+
+
 # Run riot
 def run(**kwargs):
-    for problem_id, generator_args, _ in RUNS:
+    for n, (problem_id, generator_args, _) in enumerate(RUNS):
         run_one(problem_id, generator_args)
+        # The first run has bhat0 along z. The others have in-plane fields, which are not
+        # divergence free in other coordinates, so the problem generator rejects them.
+        if n == 0 and not cartesian(problem_id):
+            return
 
 
 def cells(data, var):
@@ -182,9 +192,8 @@ def mode_amplitude(data, e):
 # Analyze outputs
 def analyze():
     logger.debug("Analyzing test " + __name__)
-    data0 = phdf("build/src/" + RUNS[0][0] + ".out1.00000.phdf")
-    if data0.Coordinates != "UniformCartesian":
-        logger.warning("Skipping " + __name__ + " in a " + data0.Coordinates + " build")
+    if not cartesian(RUNS[0][0]):
+        logger.warning("Skipping " + __name__ + " outside a UniformCartesian build")
         return True
     analyze_status = True
     across = {}
