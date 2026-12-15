@@ -348,18 +348,15 @@ VARIABLE_SCALAR(ion, Dcell_dT, false);
 VARIABLE_FACE(ion, Dresponse_low, false);
 VARIABLE_FACE(ion, Dresponse_high, false);
 VARIABLE_SCALAR(ion, diag_loc, false);
-VARIABLE_SCALAR(ion, pseudo_transient_diag, false);
 VARIABLE_SCALAR(ion, delta, false);
 
 VARIABLE_SCALAR(ion, temperature_old, false);
 VARIABLE_SCALAR(ion, temp_tstep_criterion, false);
 VARIABLE_SCALAR(ion, conduction_energy_star, false);
 VARIABLE_SCALAR(ion, conduction_complementary_energy_star, false);
-VARIABLE_SCALAR(ion, conduction_energy_iterate, false);
 VARIABLE_SCALAR(ion, conduction_temperature_star, false);
 VARIABLE_SCALAR(ion, conduction_temperature_iterate, false);
 VARIABLE_SCALAR(ion, conduction_nonlinear_residual, false);
-VARIABLE_SCALAR(ion, conduction_pseudo_residual, false);
 VARIABLE_SCALAR(ion, conduction_residual_scale, false);
 VARIABLE_SCALAR(ion, conduction_energy_residual, false);
 VARIABLE_SCALAR(ion, conduction_eos_residual, false);

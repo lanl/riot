@@ -151,32 +151,6 @@ CalculateLocalLinear(std::shared_ptr<parthenon::MeshData<Real>> &md_mat,
   return TaskStatus::complete;
 }
 
-template <class var_t, class diag_loc_t, class pseudo_diag_t>
-inline parthenon::TaskStatus
-CalculateAugmentedLocalLinear(std::shared_ptr<parthenon::MeshData<Real>> &md_mat,
-                              std::shared_ptr<parthenon::MeshData<Real>> &md_in,
-                              std::shared_ptr<parthenon::MeshData<Real>> &md_out) {
-  using namespace parthenon;
-  using TE = parthenon::TopologicalElement;
-  static auto desc_mat = MakePackDescriptor<diag_loc_t, pseudo_diag_t>(md_mat.get());
-  static auto desc = MakePackDescriptor<var_t>(md_in.get());
-  auto mat = desc_mat.GetPack(md_mat.get());
-  auto in = desc.GetPack(md_in.get());
-  auto out = desc.GetPack(md_out.get());
-  using lt = RiotUtils::LoopType<>;
-  auto idx_space =
-      lt::GetIndexSpace(IndexDomain::interior, 0, in.GetNBlocks(), md_in.get(), TE::CC);
-  RiotLoop::outer(
-      idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
-        RiotLoop::inner(idx_range, [&](const int k, const int j, const int i) {
-          out(b, var_t(), k, j, i) =
-              (mat(b, diag_loc_t(), k, j, i) + mat(b, pseudo_diag_t(), k, j, i)) *
-              in(b, var_t(), k, j, i);
-        });
-      });
-  return TaskStatus::complete;
-}
-
 //----------------------------------------------------------------------------------------
 //! \fn  parthenon::TaskStatus FluxMultiplyMatrix
 //! \brief Calculate A in_t = out_t (in the region covered by md_in) for a given set of
@@ -353,9 +327,8 @@ class LinearizedDiffusionEquation {
                        std::shared_ptr<parthenon::MeshData<Real>> &md_mat,
                        std::shared_ptr<parthenon::MeshData<Real>> &md_in,
                        std::shared_ptr<parthenon::MeshData<Real>> &md_out) {
-    auto diag = tl.AddTask(
-        depends_on, CalculateAugmentedLocalLinear<var_t, diag_loc, pseudo_transient_diag>,
-        md_mat, md_in, md_out);
+    auto diag = tl.AddTask(depends_on, CalculateLocalLinear<var_t, diag_loc>, md_mat,
+                           md_in, md_out);
     auto flux = tl.AddTask(
         depends_on,
         CalculateLinearizedConductionFluxes<var_t, D, Dresponse_low, Dresponse_high>,
@@ -374,8 +347,8 @@ class LinearizedDiffusionEquation {
     const int ndim = md_mat->GetMeshPointer()->ndim;
 
     static auto desc_mat =
-        parthenon::MakePackDescriptor<D, Dresponse_low, Dresponse_high, diag_loc,
-                                      pseudo_transient_diag>(md_mat.get());
+        parthenon::MakePackDescriptor<D, Dresponse_low, Dresponse_high, diag_loc>(
+            md_mat.get());
     static auto desc = parthenon::MakePackDescriptor<var_t>(md_diag.get());
     auto pack = desc.GetPack(md_diag.get());
     auto pack_mat = desc_mat.GetPack(md_mat.get());
@@ -438,9 +411,7 @@ class LinearizedDiffusionEquation {
                                 coords.template FaceArea<X3DIR>(k + 1, j, i)) /
                            coords.CellVolume(k, j, i);
             }
-            pout(var_t(), k, j, i) = pack_mat(b, diag_loc(), k, j, i) +
-                                     pack_mat(b, pseudo_transient_diag(), k, j, i) +
-                                     diag_elem;
+            pout(var_t(), k, j, i) = pack_mat(b, diag_loc(), k, j, i) + diag_elem;
           });
         });
 
