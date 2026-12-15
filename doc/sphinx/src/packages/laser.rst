@@ -169,6 +169,18 @@ defined in its own contiguous, zero-based ``<laser0>``, ``<laser1>``,
      - Real
      - ``0.2``
      - Optical-depth threshold below which the heating time-step limit is disabled.
+   * - min_energy_fraction
+     - Real
+     - ``0.0``
+     - A ray whose energy falls below this fraction of its initial energy is no longer
+       traced and is removed. Its remaining energy is not deposited. Must be in
+       :math:`[0, 1)`; the default removes a ray only when it has no energy left.
+   * - min_energy
+     - Real
+     - ``0.0``
+     - A ray whose energy (erg) falls below this value is no longer traced and is
+       removed. Its remaining energy is not deposited. Must not be negative. It can be
+       used together with ``min_energy_fraction``; a ray is removed when it meets either.
 
 Each ``<laser>``\ :math:`N` block defines one beam. A beam may instead
 point to a separate input file with ``laser_file`` (read under the

@@ -303,6 +303,13 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
                                refraction_density_fraction < 1.0,
                            "laser/refraction_density_fraction must be in [0, 1).");
   params.Add("refraction_density_fraction", refraction_density_fraction);
+  const Real min_energy_fraction = pin->GetOrAddReal("laser", "min_energy_fraction", 0.0);
+  PARTHENON_REQUIRE_THROWS(min_energy_fraction >= 0.0 && min_energy_fraction < 1.0,
+                           "laser/min_energy_fraction must be in [0, 1).");
+  params.Add("min_energy_fraction", min_energy_fraction);
+  const Real min_energy = pin->GetOrAddReal("laser", "min_energy", 0.0);
+  PARTHENON_REQUIRE_THROWS(min_energy >= 0.0, "laser/min_energy must not be negative.");
+  params.Add("min_energy", min_energy);
 
   params.Add("laser_info", laser_info);
 
@@ -346,6 +353,7 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
   Metadata m_real({Metadata::Real});
   laser->AddSwarmValue<pl::t, pl::particles>(m_real);
   laser->AddSwarmValue<pl::energy, pl::particles>(m_real);
+  laser->AddSwarmValue<pl::initial_energy, pl::particles>(m_real);
   laser->AddSwarmValue<particles::ray_tracer::vx, pl::particles>(m_real);
   laser->AddSwarmValue<particles::ray_tracer::vy, pl::particles>(m_real);
   laser->AddSwarmValue<particles::ray_tracer::vz, pl::particles>(m_real);
@@ -766,6 +774,7 @@ TaskStatus InitializeLaserSweep(MeshData<Real> *md, MeshData<Real> *md_dudt,
     auto &vy = swarm->Get<Real>(particles::ray_tracer::vy::name()).Get();
     auto &vz = swarm->Get<Real>(particles::ray_tracer::vz::name()).Get();
     auto &energy = swarm->Get<Real>(PL::energy::name()).Get();
+    auto &initial_energy = swarm->Get<Real>(PL::initial_energy::name()).Get();
     auto &lambda = swarm->Get<Real>(PL::wavelength::name()).Get();
     auto &deposit_next_cell = swarm->Get<Real>(PL::deposit_next_cell::name()).Get();
     auto &refraction_enabled = swarm->Get<Real>(PL::refraction_enabled::name()).Get();
@@ -805,6 +814,7 @@ TaskStatus InitializeLaserSweep(MeshData<Real> *md, MeshData<Real> *md_dudt,
           vz(pidx) *= speed;
 
           energy(pidx) = laser_pts(n, sample::wgt) * laser_energy(laser_id(n));
+          initial_energy(pidx) = energy(pidx);
           deposit_next_cell(pidx) = 0;
 
           if constexpr (parthenon::IsCoord<parthenon::UniformCylindrical>()) {
@@ -850,12 +860,15 @@ class LaserIntegrator : public RayTrace::IntegratorBase<Pack> {
                   const int ndim, const parthenon::SwarmDeviceContext &context,
                   const Real dt, const Real tstop, const Real enable_deposition,
                   const Real collision_coeff, const Real refraction_temperature_cutoff,
-                  const Real refraction_density_fraction)
+                  const Real refraction_density_fraction, const Real min_energy_fraction,
+                  const Real min_energy)
       : Base(packs, swarm, block, particle, ndim, context), packs(packs), block(block),
         ndim(ndim), dt(dt), tstop(tstop), enable_deposition(enable_deposition),
         collision_coeff(collision_coeff),
         refraction_temperature_cutoff(refraction_temperature_cutoff),
         refraction_density_fraction(refraction_density_fraction),
+        min_energy_fraction(min_energy_fraction), min_energy(min_energy),
+        initial_energy(swarm(block, particles::laser::initial_energy(), particle)),
         time(swarm(block, particles::laser::t(), particle)),
         energy(swarm(block, particles::laser::energy(), particle)),
         wavelength(swarm(block, particles::laser::wavelength(), particle)),
@@ -960,7 +973,10 @@ class LaserIntegrator : public RayTrace::IntegratorBase<Pack> {
       return;
     }
 
-    done = energy <= 0.0 || time >= tstop || !on_mesh();
+    // a ray whose energy has fallen below the requested fraction of its initial energy,
+    // or below the requested absolute energy, is dropped like one that has none left
+    done = energy <= 0.0 || energy < min_energy_fraction * initial_energy ||
+           energy < min_energy || time >= tstop || !on_mesh();
   }
 
   template <typename SwarmPack>
@@ -1137,7 +1153,7 @@ class LaserIntegrator : public RayTrace::IntegratorBase<Pack> {
   Pack &packs;
   const int block, ndim;
   const Real dt, tstop, enable_deposition, collision_coeff, refraction_temperature_cutoff,
-      refraction_density_fraction;
+      refraction_density_fraction, min_energy_fraction, min_energy, initial_energy;
   Real time, energy, wavelength;
   bool deposit_next_cell, refraction_enabled;
   bool done = false;
@@ -1163,8 +1179,8 @@ TaskStatus Update(MeshData<Real> *md, MeshData<Real> *md_dudt, const Real t0,
   static auto desc_ps = parthenon::MakeSwarmPackDescriptor<
       swarm_position::x, swarm_position::y, swarm_position::z, PL::t,
       particles::ray_tracer::vx, particles::ray_tracer::vy, particles::ray_tracer::vz,
-      PL::energy, PL::wavelength, PL::deposit_next_cell, PL::refraction_enabled>(
-      PL::particles::name());
+      PL::energy, PL::initial_energy, PL::wavelength, PL::deposit_next_cell,
+      PL::refraction_enabled>(PL::particles::name());
   auto ps = desc_ps.GetPack(md);
 
   const auto enable_laser_deposition =
@@ -1173,6 +1189,9 @@ TaskStatus Update(MeshData<Real> *md, MeshData<Real> *md_dudt, const Real t0,
       pm->packages.Get("laser")->Param<Real>("refraction_temperature_cutoff");
   const auto refraction_density_fraction =
       pm->packages.Get("laser")->Param<Real>("refraction_density_fraction");
+  const auto min_energy_fraction =
+      pm->packages.Get("laser")->Param<Real>("min_energy_fraction");
+  const auto min_energy = pm->packages.Get("laser")->Param<Real>("min_energy");
 
   auto clog = pm->packages.Get("laser")->Param<Real>("coulomb_log");
   Real ei_coll_coeff = (4.0 / 3.0) * std::sqrt(2.0 * M_PI / pc::me) *
@@ -1185,7 +1204,8 @@ TaskStatus Update(MeshData<Real> *md, MeshData<Real> *md_dudt, const Real t0,
   LaserPacks packs{v, dudt};
   const auto status = RayTrace::Trace<LaserIntegrator>(
       ps, packs, pm, dt, tstop, enable_laser_deposition, ei_coll_coeff,
-      refraction_temperature_cutoff, refraction_density_fraction);
+      refraction_temperature_cutoff, refraction_density_fraction, min_energy_fraction,
+      min_energy);
 
   for (int b = 0; b < md->NumBlocks(); b++) {
     md->GetSwarmData(b)->Get(PL::particles::name())->RemoveMarkedParticles();

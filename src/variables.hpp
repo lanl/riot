@@ -246,6 +246,7 @@ namespace laser {
 VARIABLE_SCALAR(p.l, particles, false);
 PARTICLE_VARIABLE(Real, p.l, t);
 PARTICLE_VARIABLE(Real, p.l, energy);
+PARTICLE_VARIABLE(Real, p.l, initial_energy);
 PARTICLE_VARIABLE(Real, p.l, wavelength);
 PARTICLE_VARIABLE(Real, p.l, deposit_next_cell);
 PARTICLE_VARIABLE(Real, p.l, refraction_enabled);
