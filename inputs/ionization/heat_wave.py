@@ -22,7 +22,8 @@
 # x_f = --xf0 with T_c = 1, at t0 = n xf0^2 / (2 (n + 2)), over a cold background --tfloor,
 # held at rest, and runs until x_f has grown by --growth, in --nsteps equal steps.
 # --iterations sets ionization/electron_conduction_iterations, 0 for the linearized step,
-# and --newton ionization/electron_conduction_newton.
+# --newton ionization/electron_conduction_newton, and --flux_limit F the heat flux
+# limiter, which bounds the flux by F T^(3/2).
 
 import argparse
 import numpy as np
@@ -42,6 +43,14 @@ def solution(x, t, xf0, tfloor, n=N):
     return np.maximum(tc * np.maximum(1.0 - (x / xf) ** 2, 0.0) ** (1.0 / n), tfloor)
 
 
+def free_streaming_scale():
+    """n_e k_B sqrt(k_B / m_e) of the fully ionized hydrogen at rho = 1, in the units
+    of Riot, so the flux limiter f = F / free_streaming_scale() bounds the heat flux by
+    F T^(3/2)"""
+    amu, kb, me = 1.66054e-24, 1.3807e-16, 9.10938e-28
+    return kb * np.sqrt(kb / me) / amu
+
+
 def make_input():
     parser = argparse.ArgumentParser()
     parser.add_argument("--nx", type=int, default=128, help="Cells on [-1, 1]")
@@ -52,6 +61,9 @@ def make_input():
     parser.add_argument("--iterations", type=int, default=20, help="Nonlinear iters")
     parser.add_argument("--tol", type=float, default=1.0e-8, help="Nonlinear tolerance")
     parser.add_argument("--newton", action="store_true", help="Newton Jacobian")
+    parser.add_argument(
+        "--flux_limit", type=float, default=0.0, help="Flux bound F, 0 for none"
+    )
     args = parser.parse_args()
 
     t0 = start_time(args.xf0)
@@ -66,6 +78,7 @@ def make_input():
             "c.c.bulk.electron_temperature",
             "c.c.bulk.electron_internal_energy",
             "c.c.bulk.total_material_energy",
+            "c.c.bulk.electron_number_density",
         ],
         file_type="hdf5",
         dt=tlim,
@@ -126,6 +139,7 @@ def make_input():
         electron_conduction_iterations=args.iterations,
         electron_conduction_tolerance=args.tol,
         electron_conduction_newton=args.newton,
+        electron_flux_limiter=args.flux_limit / free_streaming_scale(),
         # Only the forced step
         fractional_change_scale=1.0e10,
     )

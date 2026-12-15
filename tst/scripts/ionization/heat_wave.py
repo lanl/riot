@@ -23,7 +23,10 @@
 # iterations converge (the energies are updated by the divergence of the heat flux). The
 # iterations of each step, from the history, are bounded, and the error decreases with
 # the step. With the Newton Jacobian (electron_conduction_newton) the step must converge
-# to the same solution in fewer iterations.
+# to the same solution in fewer iterations. With the heat flux limiter, a large f must
+# reproduce the unlimited step, and in a single limited step the flux through each face,
+# from the energy change, must be the limited flux of the final temperature, below
+# f n_e k_B T_e v_te.
 
 # Modules
 import logging
@@ -46,6 +49,10 @@ logger = logging.getLogger("riot" + __name__[7:])  # set logger name
 nranks = 1
 XF0 = 0.3
 TFLOOR = 1.0e-3
+# One step of the front growing by 1.2, with the heat flux bounded by 0.3 T^(3/2), where
+# the unlimited flux peaks at 1.5
+FLUX_LIMIT = 0.3
+LIMITED = ["--nsteps", "1", "--growth", "1.2", "--flux_limit", str(FLUX_LIMIT)]
 # (problem_id, generator arguments)
 RUNS = [
     ("heat_wave_linear", ["--iterations", "0"]),
@@ -54,6 +61,9 @@ RUNS = [
     ("heat_wave_20", ["--iterations", "60", "--nsteps", "20"]),
     ("heat_wave_loose", ["--iterations", "3", "--tol", "1.0e-2"]),
     ("heat_wave_newton", ["--iterations", "60", "--newton"]),
+    ("heat_wave_nolimit", ["--iterations", "60", "--flux_limit", "1.0e30"]),
+    ("heat_wave_limited", ["--iterations", "60"] + LIMITED),
+    ("heat_wave_limited_newton", ["--iterations", "60", "--newton"] + LIMITED),
 ]
 # Max L1 error of the converged runs over the L1 norm of the solution, measured 0.0246
 # (10 steps) and 0.0140 (20 steps), and min of the linearized run, measured 0.309
@@ -65,9 +75,24 @@ MAX_ONE_DIFF = 1.0e-10
 MAX_ENERGY_ERR = 1.0e-14
 # Max nonlinear iterations of a step, measured 35 (10 steps) and 30 (20 steps), below the
 # limit of 60, so the runs converge, and 11 with the Newton Jacobian
-MAX_ITERS = {"heat_wave": 40, "heat_wave_20": 35, "heat_wave_newton": 14}
+MAX_ITERS = {
+    "heat_wave": 40,
+    "heat_wave_20": 35,
+    "heat_wave_newton": 14,
+    "heat_wave_limited": 56,
+    "heat_wave_limited_newton": 56,
+}
 # Max |T_newton - T_picard| / T_c, the two converged to the tolerance, measured 7.4e-9
 MAX_NEWTON_DIFF = 1.0e-7
+# Max |T_nolimit - T| / T_c at f = 1e30, measured 0
+MAX_NOLIMIT_DIFF = 1.0e-12
+# Max |q - q_limited| / max |q| of the flux through the faces in the limited step, q from
+# the change of the electron energy beyond the face and q_limited the limited flux at the
+# final T, measured 2.1e-6 (52 iterations) and 1.9e-6 (Newton, 50 iterations, with the
+# limiter lagged in the Jacobian)
+MAX_LIMIT_ERR = 2.0e-5
+# Min max |q_SH| / max |q| of the limited step, so the limiter acts, measured 8.1
+MIN_LIMITING = 4.0
 
 
 def run_one(problem_id, generator_args):
@@ -93,6 +118,48 @@ def run(**kwargs):
 def front(x, temp):
     """Outermost cell center above a tenth of the peak"""
     return np.abs(x[temp > 0.1 * temp.max()]).max()
+
+
+def check_limited(problem_id, data0, data, n=2.5):
+    """The flux through each face over the single step, from the electron energy gained
+    beyond it, against the limited flux of the final T, q_SH / (1 + |q_SH| / (F q_fs))
+    with q_SH = -(T_L^n + T_R^n) / 2 (T_R - T_L) / dx and q_fs = (T_L^(3/2) +
+    T_R^(3/2)) / 2, and below F q_fs"""
+    status = True
+    x = data.x.ravel()
+    dx = x[1] - x[0]
+    temp = data.Get("c.c.bulk.electron_temperature").ravel()
+    var = "c.c.bulk.electron_internal_energy"
+    de = (data.Get(var).ravel() - data0.Get(var).ravel()) * dx
+    q = np.cumsum(de[::-1])[::-1][1:] / data.Time
+    q_sh = -0.5 * (temp[1:] ** n + temp[:-1] ** n) * np.diff(temp) / dx
+    q_fs = 0.5 * (temp[1:] ** 1.5 + temp[:-1] ** 1.5)
+    q_lim = q_sh / (1.0 + np.abs(q_sh) / (FLUX_LIMIT * q_fs))
+    err = np.abs(q - q_lim).max() / np.abs(q_lim).max()
+    limiting = np.abs(q_sh).max() / np.abs(q).max()
+    bound = (np.abs(q) / (FLUX_LIMIT * q_fs)).max()
+    logger.debug(
+        "{0}: limited flux error {1:g}, max |q_SH| / max |q| {2:g}, max |q| / F q_fs "
+        "{3:g}".format(problem_id, err, limiting, bound)
+    )
+    if not err <= MAX_LIMIT_ERR:
+        logger.warning(
+            "{0}: limited flux error {1:g} > {2:g}".format(
+                problem_id, err, MAX_LIMIT_ERR
+            )
+        )
+        status = False
+    if not limiting >= MIN_LIMITING:
+        logger.warning(
+            "{0}: max |q_SH| / max |q| {1:g} < {2:g}, the limiter barely acts".format(
+                problem_id, limiting, MIN_LIMITING
+            )
+        )
+        status = False
+    if not bound < 1.0:
+        logger.warning("{0}: |q| / F q_fs reaches {1:g}".format(problem_id, bound))
+        status = False
+    return status
 
 
 # Analyze outputs
@@ -155,6 +222,9 @@ def analyze():
             )
             analyze_status = False
 
+        if "limited" in problem_id:
+            analyze_status &= check_limited(problem_id, data0, data)
+
         # time, dt, cycle, nbtotal, electron_conduction_iterations
         if problem_id in MAX_ITERS:
             hst = np.loadtxt("build/src/" + problem_id + ".out0.hst", ndmin=2)
@@ -184,6 +254,16 @@ def analyze():
         logger.warning(
             "Newton and Picard iterations differ by {0:g} > {1:g}".format(
                 diff, MAX_NEWTON_DIFF
+            )
+        )
+        analyze_status = False
+
+    diff = np.abs(final["heat_wave_nolimit"] - final["heat_wave"]).max()
+    logger.debug("f = 1e30 - no limiter {0:g}".format(diff))
+    if not diff <= MAX_NOLIMIT_DIFF:
+        logger.warning(
+            "f = 1e30 differs from no limiter by {0:g} > {1:g}".format(
+                diff, MAX_NOLIMIT_DIFF
             )
         )
         analyze_status = False

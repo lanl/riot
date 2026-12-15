@@ -115,6 +115,8 @@ by up to :math:`N` iterations of the linearized solve with :math:`\kappa` and :m
 
 With ``electron_conduction_newton`` the Jacobian also has the derivative of the face conductivity, :math:`\tfrac12(\kappa_L+\kappa_R)`, with respect to :math:`T_e` in either cell, with :math:`\partial\kappa/\partial T_e = s\,\kappa/T_e` and :math:`s` the exponent of the model in :math:`T_e` (0 for ``constant``, ``electron_conductivity_exponent`` for ``power_law`` and 5/2 for the Spitzer models, neglecting the dependence of the Coulomb logarithm and the ionization on :math:`T_e`). The Jacobian is not symmetric; it is solved by BiCGSTAB, with the multigrid preconditioner on the lagged-coefficient operator. On the heat wave the iterations drop to 5 to 11 per step, to the same solution.
 
+Setting ``electron_flux_limiter`` to :math:`f > 0` limits the electron heat flux smoothly, dividing the conductivity on each face by :math:`1 + |q|/(f q_{fs})`, with :math:`|q| = \kappa\,|T_R - T_L|/\Delta x` the face-normal Spitzer–Härm flux and :math:`q_{fs} = n_e k_B T_e \sqrt{k_B T_e/m_e}` the free-streaming flux, averaged over the two cells. The flux is then bounded by :math:`f q_{fs}`. The limiter is evaluated with the conductivity, at :math:`T^n` for the linearized step and at each iterate of the nonlinear iterations, where it is lagged in the Jacobian, so Newton iterations converge only linearly where the limiter acts.
+
 Plasma Viscosity
 ~~~~~~~~~~~~~~~~
 
@@ -218,6 +220,10 @@ Ionization is enabled with the ``ionization`` toggle in the ``<physics>`` block 
      - bool
      - ``false``
      - Add the :math:`\partial\kappa/\partial T_e` terms to the Jacobian of the nonlinear iterations (Newton).
+   * - electron_flux_limiter
+     - Real
+     - ``0``
+     - Heat flux limiter :math:`f`, bounding the electron heat flux by :math:`f n_e k_B T_e v_{te}`; 0 for none.
    * - ion_thermal_conduction
      - bool
      - ``false``

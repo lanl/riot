@@ -14,6 +14,10 @@
 #define IONIZATION_CONDUCTION_EQUATION_HPP_
 // This file was made in part with generative AI.
 
+#include <algorithm>
+#include <limits>
+#include <memory>
+
 #include <parthenon/package.hpp>
 #include <singularity-eos/eos/eos.hpp>
 #include <utils/constants.hpp>
@@ -174,9 +178,11 @@ AddFluxContribution(parthenon::TaskList &tl, parthenon::TaskID depends_on,
 //----------------------------------------------------------------------------------------
 //! \fn  parthenon::TaskStatus AddNewtonFluxes
 //! \brief Add the linearization of the face diffusion coefficients to the fluxes of
-//!        md, -(dD/dT_L var_L + dD/dT_R var_R) (T_R - T_L) / dx, with D = (D_L + D_R) / 2
-//!        on the face of cells L and R, dD/dT = dDdT_t / 2 and T temp_t of md_mat
-template <class var_t, class temp_t, class dDdT_t>
+//!        md, -phi (dD/dT_L var_L + dD/dT_R var_R) (T_R - T_L) / dx, with D = (D_L + D_R)
+//!        / 2 on the face of cells L and R from the cell coefficients Dcell_t,
+//!        dD/dT = dDdT_t / 2 and T temp_t of md_mat. phi, the face coefficient D_t over D
+//!        (1 but for the flux limiter), is lagged.
+template <class var_t, class temp_t, class Dcell_t, class dDdT_t>
 inline parthenon::TaskStatus
 AddNewtonFluxes(std::shared_ptr<parthenon::MeshData<Real>> &md_mat,
                 std::shared_ptr<parthenon::MeshData<Real>> &md) {
@@ -187,7 +193,8 @@ AddNewtonFluxes(std::shared_ptr<parthenon::MeshData<Real>> &md_mat,
 
   static auto desc =
       parthenon::MakePackDescriptor<var_t>(md.get(), {}, {PDOpt::WithFluxes});
-  static auto desc_mat = parthenon::MakePackDescriptor<temp_t, dDdT_t>(md_mat.get());
+  static auto desc_mat =
+      parthenon::MakePackDescriptor<temp_t, Dcell_t, dDdT_t, D>(md_mat.get());
   auto pack = desc.GetPack(md.get());
   auto pack_mat = desc_mat.GetPack(md_mat.get());
 
@@ -207,8 +214,14 @@ AddNewtonFluxes(std::shared_ptr<parthenon::MeshData<Real>> &md_mat,
             const Real grad = (pack_mat(b, temp_t(), k, j, i) -
                                pack_mat(b, temp_t(), k - koff, j - joff, i - ioff)) /
                               coords.Dxc(dim + 1, k, j, i);
+            const Real d_mean =
+                0.5 * (pack_mat(b, Dcell_t(), k, j, i) +
+                       pack_mat(b, Dcell_t(), k - koff, j - joff, i - ioff));
+            // D = 0 where the conductivities of both cells vanish
+            const Real phi = pack_mat(b, te, D(), k, j, i) /
+                             std::max(d_mean, std::numeric_limits<Real>::min());
             pack.flux(b, dir, var_t(), k, j, i) -=
-                0.5 * grad *
+                0.5 * phi * grad *
                 (pack_mat(b, dDdT_t(), k, j, i) * pack(b, var_t(), k, j, i) +
                  pack_mat(b, dDdT_t(), k - koff, j - joff, i - ioff) *
                      pack(b, var_t(), k - koff, j - joff, i - ioff));
@@ -311,9 +324,9 @@ class NewtonDiffusionEquation : public LinearizedDiffusionEquation<var_t> {
     auto diag = tl.AddTask(depends_on, CalculateLocalLinear<var_t, diag_loc>, md_mat,
                            md_in, md_out);
     auto flux = tl.AddTask(depends_on, CalculateFluxes<var_t, D>, md_mat, md_in);
-    auto newton =
-        tl.AddTask(flux, AddNewtonFluxes<var_t, ccbulk::electron_temperature, dDcell_dT>,
-                   md_mat, md_in);
+    auto newton = tl.AddTask(
+        flux, AddNewtonFluxes<var_t, ccbulk::electron_temperature, Dcell, dDcell_dT>,
+        md_mat, md_in);
     return AddFluxContribution<var_t>(tl, diag | newton, md_in, md_out);
   }
 };

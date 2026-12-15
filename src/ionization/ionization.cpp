@@ -140,6 +140,13 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
       "ionization", "electron_conduction_newton", false,
       "Newton (rather than lagged-coefficient) Jacobian of the nonlinear electron "
       "conduction iterations");
+  const Real flux_limiter = pin->GetOrAddReal(
+      "ionization", "electron_flux_limiter", 0.0,
+      "Electron heat flux limiter f, bounding the flux by f n_e k_B T_e v_te; 0 for "
+      "none");
+  PARTHENON_REQUIRE_THROWS(flux_limiter >= 0.0,
+                           "ionization/electron_flux_limiter must be non-negative");
+  physics->AddParam("electron_flux_limiter", flux_limiter);
   physics->AddParam("electron_conduction_newton",
                     conduction_newton && conduction_iterations > 0);
   {
@@ -737,6 +744,7 @@ parthenon::TaskCollection ConductionStep(Mesh *pmesh, parthenon::SimTime &tm,
   if (newton) {
     newton_solver =
         pkg->Param<std::shared_ptr<newton_solver_t>>("MGBiCGSTABsolver_newton");
+    solver_vars.push_back(Dcell::name());
     solver_vars.push_back(dDcell_dT::name());
   }
   std::shared_ptr<parthenon::AllReduce<std::vector<Real>>> l1;
@@ -880,6 +888,60 @@ template parthenon::TaskCollection
 ConductionStep<TransportSpecies::Ion>(Mesh *pmesh, parthenon::SimTime &tm, const Real dt);
 
 //----------------------------------------------------------------------------------------
+//! \fn  void Ionization::ElectronDiffusionToFaces
+//! \brief Average Dcell to the faces, D = (D_L + D_R) / 2. With limited, D is divided by
+//!        1 + |q| / (f q_fs), with |q| = D |T_R - T_L| / (dt dx) the face-normal heat
+//!        flux, q_fs = n_e k_B T_e sqrt(k_B T_e / m_e) the free-streaming flux averaged
+//!        over the two cells and f the electron_flux_limiter, which bounds |q| by f q_fs
+template <bool limited, class pack_t, class pack_out_t>
+void ElectronDiffusionToFaces(MeshData<Real> *md, const pack_t &v,
+                              const pack_out_t &v_out, const Real dt,
+                              const Real flux_limiter) {
+  using TE = parthenon::TopologicalElement;
+  namespace ccbulk = cell_variables::cell_averaged::bulk;
+  using CouplingModelConstants::kberg;
+  using CouplingModelConstants::me;
+  const int ndim = md->GetParentPointer()->ndim;
+  const Real inv_f_dt = limited ? 1.0 / (flux_limiter * dt) : 0.0;
+  // Without electrons (q_fs = 0) the limited flux vanishes
+  constexpr Real tiny = std::numeric_limits<Real>::min();
+  // The stencil reaches the low-side neighbor, so this loop uses (k, j, i)
+  for (int dim = 0; dim < ndim; ++dim) {
+    const auto te = dim == 0 ? TE::F1 : (dim == 1 ? TE::F2 : TE::F3);
+    const int ioff = dim == 0;
+    const int joff = dim == 1;
+    const int koff = dim == 2;
+    using lt = RiotUtils::LoopType<>;
+    auto idx_space_face =
+        lt::GetIndexSpace(IndexDomain::interior, 0, v.GetNBlocks(), md, te);
+    RiotLoop::outer(
+        idx_space_face, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
+          const auto &coords = v.GetCoordinates(b);
+          RiotLoop::inner(idx_range, [&](const int k, const int j, const int i) {
+            const Real d_face =
+                0.5 * (v(b, Ionization::Dcell(), k, j, i) +
+                       v(b, Ionization::Dcell(), k - koff, j - joff, i - ioff));
+            if constexpr (limited) {
+              const Real tr = v(b, ccbulk::electron_temperature(), k, j, i);
+              const Real tl =
+                  v(b, ccbulk::electron_temperature(), k - koff, j - joff, i - ioff);
+              const Real nr = v(b, ccbulk::electron_number_density(), k, j, i);
+              const Real nl =
+                  v(b, ccbulk::electron_number_density(), k - koff, j - joff, i - ioff);
+              const Real q_fs = 0.5 * (nr * (kberg * tr) * std::sqrt(kberg * tr / me) +
+                                       nl * (kberg * tl) * std::sqrt(kberg * tl / me));
+              const Real q = d_face * std::abs(tr - tl) / coords.Dxc(dim + 1, k, j, i);
+              v_out(b, te, Ionization::D(), k, j, i) =
+                  d_face / (1.0 + q * inv_f_dt / std::max(q_fs, tiny));
+            } else {
+              v_out(b, te, Ionization::D(), k, j, i) = d_face;
+            }
+          });
+        });
+  }
+}
+
+//----------------------------------------------------------------------------------------
 //! \fn  TaskStatus Ionization::CalculateElectronThermalDiffusionCoefficient
 //! \brief Electron thermal diffusion coefficient
 TaskStatus CalculateElectronThermalDiffusionCoefficient(MeshData<Real> *md,
@@ -1000,23 +1062,11 @@ TaskStatus CalculateElectronThermalDiffusionCoefficient(MeshData<Real> *md,
         }
       });
 
-  // --- Average kcell to faces. Dcell is cell-centered while D lives on faces, and the
-  // stencil reaches the low-side neighbor, so this loop uses (k, j, i).
-  for (int dim = 0; dim < ndim; ++dim) {
-    const auto te = dim == 0 ? TE::F1 : (dim == 1 ? TE::F2 : TE::F3);
-    const int ioff = dim == 0;
-    const int joff = dim == 1;
-    const int koff = dim == 2;
-    using lt = RiotUtils::LoopType<>;
-    auto idx_space_face = lt::GetIndexSpace(IndexDomain::interior, 0, nblocks, md, te);
-    RiotLoop::outer(
-        idx_space_face, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
-          RiotLoop::inner(idx_range, [&](const int k, const int j, const int i) {
-            v_out(b, te, Ionization::D(), k, j, i) =
-                0.5 * (v(b, Ionization::Dcell(), k, j, i) +
-                       v(b, Ionization::Dcell(), k - koff, j - joff, i - ioff));
-          });
-        });
+  const Real flux_limiter = options->Param<Real>("electron_flux_limiter");
+  if (flux_limiter > 0.0) {
+    ElectronDiffusionToFaces<true>(md, v, v_out, dt, flux_limiter);
+  } else {
+    ElectronDiffusionToFaces<false>(md, v, v_out, dt, flux_limiter);
   }
   return TaskStatus::complete;
 } // CalculateElectronThermalDiffusionCoefficient
