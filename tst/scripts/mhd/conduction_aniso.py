@@ -21,8 +21,8 @@
 #   (Dcell lam + (a_x + a_y)^2 (sin(2 pi dx) / dx)^2) / (dt diag_loc),
 #   lam = 2 (sin(pi dx) / (dx / 2))^2,
 # where Dcell = dt kappa_perp is the isotropic part, a = sqrt(dt (kappa_par -
-# kappa_perp)) bhat0 the correction (Daniso), which takes centred cell gradients, and
-# diag_loc the heat capacity. The decay of the mode is checked against the backward
+# kappa_perp)) bhat0 and W = a a^T the correction (Daniso, in Voigt order), which takes
+# centred cell gradients, and diag_loc the heat capacity. The decay of the mode is checked against the backward
 # Euler decay at this rate, with the coefficients from the output, for bhat0 along z and
 # across k, where the mode decays as in the isotropic model, and along k and along x,
 # which exercise the correction, the latter with its cross terms. The rate along k is
@@ -67,24 +67,23 @@ RUNS = [
     ("conduction_aniso_b0", ["--b0", "0.0", "--bdir", "x"], False),
     ("conduction_aniso_b0_spitzer", ["--b0", "0.0", "--model", "spitzer"], False),
 ]
-# Max |mode decay / backward Euler decay - 1|, measured 4e-11 (z, perp), 1.4e-10 (x)
-# and 6e-10 (par)
+# Max |mode decay / backward Euler decay - 1|, measured 4e-11 (z, perp), 1.3e-9 (x)
+# and 1.7e-9 (par)
 MAX_RATE_ERR = 1.0e-8
 # Min order of convergence of the rate along k to kappa_par k^2 / C, measured 1.96
 MIN_ORDER = 1.8
 # Max |T_braginskii - T_spitzer| / T at B = 0, measured 0
 MAX_B0_DIFF = 1.0e-14
-# Max linear solver iterations of a nonlinear iteration. The multigrid preconditioner is
-# isotropic (Dcell), so they grow with kappa_par / kappa_perp: measured 6 for bhat0
-# along z, 14 (32^2) and 17 (64^2) for bhat0 along k, and 24 (32^2) and 32 (64^2) for
-# the noise, against 7 for the single mode and 10 (32^2) and 12 (64^2) for the noise at
-# B = 0
+# Max linear solver iterations of a nonlinear iteration. The multigrid levels restrict W
+# and apply the correction, so they stay near the isotropic counts: measured 5 for
+# bhat0 along z, 5 (32^2) and 7 (64^2) for bhat0 along k, and 10 (32^2) and 12 (64^2)
+# for the noise, against 6 for the single mode at B = 0
 MAX_ITERS = {
-    "conduction_aniso_z": 9,
-    "conduction_aniso_par": 18,
-    "conduction_aniso_par_64": 21,
-    "conduction_aniso_noise": 30,
-    "conduction_aniso_noise_64": 40,
+    "conduction_aniso_z": 8,
+    "conduction_aniso_par": 8,
+    "conduction_aniso_par_64": 10,
+    "conduction_aniso_noise": 14,
+    "conduction_aniso_noise_64": 16,
 }
 # Max |dE / E| of the total energy, measured 0, and max |du_ion| over the mean ion
 # energy, measured 1e-15
@@ -193,19 +192,20 @@ def analyze():
         ratio = mode_amplitude(data) / mode_amplitude(data0)
         _, _, d_cell = cells(data, "gol.Dcell")
         _, _, c = cells(data, "gol.diag_loc")
-        _, _, a = cells(data, "gol.Daniso")
-        d_cell, c, a = d_cell.mean(), c.mean(), a.mean(axis=1)
+        # W = a a^T in Voigt order (xx, yy, zz, yz, zx, xy)
+        _, _, w = cells(data, "gol.Daniso")
+        d_cell, c, w = d_cell.mean(), c.mean(), w.mean(axis=1)
         nx = 64 if "--nx" in args else 32
         dx = 1.0 / nx
         lam = 2.0 * (np.sin(np.pi * dx) / (0.5 * dx)) ** 2
         lam_c = (np.sin(2.0 * np.pi * dx) / dx) ** 2
         dt = np.diff(hst["time"])
         # The coefficients are of the last step, dt[-1]
-        rate = (d_cell * lam + (a[0] + a[1]) ** 2 * lam_c) / (dt[-1] * c)
+        rate = (d_cell * lam + (w[0] + w[1] + 2.0 * w[5]) * lam_c) / (dt[-1] * c)
         err = abs(ratio / np.prod(1.0 / (1.0 + rate * dt)) - 1.0)
         logger.debug(
             "{0}: kappa_par / kappa_perp {1:g}, decay error {2:g}".format(
-                problem_id, 1.0 + a.dot(a) / d_cell, err
+                problem_id, 1.0 + w[:3].sum() / d_cell, err
             )
         )
         if not err <= MAX_RATE_ERR:
@@ -216,7 +216,7 @@ def analyze():
         if problem_id in ("conduction_aniso_par", "conduction_aniso_par_64"):
             # The measured rate (uniform dt), against the continuum kappa_par k^2 / C
             rate_meas = (ratio ** (-1.0 / dt.size) - 1.0) / dt.mean()
-            rate_cont = (d_cell + a.dot(a)) * 8.0 * np.pi**2 / (dt[-1] * c)
+            rate_cont = (d_cell + w[:3].sum()) * 8.0 * np.pi**2 / (dt[-1] * c)
             continuum[nx] = abs(rate_meas / rate_cont - 1.0)
             logger.debug("{0}: continuum error {1:g}".format(problem_id, continuum[nx]))
 

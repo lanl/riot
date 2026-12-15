@@ -331,12 +331,14 @@ the mean over its two cells of :math:`\vec{a}(\vec{a}\cdot\nabla T_e)`, from
 centered cell gradients and weighted by the cell volumes. Its divergence is
 the adjoint of the cell gradient, so the correction is symmetric and positive
 semi-definite, and vanishes on faces of zero area (the axis). It is part of
-the residual and of the Jacobian on the leaf grid, but the multigrid levels
-hold only :math:`\kappa_\perp`, so the preconditioner is isotropic and the
-iterations grow with the anisotropy. In ``conduction_aniso.py --noise 8``
-(hydrogen at :math:`10^7` K and :math:`10^{-3}` g/cm\ :sup:`3`), the linear
-iterations of a nonlinear iteration (``electron_conduction_solver_iterations``)
-are
+the residual and of the Jacobian on every grid: the multigrid levels restrict
+:math:`\mathsf{W} = \vec{a}\vec{a}^T` (levels of single-cell blocks, which
+cannot fill the two ghost layers of the stencil, keep :math:`\kappa_\perp`
+only), and the Jacobi diagonal adds :math:`\tfrac{1}{2}(\sum_d
+\sqrt{W_{dd}}/\Delta x_d)^2`. The flux limiter and the Newton terms are on
+the leaf grid only. In ``conduction_aniso.py --noise 8`` (hydrogen at
+:math:`10^7` K and :math:`10^{-3}` g/cm\ :sup:`3`), the linear iterations of a
+nonlinear iteration (``electron_conduction_solver_iterations``) are
 
 .. list-table::
    :header-rows: 1
@@ -348,25 +350,26 @@ are
    * - 0
      - 1
      - 10
-     - 12
+     - 11
    * - 0.56
      - 2.0
-     - 15
-     - 17
+     - 9
+     - 9
    * - 1.7
      - 6.7
-     - 24
-     - 32
+     - 10
+     - 12
    * - 3.3
      - 14.5
-     - 30
-     - 38
+     - 12
+     - 16
    * - 6.7
      - 38
-     - 36
-     - 54
+     - 11
+     - 18
 
-so the model is meant for mild anisotropy, :math:`x_e \lesssim 1` and
+The iterations still grow with resolution at strong anisotropy, so the model
+is meant for mild anisotropy, :math:`x_e \lesssim 1` and
 :math:`\kappa_\parallel/\kappa_\perp \lesssim 10`.
 
 Setting ``electron_flux_limiter`` to :math:`f > 0` limits the heat flux
@@ -652,6 +655,6 @@ addition to those of Chapter :ref:`chap:hydro`. ``ffbulk`` is
      - 1, 1
      - Cell, Derived, OneCopy; electron temperature at the start of the step and the time step criterion of its change.
    * - gol::Daniso, gol::aniso_flux
-     - :math:`\vec{a}`, :math:`\vec{a}(\vec{a}\cdot\nabla T)`
-     - 3, 3
-     - Cell, Derived, OneCopy, Vector, OperatorSplit; anisotropic correction :math:`\vec{a} = \sqrt{\Delta t\,(\kappa_\parallel - \kappa_\perp)}\,\hat{b}` of the ``braginskii`` model and its cell flux (scratch). ``braginskii`` only.
+     - :math:`\mathsf{W}`, :math:`\mathsf{W}\nabla T`
+     - 6, 3
+     - Cell, Derived, OneCopy, OperatorSplit; anisotropic correction :math:`\mathsf{W} = \Delta t\,(\kappa_\parallel - \kappa_\perp)\hat{b}\hat{b}` of the ``braginskii`` model (not the full tensor), in Voigt order (xx, yy, zz, yz, zx, xy), and its cell flux (scratch, Vector). ``Daniso`` is also GMGRestrict and FillGhost. ``braginskii`` only.

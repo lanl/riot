@@ -363,7 +363,7 @@ VARIABLE_SCALAR(gol, diag_loc, false);
 VARIABLE_SCALAR(gol, delta, false);
 VARIABLE_SCALAR(gol, temperature_old, false);
 VARIABLE_SCALAR(gol, temp_tstep_criterion, false);
-VARIABLE_VECTOR(gol, Daniso, false, 3);
+VARIABLE_VECTOR(gol, Daniso, false, 6);
 VARIABLE_VECTOR(gol, aniso_flux, false, 3);
 } // namespace ConductionVars
 } // namespace GeneralizedOhm

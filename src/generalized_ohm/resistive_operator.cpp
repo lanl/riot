@@ -31,6 +31,7 @@
 #include "resistivity_equation.hpp"
 #include "riot_utils/discrete_operators.hpp"
 #include "riot_utils/riot_loops.hpp"
+#include "riot_utils/riot_utils.hpp"
 #include "variables.hpp"
 
 namespace GeneralizedOhm {
@@ -369,13 +370,7 @@ void AddAnisoPoyntingFlux(MeshData<Real> *md_in, MeshData<Real> *md_out) {
 //! cannot fill, so the coarsest multigrid levels keep the isotropic operator.
 bool AnisotropicGrid(MeshData<Real> *md_mat) {
   auto &pkg = md_mat->GetMeshPointer()->packages.Get("generalized_ohm");
-  if (!pkg->Param<bool>("anisotropic")) return false;
-  for (const auto &ib : {md_mat->GetBoundsI(IndexDomain::interior),
-                         md_mat->GetBoundsJ(IndexDomain::interior),
-                         md_mat->GetBoundsK(IndexDomain::interior)}) {
-    if (ib.e == ib.s && ib.s > 0) return false;
-  }
-  return true;
+  return pkg->Param<bool>("anisotropic") && RiotUtils::HasTwoGhostLayers(md_mat);
 }
 
 //! The EMF of A, eta curl md, in the edge fluxes of md. With the braginskii model, every

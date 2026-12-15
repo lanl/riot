@@ -76,15 +76,16 @@ Conductivity ConductivityFromString(const std::string &model) {
 
 //----------------------------------------------------------------------------------------
 //! \brief The braginskii conductivity in the cells of md, the entire domain: Dcell = dt
-//!        kappa_perp and Daniso = a with a a^T = dt (kappa_par - kappa_perp) bhat bhat,
-//!        a = sqrt(dt (kappa_par - kappa_perp)) bhat. kappa_par is the conductivity of
-//!        the spitzer model and kappa_perp = kappa_par r, with r the ratio of
+//!        kappa_perp and Daniso = W = dt (kappa_par - kappa_perp) bhat bhat, the
+//!        correction to the isotropic dt kappa_perp (not the full tensor) in Voigt order
+//!        (xx, yy, zz, yz, zx, xy). kappa_par is the conductivity of the spitzer model
+//!        and kappa_perp = kappa_par r, with r the ratio of
 //!        BraginskiiElectronConductivity at the Hall parameter of each material, whose
 //!        conductivities are summed with their volume fractions. bhat, the direction of
 //!        the cell field, is zero at B = 0, where r = 1. With newton, dDcell_dT is the
 //!        derivative of Dcell, d ln kappa_perp / d ln T_e = 5/2 + 3/2 d ln r / d ln x_e
 //!        with x_e ~ T_e^3/2 (neglecting the Coulomb logarithm and the ionization). The
-//!        derivatives of a are left out of the Jacobian.
+//!        derivatives of W are left out of the Jacobian.
 template <bool newton>
 void BraginskiiCellConduction(MeshData<Real> *md, const Real dt) {
   using TE = parthenon::TopologicalElement;
@@ -166,15 +167,21 @@ void BraginskiiCellConduction(MeshData<Real> *md, const Real dt) {
           });
           idx_range.TeamBarrier();
         }
-        auto ay = RiotLoop::make_var_view(idx_range, v, cv::Daniso(1));
-        auto az = RiotLoop::make_var_view(idx_range, v, cv::Daniso(2));
+        auto w1 = RiotLoop::make_var_view(idx_range, v, cv::Daniso(1));
+        auto w2 = RiotLoop::make_var_view(idx_range, v, cv::Daniso(2));
+        auto w3 = RiotLoop::make_var_view(idx_range, v, cv::Daniso(3));
+        auto w4 = RiotLoop::make_var_view(idx_range, v, cv::Daniso(4));
+        auto w5 = RiotLoop::make_var_view(idx_range, v, cv::Daniso(5));
         RiotLoop::inner(idx_range, [&](const auto kji) {
-          const Real bmag = std::sqrt(SQR(bx(kji)) + SQR(by(kji)) + SQR(bz(kji)));
-          const Real scale =
-              bmag > 0.0 ? std::sqrt(std::max(d_aniso(kji), 0.0)) / bmag : 0.0;
-          d_aniso(kji) = scale * bx(kji);
-          ay(kji) = scale * by(kji);
-          az(kji) = scale * bz(kji);
+          const Real bsq = SQR(bx(kji)) + SQR(by(kji)) + SQR(bz(kji));
+          const Real scale = bsq > 0.0 ? std::max(d_aniso(kji), 0.0) / bsq : 0.0;
+          const Real b[3] = {bx(kji), by(kji), bz(kji)};
+          d_aniso(kji) = scale * b[0] * b[0];
+          w1(kji) = scale * b[1] * b[1];
+          w2(kji) = scale * b[2] * b[2];
+          w3(kji) = scale * b[1] * b[2];
+          w4(kji) = scale * b[2] * b[0];
+          w5(kji) = scale * b[0] * b[1];
         });
       });
 }
@@ -661,11 +668,16 @@ bool InitializeElectronConduction(StateDescriptor *pkg, ParameterInput *pin) {
   pkg->AddField<cv::temperature_old>(m);
   pkg->AddField<cv::temp_tstep_criterion>(m);
   if (anisotropic) {
-    // Used by the leaf grid operator only, so not restricted
+    // The tensor W restricts by volume average to the multigrid levels, where it stays
+    // positive semi-definite, and is exchanged there
+    auto m_tensor = Metadata({Metadata::Derived, Metadata::OneCopy, Metadata::Cell,
+                              Metadata::FillGhost, Metadata::GMGRestrict, OperatorSplit},
+                             std::vector<int>{6});
+    m_tensor.RegisterRefinementOps<ProlongateSharedLinear, RestrictAverage>();
+    pkg->AddField<cv::Daniso>(m_tensor);
     auto m_aniso = Metadata({Metadata::Derived, Metadata::OneCopy, Metadata::Cell,
                              Metadata::Vector, OperatorSplit},
                             std::vector<int>{3});
-    pkg->AddField<cv::Daniso>(m_aniso);
     pkg->AddField<cv::aniso_flux>(m_aniso);
   }
 
@@ -673,7 +685,7 @@ bool InitializeElectronConduction(StateDescriptor *pkg, ParameterInput *pin) {
   auto make_solver =
       [&](auto equation) -> std::shared_ptr<parthenon::solvers::SolverBase> {
     return std::make_shared<BiCGSTABSolver<decltype(equation)>>(
-        base_container, u_container, rhs_container, pin, solver_params);
+        base_container, u_container, rhs_container, pin, solver_params, equation);
   };
   std::shared_ptr<parthenon::solvers::SolverBase> solver;
   if (newton && anisotropic) {
@@ -813,6 +825,23 @@ parthenon::TaskCollection ElectronConductionStep(Mesh *pmesh, parthenon::SimTime
         rhs = rhs | itl.AddTask(coef, SetNewtonCoefficient, md_base.get());
       }
       auto setup = solver->AddSetupTasks(itl, rhs, i, pmesh);
+      // The ghosts of the restricted W on the multigrid levels
+      if (anisotropic) {
+        auto exchange = setup;
+        for (int level = pmesh->GetGMGMinLevel(); level <= pmesh->GetGMGMaxLevel();
+             ++level) {
+          auto partitions = pmesh->GetMultigridBlockPartitions(level);
+          if (i >= partitions.size()) continue;
+          auto &md_level = pmesh->mesh_data.Add("base", partitions[i]);
+          auto &md_w =
+              pmesh->mesh_data.Add("conduction_aniso", md_level, {cv::Daniso::name()});
+          exchange =
+              exchange |
+              parthenon::AddBoundaryExchangeTasks<parthenon::BoundaryType::gmg_same>(
+                  setup, itl, md_w, pmesh->multilevel);
+        }
+        setup = exchange;
+      }
       auto solve = solver->AddTasks(itl, setup, i, pmesh);
       // delta in the ghosts, so the iterate is current there for the coefficients
       auto exchange = parthenon::AddBoundaryExchangeTasks<parthenon::BoundaryType::any>(
