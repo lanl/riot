@@ -616,9 +616,11 @@ void CalculateFluxesImpl(MeshData<Real> *md, const Pack_t &v, const StrPack_t &v
                      : ((DIR == X2DIR) ? parthenon::TopologicalElement::F2
                                        : parthenon::TopologicalElement::F3);
 
-  // The CT corner EMFs need face EMFs from one transverse ghost row
+  // One ghost row of faces: the strain rate of plasma viscosity needs the face velocities
+  // of the cells one beyond the interior, and the CT corner EMFs need face EMFs from one
+  // transverse ghost row
   const bool do_mhd = (rsolver_tag == RiemannSolver::hlld);
-  const int nhalo = std::max(2 * do_viscosity, static_cast<int>(do_mhd));
+  const int nhalo = (do_viscosity || do_mhd);
   auto idx_space = lt::GetIndexSpace(IndexDomain::interior, nhalo, nblocks, md, face);
 
   // Select the appropriate halo range to reconstruct over
