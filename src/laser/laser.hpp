@@ -86,8 +86,21 @@ Real ImplicitAbsorbedEnergy(const Real incident_energy, const Real tau0,
                             const Real electron_heat_capacity, const Real cell_volume) {
   if (incident_energy <= 0.0 || tau0 <= 0.0) return 0.0;
 
-  const Real transmission0 = tau0 < 1.e-10 ? 1.0 : std::exp(-tau0);
-  const Real explicit_fraction = tau0 < 1.e-10 ? tau0 : 1.0 - transmission0;
+  // The fraction absorbed along an optical depth tau0 at a fixed temperature, and the
+  // fraction transmitted. Below series_max the series of 1 - exp(-tau0) through the
+  // fourth order is exact to rounding (its relative error is below tau0^4 / 120, 1e-14 at
+  // 1e-3), which saves the exponential, and it does not lose the digits that
+  // 1 - exp(-tau0) does when tau0 is small.
+  constexpr Real series_max = 1.e-3;
+  Real explicit_fraction, transmission0;
+  if (tau0 < series_max) {
+    explicit_fraction =
+        tau0 * (1.0 - 0.5 * tau0 * (1.0 - tau0 / 3.0 * (1.0 - 0.25 * tau0)));
+    transmission0 = 1.0 - explicit_fraction;
+  } else {
+    transmission0 = std::exp(-tau0);
+    explicit_fraction = 1.0 - transmission0;
+  }
   if (electron_temperature <= 0.0 || electron_heat_capacity <= 0.0 || cell_volume <= 0.0)
     return incident_energy * explicit_fraction;
 

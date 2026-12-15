@@ -147,3 +147,16 @@ TEST_CASE("Implicit laser absorption solves its equation for a small temperature
     }
   }
 }
+
+TEST_CASE("Implicit laser absorption at a frozen temperature is accurate for any optical "
+          "depth") {
+  const Real incident_energy = 5.0;
+  // the optical depths on both sides of the point at which the series takes over
+  for (const Real tau0 : {1.0e-12, 1.0e-9, 1.0e-6, 1.0e-4, 5.0e-4, 9.99e-4, 1.0e-3,
+                          1.001e-3, 2.0e-3, 1.0e-2, 0.5}) {
+    const Real absorbed =
+        Laser::ImplicitAbsorbedEnergy(incident_energy, tau0, 100.0, 1.0e30, 1.0);
+    INFO("tau0 = " << tau0);
+    CHECK(absorbed == Approx(-incident_energy * std::expm1(-tau0)).epsilon(1.0e-12));
+  }
+}
