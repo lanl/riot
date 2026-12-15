@@ -347,6 +347,7 @@ VARIABLE_FACE(rmg, DeltaX, false);
 namespace Ionization {
 VARIABLE_FACE(ion, D, false);
 VARIABLE_SCALAR(ion, Dcell, false);
+VARIABLE_SCALAR(ion, dDcell_dT, false);
 VARIABLE_SCALAR(ion, diag_loc, false);
 VARIABLE_SCALAR(ion, delta, false);
 

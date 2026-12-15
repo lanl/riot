@@ -113,6 +113,8 @@ By default the step is linearized: :math:`\kappa` and :math:`c_v` are frozen at 
 
 by up to :math:`N` iterations of the linearized solve with :math:`\kappa` and :math:`c_v` refreshed at the latest iterate (a lagged-coefficient Jacobian, without the :math:`\partial\kappa/\partial T` terms, so convergence is linear). An update that would lower :math:`T_e` by more than 90% is applied as :math:`T_e\,e^{-\delta/T_e}`, which keeps it positive. The iterations stop when :math:`\sum|\delta|/\sum T_e` over the mesh falls below ``electron_conduction_tolerance``; otherwise the step continues from the last iterate with a warning. The energies are then updated by the divergence of the heat flux at the final iterate, so the step conserves energy to round-off whether or not it converged. One iteration reproduces the linearized step. The iterations of the latest step are in the ``electron_conduction_iterations`` history column. ``heat_wave.py`` in ``inputs/ionization`` runs the Zel'dovich heat wave of :math:`\kappa \propto T^{5/2}`; at about 450 explicit diffusion times per step, the converged step keeps the front within a cell of the self-similar solution, where the linearized step lags it by a quarter, in 16 to 35 iterations per step.
 
+With ``electron_conduction_newton`` the Jacobian also has the derivative of the face conductivity, :math:`\tfrac12(\kappa_L+\kappa_R)`, with respect to :math:`T_e` in either cell, with :math:`\partial\kappa/\partial T_e = s\,\kappa/T_e` and :math:`s` the exponent of the model in :math:`T_e` (0 for ``constant``, ``electron_conductivity_exponent`` for ``power_law`` and 5/2 for the Spitzer models, neglecting the dependence of the Coulomb logarithm and the ionization on :math:`T_e`). The Jacobian is not symmetric; it is solved by BiCGSTAB, with the multigrid preconditioner on the lagged-coefficient operator. On the heat wave the iterations drop to 5 to 11 per step, to the same solution.
+
 Plasma Viscosity
 ~~~~~~~~~~~~~~~~
 
@@ -212,6 +214,10 @@ Ionization is enabled with the ``ionization`` toggle in the ``<physics>`` block 
      - Real
      - ``1e-8``
      - Tolerance on :math:`\sum|\delta T_e|/\sum T_e` of the nonlinear iterations.
+   * - electron_conduction_newton
+     - bool
+     - ``false``
+     - Add the :math:`\partial\kappa/\partial T_e` terms to the Jacobian of the nonlinear iterations (Newton).
    * - ion_thermal_conduction
      - bool
      - ``false``

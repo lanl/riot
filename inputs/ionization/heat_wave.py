@@ -21,7 +21,8 @@
 # with the front x_f growing as t^(1 / (n + 2)) at constant energy. The wave starts at
 # x_f = --xf0 with T_c = 1, at t0 = n xf0^2 / (2 (n + 2)), over a cold background --tfloor,
 # held at rest, and runs until x_f has grown by --growth, in --nsteps equal steps.
-# --iterations sets ionization/electron_conduction_iterations, 0 for the linearized step.
+# --iterations sets ionization/electron_conduction_iterations, 0 for the linearized step,
+# and --newton ionization/electron_conduction_newton.
 
 import argparse
 import numpy as np
@@ -50,6 +51,7 @@ def make_input():
     parser.add_argument("--nsteps", type=int, default=10, help="Number of steps")
     parser.add_argument("--iterations", type=int, default=20, help="Nonlinear iters")
     parser.add_argument("--tol", type=float, default=1.0e-8, help="Nonlinear tolerance")
+    parser.add_argument("--newton", action="store_true", help="Newton Jacobian")
     args = parser.parse_args()
 
     t0 = start_time(args.xf0)
@@ -123,6 +125,7 @@ def make_input():
         electron_conductivity_exponent=N,
         electron_conduction_iterations=args.iterations,
         electron_conduction_tolerance=args.tol,
+        electron_conduction_newton=args.newton,
         # Only the forced step
         fractional_change_scale=1.0e10,
     )

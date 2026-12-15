@@ -133,6 +133,24 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
       "ionization", "electron_conduction_tolerance", 1.0e-8,
       "Relative L1 change of T_e at which the nonlinear electron conduction stops");
   physics->AddParam("electron_conduction_tolerance", conduction_tolerance);
+  // Newton iterations: the Jacobian adds the derivative of the conductivity, taken as
+  // d kappa / d T_e = s kappa / T_e with s the exponent of the model in T_e (5/2 for
+  // Spitzer, neglecting the Coulomb logarithm and the ionization state)
+  const bool conduction_newton = pin->GetOrAddBoolean(
+      "ionization", "electron_conduction_newton", false,
+      "Newton (rather than lagged-coefficient) Jacobian of the nonlinear electron "
+      "conduction iterations");
+  physics->AddParam("electron_conduction_newton",
+                    conduction_newton && conduction_iterations > 0);
+  {
+    const auto model =
+        ElectronConductivityModelEnumFromString(electron_conductivity_model);
+    const Real slope = model == ElectronThermalConductivityModel::Constant ? 0.0
+                       : model == ElectronThermalConductivityModel::PowerLaw
+                           ? electron_conductivity_exponent
+                           : 2.5;
+    physics->AddParam("electron_conductivity_slope", slope);
+  }
   if (conduction_iterations > 0) {
     // {sum |dT_e|, sum T_e} of an iteration. The reducer dups the communicator on
     // construction, so it is made once.
@@ -242,6 +260,16 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
   auto m_Dcell =
       Metadata({Metadata::Derived, Metadata::OneCopy, Metadata::Cell, OperatorSplit});
   physics->AddField<Dcell>(m_Dcell);
+  if (physics->Param<bool>("electron_conduction_newton")) {
+    physics->AddField<dDcell_dT>(m_Dcell);
+    using newton_solver_t =
+        parthenon::solvers::BiCGSTABSolver<NewtonDiffusionEquation<delta>>;
+    physics->AddParam<>("MGBiCGSTABsolver_newton",
+                        std::make_shared<newton_solver_t>(
+                            conduction_base_container, conduction_u_container,
+                            conduction_rhs_container, pin,
+                            "ionization/linear_solver_params"));
+  }
 
   auto m_D = Metadata({Metadata::Derived, Metadata::OneCopy, Metadata::Face,
                        Metadata::GMGRestrict, Metadata::CellMemAligned, OperatorSplit});
@@ -700,6 +728,17 @@ parthenon::TaskCollection ConductionStep(Mesh *pmesh, parthenon::SimTime &tm,
   const int nonlinear_iterations = Species == TransportSpecies::Electron
                                        ? pkg->Param<int>("electron_conduction_iterations")
                                        : 0;
+  const bool newton = Species == TransportSpecies::Electron &&
+                      pkg->Param<bool>("electron_conduction_newton");
+  using newton_solver_t =
+      parthenon::solvers::BiCGSTABSolver<NewtonDiffusionEquation<delta>>;
+  std::shared_ptr<newton_solver_t> newton_solver;
+  auto solver_vars = parthenon::GetNames<all_vars_tl>();
+  if (newton) {
+    newton_solver =
+        pkg->Param<std::shared_ptr<newton_solver_t>>("MGBiCGSTABsolver_newton");
+    solver_vars.push_back(dDcell_dT::name());
+  }
   std::shared_ptr<parthenon::AllReduce<std::vector<Real>>> l1;
   if (nonlinear_iterations > 0) {
     l1 = pkg->Param<std::shared_ptr<parthenon::AllReduce<std::vector<Real>>>>(
@@ -714,8 +753,7 @@ parthenon::TaskCollection ConductionStep(Mesh *pmesh, parthenon::SimTime &tm,
     auto &md_base = pmesh->mesh_data.GetOrAdd("base", i);
 
     // core container used by solver
-    auto &md = pmesh->mesh_data.Add(conduction_base_container, md_base,
-                                    parthenon::GetNames<all_vars_tl>());
+    auto &md = pmesh->mesh_data.Add(conduction_base_container, md_base, solver_vars);
     auto &md_u = pmesh->mesh_data.Add(conduction_u_container, md, {delta::name()});
 
     // holds solution
@@ -723,7 +761,7 @@ parthenon::TaskCollection ConductionStep(Mesh *pmesh, parthenon::SimTime &tm,
 
     // Build the solver base container from base on the multigrid partitions too
     RiotUtils::AddMultigridSolverContainers(pmesh, i, conduction_base_container,
-                                            parthenon::GetNames<all_vars_tl>());
+                                            solver_vars);
 
     if (nonlinear_iterations > 0) {
       // Backward Euler for T_e, E_e(T) - E_e(T^n) + div q(T) = 0 with q = -dt kappa(T)
@@ -750,8 +788,18 @@ parthenon::TaskCollection ConductionStep(Mesh *pmesh, parthenon::SimTime &tm,
         auto flux = itl.AddTask(
             coef, CalculateRHSFluxes<ccbulk::electron_temperature, D, delta>, md, md_rhs);
         auto rhs = AddFluxContribution<delta>(itl, flux | local, md, md_rhs);
-        auto setup = bicgstab_solver->AddSetupTasks(itl, rhs, i, pmesh);
-        auto solve = bicgstab_solver->AddTasks(itl, setup, i, pmesh);
+        auto add_solve = [i, pmesh](parthenon::TaskList &tl, auto &solver,
+                                    const parthenon::TaskID dep) {
+          auto setup = solver->AddSetupTasks(tl, dep, i, pmesh);
+          return solver->AddTasks(tl, setup, i, pmesh);
+        };
+        parthenon::TaskID solve;
+        if (newton) {
+          auto slope = itl.AddTask(coef, SetConductionNewtonCoefficient, md_base.get());
+          solve = add_solve(itl, newton_solver, rhs | slope);
+        } else {
+          solve = add_solve(itl, bicgstab_solver, rhs);
+        }
         // delta in the ghosts, so the iterate is current there for the coefficients
         auto exchange = parthenon::AddBoundaryExchangeTasks<parthenon::BoundaryType::any>(
             solve, itl, md_u, pmesh->multilevel);
@@ -1302,6 +1350,28 @@ template TaskStatus UpdateStateFromConduction<TransportSpecies::Electron>(
 template TaskStatus
 UpdateStateFromConduction<TransportSpecies::Ion>(MeshData<Real> *md_base,
                                                  MeshData<Real> *md_u, const Real dt);
+
+//----------------------------------------------------------------------------------------
+//! \fn  TaskStatus Ionization::SetConductionNewtonCoefficient
+//! \brief dDcell_dT = s Dcell / T_e, the derivative of the cell diffusion coefficient
+//!        with s the exponent of the conductivity model in T_e, for the Newton Jacobian
+TaskStatus SetConductionNewtonCoefficient(MeshData<Real> *md) {
+  namespace ccbulk = cell_variables::cell_averaged::bulk;
+  const Real slope = md->GetMeshPointer()
+                         ->packages.Get("ionization")
+                         ->Param<Real>("electron_conductivity_slope");
+  auto v = riot::MakePack<ccbulk::electron_temperature, Ionization::Dcell,
+                          Ionization::dDcell_dT>(md);
+  RiotFlatLoop::four_d(
+      "Ionization::SetConductionNewtonCoefficient",
+      RiotFlatLoop::GetIndexSpace(IndexDomain::entire, v.GetNBlocks(), md),
+      KOKKOS_LAMBDA(const int b, const int k, const int j, const int i) {
+        v(b, Ionization::dDcell_dT(), k, j, i) =
+            slope * v(b, Ionization::Dcell(), k, j, i) /
+            v(b, ccbulk::electron_temperature(), k, j, i);
+      });
+  return TaskStatus::complete;
+}
 
 //----------------------------------------------------------------------------------------
 //! \fn  Real Ionization::ElectronConductionIterations

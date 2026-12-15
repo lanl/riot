@@ -22,7 +22,8 @@
 # electron and total energies must be conserved to round-off whether or not the
 # iterations converge (the energies are updated by the divergence of the heat flux). The
 # iterations of each step, from the history, are bounded, and the error decreases with
-# the step.
+# the step. With the Newton Jacobian (electron_conduction_newton) the step must converge
+# to the same solution in fewer iterations.
 
 # Modules
 import logging
@@ -52,18 +53,21 @@ RUNS = [
     ("heat_wave", ["--iterations", "60"]),
     ("heat_wave_20", ["--iterations", "60", "--nsteps", "20"]),
     ("heat_wave_loose", ["--iterations", "3", "--tol", "1.0e-2"]),
+    ("heat_wave_newton", ["--iterations", "60", "--newton"]),
 ]
 # Max L1 error of the converged runs over the L1 norm of the solution, measured 0.0246
 # (10 steps) and 0.0140 (20 steps), and min of the linearized run, measured 0.309
-MAX_L1 = {"heat_wave": 0.03, "heat_wave_20": 0.017}
+MAX_L1 = {"heat_wave": 0.03, "heat_wave_20": 0.017, "heat_wave_newton": 0.03}
 MIN_L1_LINEAR = 0.2
 # Max |T_one - T_linear| / T_c, measured 1.9e-13
 MAX_ONE_DIFF = 1.0e-10
 # Max relative change of the electron and total energies, measured 3.6e-16
 MAX_ENERGY_ERR = 1.0e-14
 # Max nonlinear iterations of a step, measured 35 (10 steps) and 30 (20 steps), below the
-# limit of 60, so the runs converge
-MAX_ITERS = {"heat_wave": 40, "heat_wave_20": 35}
+# limit of 60, so the runs converge, and 11 with the Newton Jacobian
+MAX_ITERS = {"heat_wave": 40, "heat_wave_20": 35, "heat_wave_newton": 14}
+# Max |T_newton - T_picard| / T_c, the two converged to the tolerance, measured 7.4e-9
+MAX_NEWTON_DIFF = 1.0e-7
 
 
 def run_one(problem_id, generator_args):
@@ -170,6 +174,16 @@ def analyze():
         logger.warning(
             "One iteration differs from the linearized step by {0:g} > {1:g}".format(
                 diff, MAX_ONE_DIFF
+            )
+        )
+        analyze_status = False
+
+    diff = np.abs(final["heat_wave_newton"] - final["heat_wave"]).max()
+    logger.debug("Newton - Picard {0:g}".format(diff))
+    if not diff <= MAX_NEWTON_DIFF:
+        logger.warning(
+            "Newton and Picard iterations differ by {0:g} > {1:g}".format(
+                diff, MAX_NEWTON_DIFF
             )
         )
         analyze_status = False

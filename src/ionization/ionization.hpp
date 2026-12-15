@@ -82,6 +82,7 @@ TaskStatus SetLocal(MeshData<Real> *md, MeshData<Real> *md_out);
 // Nonlinear electron conduction (ionization/electron_conduction_iterations > 0)
 Real ElectronConductionIterations(MeshData<Real> *md);
 TaskStatus StoreConductionTemperature(MeshData<Real> *md);
+TaskStatus SetConductionNewtonCoefficient(MeshData<Real> *md);
 TaskStatus SetNonlinearConductionLocal(MeshData<Real> *md, MeshData<Real> *md_out,
                                        MeshData<Real> *md_rhs);
 TaskStatus ApplyNonlinearConductionUpdate(MeshData<Real> *md_base, MeshData<Real> *md_u,
