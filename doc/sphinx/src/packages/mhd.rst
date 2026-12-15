@@ -412,7 +412,8 @@ Peltier flux are
 Their work on the electrons, :math:`\vec{J}\cdot\vec{\mathcal{E}}_s -
 \nabla\!\cdot\vec{q}_\Pi = \chi k_B T_e\nabla\!\cdot(\beta\vec{J})`, is the
 Thomson heat, which vanishes for uniform :math:`\beta`. The cross-field
-(Nernst and Ettingshausen) parts are left out. It needs the ``braginskii``
+:math:`\beta_\wedge` part is left out here; its Nernst EMF is the ``nernst``
+option below, and the Ettingshausen flux is not implemented. It needs the ``braginskii``
 resistivity with ``mode = implicit`` and ``electron_conduction = true``.
 
 The coupling is split between the two steps. :math:`\beta` is set with
@@ -466,6 +467,45 @@ side of the field solve and the final EMF and Poynting flux, so its work goes to
 the electrons with the Ohmic heating. Unresolved shocks generate field that does
 not converge with resolution (Graziani et al. 2015), and no shock switch is
 applied yet.
+
+Nernst Effect
+~~~~~~~~~~~~~
+
+``nernst = true`` adds the cross-field thermoelectric EMF,
+
+.. math::
+
+     \vec{\mathcal{E}}_N = -\chi k_B\,\beta_\wedge\,\hat{b}\times\nabla T_e
+     = -\vec{u}_N\times\vec{B}, \qquad
+     \vec{u}_N = -\nu\,\nabla_\perp T_e, \qquad
+     \nu = \frac{\beta_\wedge}{x_e}\frac{k_B\tau_e}{m_e},
+
+so the field is advected down the electron temperature gradient at the Nernst
+velocity :math:`\vec{u}_N`, out of hot regions. :math:`\beta_\wedge/x_e`, from
+the rational fit of Braginskii's Table 2 used for the thermoelectric
+coefficient, is finite at :math:`x_e = 0`, so :math:`\nu` (stored as
+``ccbulk::nernst_coefficient``, mixed by volume over the materials) and
+:math:`\vec{u}_N` are finite at :math:`\vec{B} = 0`, where :math:`\nabla_\perp
+= \nabla`. It needs the ``braginskii`` resistivity with ``mode = implicit``.
+
+:math:`\vec{u}_N` is set in the cells from :math:`\vec{B}^n` and the centered
+gradient of :math:`T_e^n` of the Seebeck EMF, and averaged to the edges like the
+anisotropic resistive EMF. On the :math:`\mathcal{E}_n` edges, with
+:math:`(n, p, q)` cyclic,
+
+.. math::
+
+     \mathcal{E}_{N,n} = -(u_p B_q - u_q B_p),
+
+with :math:`B_q` of the face upwind along :math:`p` and :math:`B_p` of the face
+upwind along :math:`q`, the donor-cell EMF of kinematic constrained transport.
+It is explicit in :math:`\vec{B}^n`: with the Seebeck and Biermann EMFs it
+enters the right-hand side of the field solve and the final EMF and Poynting
+flux, so its work goes to the electrons and :math:`\nabla\!\cdot\!\vec{B}`
+stays at round-off. The package then limits the time step to
+:math:`\Delta t \le C / \max\sum_d |u_{N,d}|/\Delta x_d`, with the ``cfl``
+:math:`C` of the ``<hydro>`` block. The electron heat flux limiter does not
+yet limit :math:`\beta_\wedge`.
 
 Initial Conditions
 ------------------
@@ -537,6 +577,11 @@ Seebeck work against the Peltier heating at a current (``--case peltier``).
 ``biermann.py`` generates a field from crossed electron temperature and density
 gradients (``--case cross``), or none with the temperature affine in the
 logarithm of the density, or uniform.
+``nernst.py`` advects a field down an electron temperature mode by the Nernst
+effect: a uniform field across the gradient (``--case compress``), a field
+with a mode of its own (``--case advect``) or in the plane (``--case
+oblique``), or a field on the cold half only (``--case half``). ``--length``
+and ``--free_dt`` shrink the domain until the Nernst limit sets the step.
 Each deck takes ``--help``.
 
 Input Parameters
@@ -651,6 +696,10 @@ Input Parameters
      - bool
      - ``false``
      - Biermann battery EMF :math:`-\chi k_B T_e\nabla\ln n_e` (requires ``mode = implicit`` and ionization).
+   * - nernst
+     - bool
+     - ``false``
+     - Nernst EMF :math:`-\vec{u}_N\times\vec{B}`, with its time step limit (requires ``model = braginskii`` and ``mode = implicit``).
    * - fractional_change_scale
      - Real
      - ``0.1``
@@ -740,6 +789,10 @@ addition to those of Chapter :ref:`chap:hydro`. ``ffbulk`` is
      - :math:`\vec{\mathcal{E}}_s`
      - 3
      - Cell, Derived, OneCopy, OperatorSplit; cell-centered Seebeck EMF (scratch). ``thermoelectric`` only.
+   * - ccbulk::nernst_coefficient, ccbulk::nernst_velocity
+     - :math:`\nu`, :math:`\vec{u}_N`
+     - 1, 3
+     - Cell, Derived, OneCopy, OperatorSplit; Nernst coefficient and cell Nernst velocity. ``nernst`` only.
    * - gol::D, gol::Dcell, gol::dDcell_dT
      - :math:`\Delta t\,\kappa`
      - —, 1, 1

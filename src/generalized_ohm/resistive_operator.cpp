@@ -581,6 +581,144 @@ void AddBiermannPoyntingFlux(MeshData<Real> *md_in, MeshData<Real> *md_out) {
   if (ndim > 2) AddBiermannPoyntingFluxDir<2, in_t>(md_in, vin, v, vout, ne_floor);
 }
 
+//----------------------------------------------------------------------------------------
+// Nernst effect
+//
+// The EMF -chi k_B beta_wedge bhat x grad T_e = -u_N x B, with the Nernst velocity
+// u_N = -nu grad_perp T_e and nu = (beta_wedge / x_e) k_B tau_e / m_e, finite at B = 0.
+// It advects B down the gradient of T_e. With u_N and B of the start of the step it is
+// explicit, a source on the right hand side of the B solve, stable for
+// dt sum_d |u_N,d| / dx_d <= 1 (the timestep limit of the package). u_N is set in the
+// cells, from the centred gradient of T_e of the Seebeck EMF, and taken to the edges as
+// the volume weighted mean of the cells sharing them. On the E_n edges, (n, p, q) cyclic,
+//   E_n = -(u_p B_q - u_q B_p),
+// with B_q of the F_q face upwind along p and B_p of the F_p face upwind along q, the
+// donor cell EMF of kinematic constrained transport. Its work J . E on the current heats
+// the electrons through the energy update, as that of the other source EMFs does.
+
+//! Nernst EMF of the E_n edge e of cell c, with dp and dq its transverse unit offsets,
+//! from the velocity views u_p and u_q of the cells and the face field bf of pv
+template <int n, typename bf, typename Coords_t, typename View_t, typename UView_t,
+          typename Idx_t, typename Off_t>
+KOKKOS_FORCEINLINE_FUNCTION Real EdgeNernstEMF(const Coords_t &coords, const Index3 &c,
+                                               const View_t &pv, const UView_t &u_p,
+                                               const UView_t &u_q, const Idx_t e,
+                                               const Off_t dp, const Off_t dq) {
+  constexpr int p = (n + 1) % 3;
+  constexpr int q = (n + 2) % 3;
+  const Real up = EdgeAnisoEMF(coords, c, u_p, e, dp, dq);
+  const Real uq = EdgeAnisoEMF(coords, c, u_q, e, dp, dq);
+  const Real b_q = (up > 0.0) ? pv(FaceTE(q), bf(), e - dp) : pv(FaceTE(q), bf(), e);
+  const Real b_p = (uq > 0.0) ? pv(FaceTE(p), bf(), e - dq) : pv(FaceTE(p), bf(), e);
+  return -(up * b_q - uq * b_p);
+}
+
+//! Set (or add, if add) the Nernst EMF of the face field and Nernst velocity of v to the
+//! E_n edge fluxes of out_t
+template <int n, bool add, typename out_t, typename Pack_t, typename PackOut_t>
+void SetNernstEMFDir(MeshData<Real> *md, const Pack_t &v, const PackOut_t &vout) {
+  constexpr int p = (n + 1) % 3;
+  constexpr int q = (n + 2) % 3;
+  using u = ccbulk::nernst_velocity;
+  using lt = RiotUtils::LoopType<LoopConstraint::DifferentMemSpaces>;
+  auto idx_space =
+      lt::GetIndexSpace(IndexDomain::interior, 0, v.GetNBlocks(), md, EdgeTE(n), TE::CC);
+  const auto dp = idx_space.GetDelta(Dir(p));
+  const auto dq = idx_space.GetDelta(Dir(q));
+  RiotLoop::outer(
+      idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
+        auto &coords = v.GetCoordinates(b);
+        auto pv = RiotLoop::make_pack_view(idx_range, v);
+        auto u_p = RiotLoop::make_var_view(idx_range, v, TE::CC, u(p));
+        auto u_q = RiotLoop::make_var_view(idx_range, v, TE::CC, u(q));
+        auto fv = RiotLoop::make_flux_pack_view(idx_range, vout);
+        RiotLoop::inner(idx_range, [&](const auto e) {
+          const Real emf = EdgeNernstEMF<n, ffbulk::bfield>(
+              coords, Index3(idx_range.GetKJI(e)), pv, u_p, u_q, e, dp, dq);
+          if constexpr (add) {
+            fv(EdgeTE(n), out_t(), e) += emf;
+          } else {
+            fv(EdgeTE(n), out_t(), e) = emf;
+          }
+        });
+      });
+}
+
+//! Set (or add) the Nernst EMF of B and the Nernst velocity (SetNernstCellVelocity) of
+//! md_base to the edge fluxes of out_t of md_out
+template <bool add, typename out_t>
+void SetNernstEMF(MeshData<Real> *md_base, MeshData<Real> *md_out) {
+  using parthenon::PDOpt;
+  auto v = riot::MakePack<ffbulk::bfield, ccbulk::nernst_velocity>(md_base);
+  auto vout = riot::MakePack<out_t>(md_out, std::vector<int>{},
+                                    std::set<PDOpt>{PDOpt::WithFluxes});
+  if (v.GetNBlocks() == 0) return;
+  SetNernstEMFDir<0, add, out_t>(md_base, v, vout);
+  SetNernstEMFDir<1, add, out_t>(md_base, v, vout);
+  SetNernstEMFDir<2, add, out_t>(md_base, v, vout);
+}
+
+//! Add the Poynting flux of the Nernst EMF of v to the F_d energy fluxes, formed from the
+//! edge EMF and the cell field as in SetPoyntingFluxDir
+template <int d, typename in_t, typename PackIn_t, typename Pack_t, typename PackOut_t>
+void AddNernstPoyntingFluxDir(MeshData<Real> *md, const PackIn_t &vin, const Pack_t &v,
+                              const PackOut_t &vout) {
+  constexpr int p = (d + 1) % 3;
+  constexpr int q = (d + 2) % 3;
+  using u = ccbulk::nernst_velocity;
+  using bf = ffbulk::bfield;
+  using lt = RiotUtils::LoopType<LoopConstraint::DifferentMemSpaces>;
+  auto idx_space = lt::GetIndexSpace(IndexDomain::interior, 0, vin.GetNBlocks(), md,
+                                     FaceTE(d), TE::CC);
+  const auto dd = idx_space.GetDelta(Dir(d));
+  const auto dp = idx_space.GetDelta(Dir(p));
+  const auto dq = idx_space.GetDelta(Dir(q));
+  RiotLoop::outer(
+      idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
+        auto &coords = vin.GetCoordinates(b);
+        auto pin = RiotLoop::make_pack_view(idx_range, vin);
+        auto pv = RiotLoop::make_pack_view(idx_range, v);
+        auto u_d = RiotLoop::make_var_view(idx_range, v, TE::CC, u(d));
+        auto u_p = RiotLoop::make_var_view(idx_range, v, TE::CC, u(p));
+        auto u_q = RiotLoop::make_var_view(idx_range, v, TE::CC, u(q));
+        RiotLoop::inner(idx_range, [&](const auto f) {
+          const Index3 c(idx_range.GetKJI(f));
+          const Index3 cm = c - KJI(dd);
+          // The E_p edges have transverse directions (q, d) and the E_q edges (d, p)
+          const Real e_p =
+              0.5 *
+              (EdgeNernstEMF<p, bf>(coords, c, pv, u_q, u_d, f, dq, dd) +
+               EdgeNernstEMF<p, bf>(coords, c + KJI(dq), pv, u_q, u_d, f + dq, dq, dd));
+          const Real e_q =
+              0.5 *
+              (EdgeNernstEMF<q, bf>(coords, c, pv, u_d, u_p, f, dd, dp) +
+               EdgeNernstEMF<q, bf>(coords, c + KJI(dp), pv, u_d, u_p, f + dp, dd, dp));
+          const Real b_p = 0.5 * (CellComponent<p, in_t>(coords, c, pin, f, dp) +
+                                  CellComponent<p, in_t>(coords, cm, pin, f - dd, dp));
+          const Real b_q = 0.5 * (CellComponent<q, in_t>(coords, c, pin, f, dq) +
+                                  CellComponent<q, in_t>(coords, cm, pin, f - dd, dq));
+          vout.flux(b, Dir(d), ccbulk::total_material_energy(), c.k, c.j, c.i) +=
+              e_p * b_q - e_q * b_p;
+        });
+      });
+}
+
+//! Add the Poynting flux of the Nernst EMF of md_out, with the cell field of the face
+//! field in_t of md_in, to the energy fluxes of md_out
+template <typename in_t>
+void AddNernstPoyntingFlux(MeshData<Real> *md_in, MeshData<Real> *md_out) {
+  using parthenon::PDOpt;
+  auto vin = riot::MakePack<in_t>(md_in);
+  auto v = riot::MakePack<ffbulk::bfield, ccbulk::nernst_velocity>(md_out);
+  auto vout = riot::MakePack<ccbulk::total_material_energy>(
+      md_out, std::vector<int>{}, std::set<PDOpt>{PDOpt::WithFluxes});
+  if (vin.GetNBlocks() == 0) return;
+  const int ndim = md_in->GetMeshPointer()->ndim;
+  AddNernstPoyntingFluxDir<0, in_t>(md_in, vin, v, vout);
+  if (ndim > 1) AddNernstPoyntingFluxDir<1, in_t>(md_in, vin, v, vout);
+  if (ndim > 2) AddNernstPoyntingFluxDir<2, in_t>(md_in, vin, v, vout);
+}
+
 //! rhs -= dt curl E on the F_d faces, with E the edge fluxes of rhs
 template <int d, typename Pack_t>
 void SubtractCurlDir(MeshData<Real> *md, const Pack_t &v, const Real dt) {
@@ -678,7 +816,7 @@ TaskStatus AddResistiveFluxes(MeshData<Real> *md) {
 //! \brief Set the bfield edge fluxes to the resistive EMF of the solution B* of the
 //!        implicit solve, and the energy fluxes to its Poynting flux, with the
 //!        anisotropic correction of the braginskii model, the Seebeck EMF of the
-//!        thermoelectric coupling and the Biermann EMF
+//!        thermoelectric coupling, the Biermann EMF and the Nernst EMF
 TaskStatus SetImplicitResistiveFluxes(MeshData<Real> *md_u, MeshData<Real> *md_base) {
   SetResistiveEMF<false, rbfield, ffbulk::bfield>(md_u, md_base, md_base);
   SetPoyntingFlux<false, rbfield>(md_u, md_base);
@@ -690,6 +828,11 @@ TaskStatus SetImplicitResistiveFluxes(MeshData<Real> *md_u, MeshData<Real> *md_b
   if (pkg->Param<bool>("biermann")) {
     SetBiermannEMF<true, ffbulk::bfield>(md_base, md_base);
     AddBiermannPoyntingFlux<rbfield>(md_u, md_base);
+  }
+  if (pkg->Param<bool>("nernst")) {
+    // Of B^n, which the CT update has not changed yet, and u_N of SetSourceEMF
+    SetNernstEMF<true, ffbulk::bfield>(md_base, md_base);
+    AddNernstPoyntingFlux<rbfield>(md_u, md_base);
   }
   if (pkg->Param<bool>("anisotropic")) {
     SetAnisoCellEMF<rbfield>(md_u, md_base);
@@ -1048,19 +1191,31 @@ void CopyFaceFieldDir(MeshData<Real> *md, const PackFrom_t &vfrom, const PackTo_
 //! \brief Set the source EMF of the state of md_base, independent of B, in the edge
 //!        fluxes of the resistive solve field of md_rhs: the Seebeck EMF of the
 //!        thermoelectric coupling, set in the cells of md_base and from them on the
-//!        edges, and the Biermann EMF
+//!        edges, the Biermann EMF and the Nernst EMF of B^n, which is independent of the
+//!        B of the solve
 TaskStatus SetSourceEMF(MeshData<Real> *md_base, MeshData<Real> *md_rhs) {
   auto &pkg = md_base->GetMeshPointer()->packages.Get("generalized_ohm");
-  const bool thermoelectric = pkg->Param<bool>("thermoelectric");
-  if (thermoelectric) {
+  // Whether an earlier source has set the edge fluxes, so that the next one adds to them
+  bool set = false;
+  if (pkg->Param<bool>("thermoelectric")) {
     SetSeebeckCellEMF(md_base);
     CellToEdgeEMF<false, ccbulk::seebeck_emf, rbfield>(md_base, md_rhs);
+    set = true;
   }
   if (pkg->Param<bool>("biermann")) {
-    if (thermoelectric) {
+    if (set) {
       SetBiermannEMF<true, rbfield>(md_base, md_rhs);
     } else {
       SetBiermannEMF<false, rbfield>(md_base, md_rhs);
+    }
+    set = true;
+  }
+  if (pkg->Param<bool>("nernst")) {
+    SetNernstCellVelocity(md_base, 1);
+    if (set) {
+      SetNernstEMF<true, rbfield>(md_base, md_rhs);
+    } else {
+      SetNernstEMF<false, rbfield>(md_base, md_rhs);
     }
   }
   return TaskStatus::complete;
@@ -1115,6 +1270,51 @@ TaskStatus SetPeltierCellFlux(MeshData<Real> *md) {
         });
       });
   return TaskStatus::complete;
+}
+
+//----------------------------------------------------------------------------------------
+//! \fn  void GeneralizedOhm::SetNernstCellVelocity
+//! \brief Set the Nernst velocity u_N = -nu (g - bhat (bhat . g)), with nu from
+//!        FillResistivity, g the centred gradient of T_e of the Seebeck EMF and bhat the
+//!        direction of the cell field (zero at B = 0), in the cells of md and nghost
+//!        cells beyond
+void SetNernstCellVelocity(MeshData<Real> *md, const int nghost) {
+  using tele = ccbulk::electron_temperature;
+  using nu = ccbulk::nernst_coefficient;
+  using u = ccbulk::nernst_velocity;
+  using bc = ccbulk::bfield;
+  auto v = riot::MakePack<tele, nu, u, bc>(md);
+  if (v.GetNBlocks() == 0) return;
+  const int ndim = md->GetMeshPointer()->ndim;
+  using lt = RiotUtils::LoopType<>;
+  auto idx_space =
+      lt::GetIndexSpace(IndexDomain::interior, nghost, v.GetNBlocks(), md, TE::CC);
+  RiotLoop::outer(
+      idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
+        const auto &coords = v.GetCoordinates(b);
+        RiotLoop::inner(idx_range, [&](const int k, const int j, const int i) {
+          const Real tc = v(b, tele(), k, j, i);
+          Real g[3] = {0.0, 0.0, 0.0};
+          for (int t = 0; t < ndim; ++t) {
+            const int io = t == 0;
+            const int jo = t == 1;
+            const int ko = t == 2;
+            g[t] = 0.5 * ((v(b, tele(), k + ko, j + jo, i + io) - tc) /
+                              coords.Dxc(t + 1, k + ko, j + jo, i + io) +
+                          (tc - v(b, tele(), k - ko, j - jo, i - io)) /
+                              coords.Dxc(t + 1, k, j, i));
+          }
+          const Real bh[3] = {v(b, bc(0), k, j, i), v(b, bc(1), k, j, i),
+                              v(b, bc(2), k, j, i)};
+          const Real bsq = SQR(bh[0]) + SQR(bh[1]) + SQR(bh[2]);
+          // b_g = (bhat . g) / |B|, so that bhat (bhat . g) = B b_g
+          const Real b_g =
+              (bsq > 0.0) ? (bh[0] * g[0] + bh[1] * g[1] + bh[2] * g[2]) / bsq : 0.0;
+          for (int d = 0; d < 3; ++d) {
+            v(b, u(d), k, j, i) = -v(b, nu(), k, j, i) * (g[d] - bh[d] * b_g);
+          }
+        });
+      });
 }
 
 //----------------------------------------------------------------------------------------

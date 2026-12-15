@@ -171,6 +171,10 @@ VARIABLE_VECTOR(c.c.bulk, aniso_resistive_emf, false, 3);
 VARIABLE_SCALAR(c.c.bulk, thermoelectric_perp, false);
 VARIABLE_VECTOR(c.c.bulk, thermoelectric_aniso, false, 3);
 VARIABLE_VECTOR(c.c.bulk, seebeck_emf, false, 3);
+// Nernst effect of the braginskii model: nernst_coefficient = (beta_wedge / x_e) k_B
+// tau_e / m_e, and the Nernst velocity -nernst_coefficient grad_perp T_e in the cells
+VARIABLE_SCALAR(c.c.bulk, nernst_coefficient, false);
+VARIABLE_VECTOR(c.c.bulk, nernst_velocity, false, 3);
 } // namespace bulk
 
 namespace mat {

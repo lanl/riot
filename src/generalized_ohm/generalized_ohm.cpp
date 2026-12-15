@@ -13,6 +13,7 @@
 // This file was made in part with generative AI.
 
 #include <algorithm>
+#include <cmath>
 #include <limits>
 #include <memory>
 #include <set>
@@ -102,6 +103,32 @@ Real ResistiveTimestep(MeshData<Real> *md) {
         });
       });
 }
+//! min over the cells of 1 / sum_d |u_N,d| / dx_d, with the Nernst velocity u_N of the
+//! current state
+Real NernstTimestep(MeshData<Real> *md) {
+  using TE = parthenon::TopologicalElement;
+  using u = ccbulk::nernst_velocity;
+  FillCellResistivity(md, IndexDomain::interior);
+  SetNernstCellVelocity(md, 0);
+  auto v = riot::MakePack<u>(md);
+  const int ndim = md->GetParentPointer()->ndim;
+  using rt = RiotUtils::ReductionType<Kokkos::Min<Real>>;
+  auto idx_space =
+      rt::GetIndexSpace(IndexDomain::interior, 0, v.GetNBlocks(), md, TE::CC);
+  return RiotLoop::outer_reduce(
+      idx_space, KOKKOS_LAMBDA(const rt::idx_range_t &idx_range, const int b) {
+        auto &coords = v.GetCoordinates(b);
+        RiotLoop::inner_reduce(idx_range, [&](const auto idx, Real &ldt) {
+          const auto [k, j, i] = idx_range.GetKJI(idx);
+          Real rate = 0.0;
+          for (int dir = 0; dir < ndim; dir++) {
+            rate += std::abs(v(b, u(dir), k, j, i)) / coords.CellWidth(dir + 1, k, j, i);
+          }
+          ldt = std::min(ldt, rate > 0.0 ? 1.0 / rate : ldt);
+        });
+      });
+}
+
 //----------------------------------------------------------------------------------------
 //! \brief Parameters and fields of the Ohmic resistivity
 void InitializeResistivity(StateDescriptor *pkg, ParameterInput *pin) {
@@ -184,6 +211,15 @@ void InitializeResistivity(StateDescriptor *pkg, ParameterInput *pin) {
   PARTHENON_REQUIRE_THROWS(
       !biermann || (implicit && do_ionization),
       "generalized_ohm/biermann needs mode = implicit and physics/ionization = true");
+  // The Nernst EMF -chi k_B beta_wedge bhat x grad T_e of the braginskii model, upwinded,
+  // in the B solve
+  const bool nernst = pin->GetOrAddBoolean(
+      "generalized_ohm", "nernst", false,
+      "Nernst effect of the braginskii model: the advection of B down grad T_e");
+  params.Add("nernst", nernst);
+  PARTHENON_REQUIRE_THROWS(
+      !nernst || (anisotropic && implicit),
+      "generalized_ohm/nernst needs the braginskii model and mode = implicit");
   params.Add("power_law", PowerLaw{eta, rho0, alpha, eta_min, eta_max});
   params.Add("spitzer", Spitzer{eta, eta_min, eta_max});
 
@@ -229,6 +265,10 @@ void InitializeResistivity(StateDescriptor *pkg, ParameterInput *pin) {
       pkg->AddField<ccbulk::thermoelectric_perp>(Metadata(f));
       pkg->AddField<ccbulk::thermoelectric_aniso>(Metadata(f, std::vector<int>{3}));
       pkg->AddField<ccbulk::seebeck_emf>(Metadata(f, std::vector<int>{3}));
+    }
+    if (nernst) {
+      pkg->AddField<ccbulk::nernst_coefficient>(Metadata(f));
+      pkg->AddField<ccbulk::nernst_velocity>(Metadata(f, std::vector<int>{3}));
     }
   }
 
@@ -294,12 +334,13 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
     params.Add("implicit", false);
     params.Add("thermoelectric", false);
     params.Add("biermann", false);
+    params.Add("nernst", false);
   }
   // The resistive EMF of the hydro step
   const bool explicit_resistivity = resistivity && !params.Get<bool>("implicit");
   params.Add("explicit_resistivity", explicit_resistivity);
   const bool electron_conduction = InitializeElectronConduction(pkg.get(), pin);
-  if (explicit_resistivity || electron_conduction) {
+  if (explicit_resistivity || electron_conduction || params.Get<bool>("nernst")) {
     pkg->EstimateTimestepMesh = EstimateTimestepMesh;
   }
 
@@ -312,7 +353,8 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
 //!        dx_d^2 with the hydro cfl and eta in the cells from the current state. With the
 //!        braginskii model eta is the largest eigenvalue D_perp of the tensor, D_par plus
 //!        half the trace of its anisotropic part. With electron conduction, the limit on
-//!        the change of T_e (ElectronConductionTimestep).
+//!        the change of T_e (ElectronConductionTimestep). With the Nernst effect, the
+//!        limit of its upwinded advection, cfl / sum_d |u_N,d| / dx_d.
 Real EstimateTimestepMesh(MeshData<Real> *md) {
   auto pm = md->GetParentPointer();
   auto &pkg = pm->packages.Get("generalized_ohm");
@@ -322,6 +364,9 @@ Real EstimateTimestepMesh(MeshData<Real> *md) {
     const Real min_dt = pkg->Param<bool>("anisotropic") ? ResistiveTimestep<true>(md)
                                                         : ResistiveTimestep<false>(md);
     dt = pm->packages.Get("hydro")->Param<Real>("cfl") * min_dt;
+  }
+  if (pkg->Param<bool>("nernst")) {
+    dt = std::min(dt, pm->packages.Get("hydro")->Param<Real>("cfl") * NernstTimestep(md));
   }
   if (pkg->Param<bool>("electron_conduction")) {
     dt = std::min(dt, ElectronConductionTimestep(md));
@@ -342,9 +387,9 @@ Real resistivity_iterations(MeshData<Real> *md) {
 //!        resistivity_equation.hpp), then set the edge EMF to eta curl B* and update B^n
 //!        with constrained transport, B^{n+1} = B^n - dt curl E. With ionization the
 //!        Ohmic heating goes to the electrons (UpdateResistiveEnergy). With the
-//!        thermoelectric coupling and the Biermann battery, their source EMF E_s of the
-//!        state at the start of the step is added to E, and so -dt curl E_s to the right
-//!        hand side of the solve.
+//!        thermoelectric coupling, the Biermann battery and the Nernst effect, their
+//!        source EMF E_s of the state at the start of the step is added to E, and so
+//!        -dt curl E_s to the right hand side of the solve.
 parthenon::TaskCollection ResistiveStep(Mesh *pmesh, parthenon::SimTime &tm,
                                         const Real dt) {
   using parthenon::TaskID;
@@ -360,6 +405,7 @@ parthenon::TaskCollection ResistiveStep(Mesh *pmesh, parthenon::SimTime &tm,
   const bool anisotropic = pkg->Param<bool>("anisotropic");
   const bool thermoelectric = pkg->Param<bool>("thermoelectric");
   const bool biermann = pkg->Param<bool>("biermann");
+  const bool nernst = pkg->Param<bool>("nernst");
 
   const int num_partitions = pmesh->DefaultNumPartitions();
   parthenon::TaskRegion &tr = tc.AddRegion(num_partitions);
@@ -385,9 +431,9 @@ parthenon::TaskCollection ResistiveStep(Mesh *pmesh, parthenon::SimTime &tm,
     auto fill = tl.AddTask(none, FillResistivity, md_base.get());
     auto copy =
         tl.AddTask(fill, CopyBToResistiveSolve, md_base.get(), md_u.get(), md_rhs.get());
-    if (thermoelectric || biermann) {
-      // B^n - dt curl E_s on the right hand side, with the source EMF E_s (Seebeck and
-      // Biermann) of the state at the start of the step
+    if (thermoelectric || biermann || nernst) {
+      // B^n - dt curl E_s on the right hand side, with the source EMF E_s (Seebeck,
+      // Biermann and Nernst) of the state at the start of the step
       auto emf = tl.AddTask(copy, SetSourceEMF, md_base.get(), md_rhs.get());
       auto start = tl.AddTask(copy, parthenon::StartReceiveFluxCorrections, md_rhs);
       auto send = tl.AddTask(emf, parthenon::LoadAndSendFluxCorrections, md_rhs);

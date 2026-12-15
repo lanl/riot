@@ -238,6 +238,17 @@ KOKKOS_INLINE_FUNCTION Gyrotropic BraginskiiThermoelectric(const Real z, const R
   return beta;
 }
 
+//----------------------------------------------------------------------------------------
+//! \brief beta_wedge / x of BraginskiiThermoelectric, (beta_1'' x^2 + beta_0'') / Delta,
+//!        finite at x = 0 (beta_0'' / delta_0, 0.81 at Z = 1). The Nernst velocity is
+//!        -(beta_wedge / x) (k_B tau_e / m_e) grad_perp T_e.
+KOKKOS_INLINE_FUNCTION Real BraginskiiNernstCoefficient(const Real z, const Real x) {
+  Real c[6];
+  BraginskiiThermoelectricCoefficients(z, c);
+  const Real x2 = x * x;
+  return (c[4] * x2 + c[5]) / (x2 * x2 + c[2] * x2 + c[3]);
+}
+
 } // namespace Transport
 } // namespace GeneralizedOhm
 

@@ -117,7 +117,9 @@ void FillFaceEtaDir(MeshData<Real> *md, const Pack_t &v) {
 //!        with beta the Braginskii fits averaged over the materials by volume, as
 //!        thermoelectric_perp = chi k_B beta_perp and thermoelectric_aniso = s, s s^T =
 //!        chi k_B (beta_par - beta_perp) bhat bhat. The cross-field part is left out.
-template <bool anisotropic, bool thermoelectric>
+//!        With nernst (which needs anisotropic), also nernst_coefficient, the sum over
+//!        the materials of the volume fraction times (beta_wedge / x_e) k_B tau_e / m_e.
+template <bool anisotropic, bool thermoelectric, bool nernst>
 void FillPlasmaResistivity(MeshData<Real> *md, const IndexDomain domain) {
   namespace ccmat = cell_variables::cell_averaged::mat;
   namespace cm = cell_variables::material_averaged;
@@ -125,13 +127,15 @@ void FillPlasmaResistivity(MeshData<Real> *md, const IndexDomain domain) {
   using w = ccbulk::Deta_aniso;
   using te_perp = ccbulk::thermoelectric_perp;
   using te_aniso = ccbulk::thermoelectric_aniso;
+  using nu_n = ccbulk::nernst_coefficient;
   static_assert(anisotropic || !thermoelectric, "thermoelectric needs anisotropic");
+  static_assert(anisotropic || !nernst, "nernst needs anisotropic");
   auto pm = md->GetMeshPointer();
   auto &pkg = pm->packages.Get("generalized_ohm");
   auto v =
       riot::MakePack<ccmat::rho, cm::rho, ccmat::volume_fraction, cm::ionization_zbar,
                      ccbulk::electron_temperature, ccbulk::temperature, ccbulk::Deta,
-                     ccbulk::bfield, w, te_perp, te_aniso>(md);
+                     ccbulk::bfield, w, te_perp, te_aniso, nu_n>(md);
   if (v.GetNBlocks() == 0) return;
   const auto model = pkg->Param<Spitzer>("spitzer");
   auto &ionization = pm->packages.Get("ionization");
@@ -177,6 +181,14 @@ void FillPlasmaResistivity(MeshData<Real> *md, const IndexDomain domain) {
         };
         auto beta_perp = thermo_view(te_perp());
         auto beta_par = thermo_view(te_aniso(0));
+        auto nernst_view = [&]() {
+          if constexpr (nernst) {
+            return RiotLoop::make_var_view(idx_range, v, nu_n());
+          } else {
+            return inv_diff;
+          }
+        };
+        auto nu = nernst_view();
         for (int m = 0; m < nmat; ++m) {
           auto rhom = RiotLoop::make_var_view(idx_range, v, cm::rho(m));
           auto fvm = RiotLoop::make_var_view(idx_range, v, ccmat::volume_fraction(m));
@@ -206,6 +218,14 @@ void FillPlasmaResistivity(MeshData<Real> *md, const IndexDomain domain) {
                 const Real bperp = fvm(kji) * beta.perp;
                 beta_par(kji) = (m == 0) ? bpar : beta_par(kji) + bpar;
                 beta_perp(kji) = (m == 0) ? bperp : beta_perp(kji) + bperp;
+              }
+              if constexpr (nernst) {
+                using Ionization::CouplingModelConstants::kberg;
+                using Ionization::CouplingModelConstants::me;
+                const Real num = fvm(kji) *
+                                 Transport::BraginskiiNernstCoefficient(zbar, x) * kberg *
+                                 tau / me;
+                nu(kji) = (m == 0) ? num : nu(kji) + num;
               }
             } else {
               inv_diff(kji) = (m == 0) ? inv_diff_m : inv_diff(kji) + inv_diff_m;
@@ -278,12 +298,18 @@ void FillCellResistivity(MeshData<Real> *md, const IndexDomain domain) {
     return;
   }
 
-  if (pkg->Param<bool>("thermoelectric")) {
-    FillPlasmaResistivity<true, true>(md, domain);
+  const bool thermoelectric = pkg->Param<bool>("thermoelectric");
+  const bool nernst = pkg->Param<bool>("nernst");
+  if (thermoelectric && nernst) {
+    FillPlasmaResistivity<true, true, true>(md, domain);
+  } else if (thermoelectric) {
+    FillPlasmaResistivity<true, true, false>(md, domain);
+  } else if (nernst) {
+    FillPlasmaResistivity<true, false, true>(md, domain);
   } else if (pkg->Param<bool>("anisotropic")) {
-    FillPlasmaResistivity<true, false>(md, domain);
+    FillPlasmaResistivity<true, false, false>(md, domain);
   } else {
-    FillPlasmaResistivity<false, false>(md, domain);
+    FillPlasmaResistivity<false, false, false>(md, domain);
   }
 }
 

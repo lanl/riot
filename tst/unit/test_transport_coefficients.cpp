@@ -242,3 +242,16 @@ TEST_CASE("Transport: Braginskii thermoelectric coefficient", "[transport]") {
     }
   }
 }
+
+TEST_CASE("Transport: Braginskii Nernst coefficient", "[transport]") {
+  // beta_wedge / x, finite at x = 0, with the x = 0 limit beta_0'' / delta_0
+  CHECK(tc::BraginskiiNernstCoefficient(1.0, 0.0) == Approx(3.053 / 3.7703));
+  for (const Real z : {1.0, 2.0, 13.0, 1.0e3}) {
+    INFO("Z = " << z);
+    for (Real lx = -3.0; lx <= 4.0; lx += 0.5) {
+      const Real x = std::pow(10.0, lx);
+      CHECK(tc::BraginskiiNernstCoefficient(z, x) * x ==
+            Approx(tc::BraginskiiThermoelectric(z, x).wedge).epsilon(1.0e-12));
+    }
+  }
+}
