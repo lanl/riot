@@ -58,6 +58,12 @@ def make_input():
     parser = argparse.ArgumentParser()
     parser.add_argument("--nx", type=int, default=32, help="Cells along x and y")
     parser.add_argument("--nblock", type=int, default=16, help="Meshblock size")
+    parser.add_argument(
+        "--coarsenings",
+        type=int,
+        default=0,
+        help="Block coarsenings of the multigrid levels below the root grid",
+    )
     parser.add_argument("--b0", type=float, default=3.3e4, help="Uniform field B0")
     parser.add_argument("--b1", type=float, default=33.0, help="Perturbation b1")
     parser.add_argument("--bdir", choices=["z", "diag"], default="z", help="bhat0")
@@ -109,6 +115,8 @@ def make_input():
         mesh["o" + x + "_bc"] = "periodic"
     if not args.explicit:
         mesh.update(multigrid=True)
+    if args.coarsenings > 0:
+        mesh.update(base_block_coarsenings=args.coarsenings)
     riot.input("parthenon/mesh", **mesh)
     riot.input("parthenon/meshblock", nx1=args.nblock, nx2=args.nblock, nx3=1)
 

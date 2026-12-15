@@ -60,6 +60,13 @@ RUNS = [
     ("conduction_aniso_perp", ["--bdir", "perp"], True),
     ("conduction_aniso_par", ["--bdir", "par"], True),
     ("conduction_aniso_par_64", ["--bdir", "par", "--nx", "64"], True),
+    # Multigrid levels coarsened below the root grid, where the leaf grid is a multigrid
+    # level as well
+    (
+        "conduction_aniso_par_coarsened",
+        ["--bdir", "par", "--nblock", "8", "--coarsenings", "1"],
+        True,
+    ),
     ("conduction_aniso_par_newton", ["--bdir", "par", "--newton"], True),
     ("conduction_aniso_x", ["--bdir", "x"], True),
     ("conduction_aniso_noise", NOISE, False),
@@ -81,6 +88,7 @@ MAX_B0_DIFF = 1.0e-14
 MAX_ITERS = {
     "conduction_aniso_z": 8,
     "conduction_aniso_par": 8,
+    "conduction_aniso_par_coarsened": 8,
     "conduction_aniso_par_64": 10,
     "conduction_aniso_noise": 14,
     "conduction_aniso_noise_64": 16,

@@ -62,6 +62,13 @@ STIFF = ["--nsteps", "2"]
 RUNS = [
     ("resistive_aniso_z_z", ["--bdir", "z", "--mode", "z"], 2),
     ("resistive_aniso_z_z_64", ["--bdir", "z", "--mode", "z", "--nx", "64"], 2),
+    # Multigrid levels coarsened below the root grid, where the leaf grid is a multigrid
+    # level as well
+    (
+        "resistive_aniso_z_z_coarsened",
+        ["--bdir", "z", "--mode", "z", "--nblock", "8", "--coarsenings", "1"],
+        2,
+    ),
     ("resistive_aniso_z_inplane", ["--bdir", "z", "--mode", "inplane"], "par"),
     ("resistive_aniso_diag_z", ["--bdir", "diag", "--mode", "z"], "par"),
     ("resistive_aniso_diag_inplane", ["--bdir", "diag", "--mode", "inplane"], 4),
