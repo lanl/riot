@@ -219,10 +219,12 @@ mode). All models are clamped to [``eta_min``, ``eta_max``];
   weights, so the correction to the EMF only removes energy, its heating
   :math:`\vec{J}\cdot\mathsf{W}\vec{J}` is deposited with the Poynting flux
   like the isotropic part, and :math:`\nabla\!\cdot\!\vec{B}` stays at
-  round-off. In the implicit step the correction enters the BiCGSTAB operator,
-  while the multigrid preconditioner keeps the isotropic :math:`D_\parallel`;
-  for :math:`D_\perp/D_\parallel \approx 1.4` this costs about one extra
-  iteration. The explicit time step uses :math:`D_\perp`. The model needs
+  round-off. In the implicit step the correction enters the operator on every
+  grid, the multigrid levels included, with :math:`\mathsf{W}` restricted to
+  them and its exact Jacobi diagonal on a uniform grid; only levels whose
+  blocks are a single cell wide keep the isotropic operator, since the cell
+  current reads two ghost layers. A broad spectrum of modes then takes fewer
+  iterations than an isotropic run at :math:`D_\perp`, flat in resolution. The explicit time step uses :math:`D_\perp`. The model needs
   ``physics/ionization = true`` and ``parthenon/mesh/nghost`` of at least 2.
 
 The curl-curl term needs :math:`D_\eta` on the edges, where the current lives.
@@ -428,7 +430,7 @@ addition to those of Chapter :ref:`chap:hydro`. ``ffbulk`` is
    * - ccbulk::Deta_aniso
      - :math:`\mathsf{W}`
      - 6
-     - Cell, Derived, OneCopy; anisotropic correction :math:`(D_\perp - D_\parallel)(\mathsf{I} - \hat{b}\hat{b})` of the ``braginskii`` model, in Voigt order (xx, yy, zz, yz, zx, xy). Also OperatorSplit with implicit resistivity.
+     - Cell, Derived, OneCopy; anisotropic correction :math:`(D_\perp - D_\parallel)(\mathsf{I} - \hat{b}\hat{b})` of the ``braginskii`` model (not the full tensor), in Voigt order (xx, yy, zz, yz, zx, xy). Also OperatorSplit, GMGRestrict and FillGhost with implicit resistivity.
    * - ccbulk::aniso_resistive_emf
      - :math:`\mathsf{W}\vec{J}`
      - 3

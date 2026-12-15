@@ -189,10 +189,19 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
   pkg->AddField<eebulk::Deta>(metadata(Metadata::Edge));
   pkg->AddField<ffbulk::Deta>(metadata(Metadata::Face));
   if (anisotropic) {
-    // Used by the leaf grid operator only, so not restricted
+    // Deta_aniso is the correction W = (D_perp - D_par) (I - bhat bhat) to the
+    // isotropic D_par, not the full tensor. In the implicit step it is a coefficient of
+    // the solve, restricted to the multigrid levels and exchanged there.
     auto f = flags;
     f.push_back(Metadata::Cell);
-    pkg->AddField<ccbulk::Deta_aniso>(Metadata(f, std::vector<int>{6}));
+    auto fw = f;
+    if (implicit) fw.insert(fw.end(), {Metadata::GMGRestrict, Metadata::FillGhost});
+    Metadata mw(fw, std::vector<int>{6});
+    if (implicit) {
+      mw.RegisterRefinementOps<parthenon::refinement_ops::ProlongateSharedLinear,
+                               parthenon::refinement_ops::RestrictAverage>();
+    }
+    pkg->AddField<ccbulk::Deta_aniso>(mw);
     pkg->AddField<ccbulk::aniso_resistive_emf>(Metadata(f, std::vector<int>{3}));
   }
 
@@ -314,6 +323,22 @@ parthenon::TaskCollection ResistiveStep(Mesh *pmesh, parthenon::SimTime &tm,
     auto copy =
         tl.AddTask(fill, CopyBToResistiveSolve, md_base.get(), md_u.get(), md_rhs.get());
     auto setup = solver->AddSetupTasks(tl, copy, i, pmesh);
+    // The ghosts of the restricted Deta_aniso on the multigrid levels
+    if (anisotropic) {
+      auto exchange = setup;
+      for (int level = pmesh->GetGMGMinLevel(); level <= pmesh->GetGMGMaxLevel();
+           ++level) {
+        auto partitions = pmesh->GetMultigridBlockPartitions(level);
+        if (i >= partitions.size()) continue;
+        auto &md_level = pmesh->mesh_data.Add("base", partitions[i]);
+        auto &md_w = pmesh->mesh_data.Add("resistivity_aniso", md_level,
+                                          {ccbulk::Deta_aniso::name()});
+        exchange = exchange |
+                   parthenon::AddBoundaryExchangeTasks<parthenon::BoundaryType::gmg_same>(
+                       setup, tl, md_w, multilevel);
+      }
+      setup = exchange;
+    }
     auto solve = solver->AddTasks(tl, setup, i, pmesh);
     if (i == 0) {
       tl.AddTask(solve, [pkg, solver]() {

@@ -122,17 +122,18 @@ MAX_RATE_ERR = 1.0e-6
 MIN_ORDER = 1.8
 # Max |B_braginskii - B_spitzer| / b1 of the weak-field runs, measured 1.1e-13
 MAX_WEAK_DIFF = 1.0e-11
-# Max solver iterations. The multigrid preconditioner is isotropic (D_par), so the
-# broadband (noise) runs, measured 6 (32^2) and 7 (64^2), take one more iteration than
-# the isotropic run at D_perp (6). The single modes take 4 to 6.
+# Max solver iterations. The multigrid levels apply the anisotropic correction with the
+# restricted coefficients, so the broadband (noise) runs, measured 5 (32^2 and 64^2),
+# take fewer iterations than the isotropic run at D_perp (6). The single modes take 3 to
+# 5.
 MAX_ITERS = {
-    "resistive_aniso_z_z": 6,
-    "resistive_aniso_z_z_64": 6,
-    "resistive_aniso_stiff": 8,
-    "resistive_aniso_stiff_64": 8,
-    "resistive_aniso_noise": 9,
-    "resistive_aniso_noise_64": 9,
-    "resistive_aniso_noise_spitzer_64": 9,
+    "resistive_aniso_z_z": 4,
+    "resistive_aniso_z_z_64": 4,
+    "resistive_aniso_stiff": 6,
+    "resistive_aniso_stiff_64": 6,
+    "resistive_aniso_noise": 6,
+    "resistive_aniso_noise_64": 6,
+    "resistive_aniso_noise_spitzer_64": 7,
 }
 # Max |dE / E| of the total energy, measured 2e-16 explicitly and 0 implicitly, and max
 # |du_ion| over the mean ion energy, measured 1.2e-15 with heating of 3e-10 (1e-7 with

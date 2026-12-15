@@ -364,15 +364,27 @@ void AddAnisoPoyntingFlux(MeshData<Real> *md_in, MeshData<Real> *md_out) {
   if (ndim > 2) AddAnisoPoyntingFluxDir<2, in_t>(md_in, vin, vc, vout);
 }
 
-//! The EMF of A, eta curl md, in the edge fluxes of md. With the braginskii model, the
-//! leaf grid of the outer solver adds the anisotropic correction. The multigrid
-//! preconditioner, whose levels hold only the restricted D_par, keeps the isotropic
-//! operator.
+//! Whether the grid of md_mat applies the anisotropic correction of the braginskii
+//! model. Its cell EMF reads two ghost layers of faces, which blocks of a single cell
+//! cannot fill, so the coarsest multigrid levels keep the isotropic operator.
+bool AnisotropicGrid(MeshData<Real> *md_mat) {
+  auto &pkg = md_mat->GetMeshPointer()->packages.Get("resistivity");
+  if (!pkg->Param<bool>("anisotropic")) return false;
+  for (const auto &ib : {md_mat->GetBoundsI(IndexDomain::interior),
+                         md_mat->GetBoundsJ(IndexDomain::interior),
+                         md_mat->GetBoundsK(IndexDomain::interior)}) {
+    if (ib.e == ib.s && ib.s > 0) return false;
+  }
+  return true;
+}
+
+//! The EMF of A, eta curl md, in the edge fluxes of md. With the braginskii model, every
+//! grid with blocks of more than one cell adds the anisotropic correction, with the
+//! restricted Deta_aniso on the multigrid levels.
 TaskStatus SetResistiveOperatorEMF(std::shared_ptr<MeshData<Real>> &md_mat,
                                    std::shared_ptr<MeshData<Real>> &md) {
   SetResistiveEMF<false, rbfield, rbfield>(md.get(), md.get(), md_mat.get());
-  auto &pkg = md->GetMeshPointer()->packages.Get("resistivity");
-  if (pkg->Param<bool>("anisotropic") && !md_mat->grid.IsMultigrid()) {
+  if (AnisotropicGrid(md_mat.get())) {
     SetAnisoCellEMF<rbfield>(md.get(), md_mat.get());
     AddAnisoEMF<rbfield>(md_mat.get(), md.get());
   }
@@ -535,16 +547,19 @@ void AddAnisoOhmicHeating(MeshData<Real> *md, MeshData<Real> *dudt) {
       idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
         auto &coords = v.GetCoordinates(b);
         auto pv = RiotLoop::make_pack_view(idx_range, v);
-        auto pdv = RiotLoop::make_pack_view(idx_range, dv);
+        auto qe = RiotLoop::make_var_view(idx_range, dv, TE::CC, eint());
         RiotLoop::inner(idx_range, [&](const auto c) {
           const Index3 cc(idx_range.GetKJI(c));
-          const Real j0 = CellCurrent<0, bf>(coords, cc, pv, c, d2, d3);
-          const Real j1 = CellCurrent<1, bf>(coords, cc, pv, c, d3, d1);
-          const Real j2 = CellCurrent<2, bf>(coords, cc, pv, c, d1, d2);
-          pdv(eint(), c) +=
-              pv(w(0), c) * j0 * j0 + pv(w(1), c) * j1 * j1 + pv(w(2), c) * j2 * j2 +
-              2.0 *
-                  (pv(w(3), c) * j1 * j2 + pv(w(4), c) * j2 * j0 + pv(w(5), c) * j0 * j1);
+          const Real j[3] = {CellCurrent<0, bf>(coords, cc, pv, c, d2, d3),
+                             CellCurrent<1, bf>(coords, cc, pv, c, d3, d1),
+                             CellCurrent<2, bf>(coords, cc, pv, c, d1, d2)};
+          Real q = 0.0;
+          for (int m = 0; m < 3; ++m) {
+            for (int n = 0; n < 3; ++n) {
+              q += pv(w(Voigt(m, n)), c) * j[m] * j[n];
+            }
+          }
+          qe(c) += q;
         });
       });
 }
@@ -730,6 +745,40 @@ void SetResistiveDiagonalDir(MeshData<Real> *md, const Pack_t &v, const PackEta_
       });
 }
 
+//! Add dt times the Jacobi diagonal (W_qq / dx_p^2 + W_pp / dx_q^2) / 4 of the
+//! anisotropic correction curl^T P^T W P curl to the F_d faces, exact on a uniform grid
+//! with W = Deta_aniso the mean of the two cells of the face in place of that of the
+//! cells the cell current of the face reaches, and without the terms of collapsed
+//! directions
+template <int d, typename Pack_t, typename PackW_t>
+void AddAnisoDiagonalDir(MeshData<Real> *md, const Pack_t &v, const PackW_t &vw,
+                         const Real dt) {
+  using w = ccbulk::Deta_aniso;
+  constexpr int p = (d + 1) % 3;
+  constexpr int q = (d + 2) % 3;
+  constexpr TE te = FaceTE(d);
+  using lt = RiotUtils::LoopType<LoopConstraint::DifferentMemSpaces>;
+  auto idx_space =
+      lt::GetIndexSpace(IndexDomain::interior, 0, v.GetNBlocks(), md, te, TE::CC);
+  const auto dd = idx_space.GetDelta(Dir(d));
+  const Real p_active = !RiotUtils::IsZeroOffset(idx_space.GetDelta(Dir(p)));
+  const Real q_active = !RiotUtils::IsZeroOffset(idx_space.GetDelta(Dir(q)));
+  RiotLoop::outer(
+      idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
+        auto &coords = vw.GetCoordinates(b);
+        auto diag = RiotLoop::make_var_view(idx_range, v, te, rbfield());
+        auto wpp = RiotLoop::make_var_view(idx_range, vw, TE::CC, w(Voigt(p, p)));
+        auto wqq = RiotLoop::make_var_view(idx_range, vw, TE::CC, w(Voigt(q, q)));
+        const Real idx2_p = p_active / SQR(coords.template Dxf<p + 1>(0, 0, 0));
+        const Real idx2_q = q_active / SQR(coords.template Dxf<q + 1>(0, 0, 0));
+        RiotLoop::inner(idx_range, [&](const auto f) {
+          const Real w_pp = 0.5 * (wpp(f) + wpp(f - dd));
+          const Real w_qq = 0.5 * (wqq(f) + wqq(f - dd));
+          diag(f) += dt * 0.25 * (w_qq * idx2_p + w_pp * idx2_q);
+        });
+      });
+}
+
 //----------------------------------------------------------------------------------------
 // Copy between face fields
 
@@ -798,6 +847,12 @@ TaskStatus ResistiveEquation::SetDiagonal(std::shared_ptr<MeshData<Real>> &md_ma
   SetResistiveDiagonalDir<0>(md, v, veta, dt);
   SetResistiveDiagonalDir<1>(md, v, veta, dt);
   SetResistiveDiagonalDir<2>(md, v, veta, dt);
+  if (AnisotropicGrid(md_mat.get())) {
+    auto vw = riot::MakePack<ccbulk::Deta_aniso>(md_mat.get());
+    AddAnisoDiagonalDir<0>(md, v, vw, dt);
+    AddAnisoDiagonalDir<1>(md, v, vw, dt);
+    AddAnisoDiagonalDir<2>(md, v, vw, dt);
+  }
   return TaskStatus::complete;
 }
 
