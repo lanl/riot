@@ -1312,6 +1312,156 @@ TaskStatus SetPeltierCellFlux(MeshData<Real> *md) {
 }
 
 //----------------------------------------------------------------------------------------
+// Righi-Leduc heat flux
+//
+// The cross-field heat flux -kappa_wedge bhat x grad T_e of the braginskii conductivity
+// is curl(T_e w) - T_e curl w with w = kappa_wedge bhat, so it has the divergence of the
+// advective flux T_e u of u = -curl w, which carries heat along bhat x grad kappa_wedge.
+// w on the edges is the volume weighted mean of the cells sharing them, corrected at
+// fine-coarse boundaries like an EMF, so u on the faces, its discrete curl, has no
+// discrete divergence on any level, and a uniform T_e is unchanged to round-off. T_e is
+// that of the start of the step, upwinded, so the flux is explicit, stable for
+// dt sum_f |u_f| A_f / (2 V rho c_ve) <= 1 (the timestep limit of the package), the
+// outflow of the cell. The divergence-free part curl(T_e w) is left out, which changes
+// the flux through the boundary of a non-periodic domain.
+
+//----------------------------------------------------------------------------------------
+//! \fn  TaskStatus GeneralizedOhm::SetRighiLeducEdges
+//! \brief The edge w of the cell righi_leduc of md in the edge fluxes of
+//!        righi_leduc_velocity of md, to be corrected at fine-coarse boundaries
+TaskStatus SetRighiLeducEdges(MeshData<Real> *md) {
+  namespace cv = ConductionVars;
+  CellToEdgeEMF<false, cv::righi_leduc, cv::righi_leduc_velocity>(md, md);
+  return TaskStatus::complete;
+}
+
+namespace {
+//! u = -(curl w)_d on the F_d faces, with w the edge fluxes of righi_leduc_velocity
+template <int d, typename Pack_t>
+void SetRighiLeducVelocityDir(MeshData<Real> *md, const Pack_t &v) {
+  constexpr int p = (d + 1) % 3;
+  constexpr int q = (d + 2) % 3;
+  constexpr TE te = FaceTE(d);
+  using u_t = ConductionVars::righi_leduc_velocity;
+  using lt = RiotUtils::LoopType<LoopConstraint::NoGhost>;
+  auto idx_space =
+      lt::GetIndexSpace(IndexDomain::interior, 0, v.GetNBlocks(), md, te, TE::NN);
+  const auto dp = idx_space.GetDelta(Dir(p));
+  const auto dq = idx_space.GetDelta(Dir(q));
+  RiotLoop::outer(
+      idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
+        auto &coords = v.GetCoordinates(b);
+        auto u = RiotLoop::make_var_view(idx_range, v, te, u_t());
+        auto fv = RiotLoop::make_flux_pack_view(idx_range, v);
+        RiotLoop::inner(idx_range, [&](const auto f) {
+          u(f) = -DiscreteOperators::Curl<d, u_t>(coords, Index3(idx_range.GetKJI(f)), fv,
+                                                  f, dp, dq);
+        });
+      });
+}
+} // namespace
+
+//----------------------------------------------------------------------------------------
+//! \fn  TaskStatus GeneralizedOhm::SetRighiLeducVelocity
+//! \brief righi_leduc_velocity u = -curl w on the faces of md, with w its edge fluxes
+//!        (SetRighiLeducEdges)
+TaskStatus SetRighiLeducVelocity(MeshData<Real> *md) {
+  using parthenon::PDOpt;
+  auto v = riot::MakePack<ConductionVars::righi_leduc_velocity>(
+      md, std::vector<int>{}, std::set<PDOpt>{PDOpt::WithFluxes});
+  if (v.GetNBlocks() == 0) return TaskStatus::complete;
+  SetRighiLeducVelocityDir<0>(md, v);
+  SetRighiLeducVelocityDir<1>(md, v);
+  SetRighiLeducVelocityDir<2>(md, v);
+  return TaskStatus::complete;
+}
+
+namespace {
+//! Add T_e u_d, with T_e of the cell upwind of the F_d face, to the F_d fluxes of delta
+template <int d, typename Pack_t, typename PackOut_t>
+void AddRighiLeducFluxesDir(MeshData<Real> *md, const Pack_t &v, const PackOut_t &vout) {
+  constexpr TE te = FaceTE(d);
+  using tele = ConductionVars::temperature_old;
+  using lt = RiotUtils::LoopType<LoopConstraint::DifferentMemSpaces>;
+  auto idx_space =
+      lt::GetIndexSpace(IndexDomain::interior, 0, v.GetNBlocks(), md, te, TE::CC);
+  const auto dd = idx_space.GetDelta(Dir(d));
+  RiotLoop::outer(
+      idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
+        auto u = RiotLoop::make_var_view(idx_range, v, te,
+                                         ConductionVars::righi_leduc_velocity());
+        auto t = RiotLoop::make_var_view(idx_range, v, TE::CC, tele());
+        RiotLoop::inner(idx_range, [&](const auto f) {
+          const Index3 c(idx_range.GetKJI(f));
+          vout.flux(b, Dir(d), ConductionVars::delta(), c.k, c.j, c.i) +=
+              u(f) * (u(f) > 0.0 ? t(f - dd) : t(f));
+        });
+      });
+}
+} // namespace
+
+//----------------------------------------------------------------------------------------
+//! \fn  TaskStatus GeneralizedOhm::AddRighiLeducFluxes
+//! \brief Add the Righi-Leduc heat flux T_e u (see above), with righi_leduc_velocity u
+//!        (from righi_leduc = dt kappa_wedge bhat) and T_e = temperature_old of md, to
+//!        the fluxes of delta of md_rhs
+TaskStatus AddRighiLeducFluxes(MeshData<Real> *md, MeshData<Real> *md_rhs) {
+  using parthenon::PDOpt;
+  namespace cv = ConductionVars;
+  auto v = riot::MakePack<cv::temperature_old, cv::righi_leduc_velocity>(md);
+  auto vout = riot::MakePack<cv::delta>(md_rhs, std::vector<int>{},
+                                        std::set<PDOpt>{PDOpt::WithFluxes});
+  if (v.GetNBlocks() == 0) return TaskStatus::complete;
+  const int ndim = md->GetMeshPointer()->ndim;
+  AddRighiLeducFluxesDir<0>(md, v, vout);
+  if (ndim > 1) AddRighiLeducFluxesDir<1>(md, v, vout);
+  if (ndim > 2) AddRighiLeducFluxesDir<2>(md, v, vout);
+  return TaskStatus::complete;
+}
+
+namespace {
+//! sum |u_d| A_d over the two F_d faces of cell c of block b
+template <int d, typename Coords_t, typename Pack_t>
+KOKKOS_FORCEINLINE_FUNCTION Real RighiLeducOutflowDir(const Coords_t &coords,
+                                                      const Pack_t &v, const int b,
+                                                      const Index3 &c) {
+  constexpr TE te = FaceTE(d);
+  using u_t = ConductionVars::righi_leduc_velocity;
+  const Index3 cd = c + Index3(d == 2, d == 1, d == 0);
+  return std::abs(v(b, te, u_t(), c.k, c.j, c.i)) * Measure<te>(coords, c) +
+         std::abs(v(b, te, u_t(), cd.k, cd.j, cd.i)) * Measure<te>(coords, cd);
+}
+} // namespace
+
+//----------------------------------------------------------------------------------------
+//! \fn  Real GeneralizedOhm::RighiLeducAdvectionTime
+//! \brief min over the cells of 2 V rho c_ve / sum_f |u_f| A_f, with
+//!        righi_leduc_velocity u (per unit time) and rho c_ve = diag_loc of md, the time
+//!        in which the Righi-Leduc flux carries the heat of a cell out of it
+Real RighiLeducAdvectionTime(MeshData<Real> *md) {
+  namespace cv = ConductionVars;
+  auto v = riot::MakePack<cv::righi_leduc_velocity, cv::diag_loc>(md);
+  const int ndim = md->GetMeshPointer()->ndim;
+  using rt = RiotUtils::ReductionType<Kokkos::Min<Real>>;
+  auto idx_space =
+      rt::GetIndexSpace(IndexDomain::interior, 0, v.GetNBlocks(), md, TE::CC);
+  return RiotLoop::outer_reduce(
+      idx_space, KOKKOS_LAMBDA(const rt::idx_range_t &idx_range, const int b) {
+        auto &coords = v.GetCoordinates(b);
+        RiotLoop::inner_reduce(idx_range, [&](const auto idx, Real &ltime) {
+          const auto [k, j, i] = idx_range.GetKJI(idx);
+          const Index3 c(k, j, i);
+          Real outflow = RighiLeducOutflowDir<0>(coords, v, b, c);
+          if (ndim > 1) outflow += RighiLeducOutflowDir<1>(coords, v, b, c);
+          if (ndim > 2) outflow += RighiLeducOutflowDir<2>(coords, v, b, c);
+          const Real time =
+              2.0 * Measure<TE::CC>(coords, c) * v(b, cv::diag_loc(), k, j, i) / outflow;
+          ltime = std::min(ltime, outflow > 0.0 ? time : ltime);
+        });
+      });
+}
+
+//----------------------------------------------------------------------------------------
 //! \fn  void GeneralizedOhm::SetNernstCellVelocity
 //! \brief Set the Nernst velocity u_N = -nu (g - bhat (bhat . g)), with nu from
 //!        FillResistivity, g the centred gradient of T_e of the Seebeck EMF and bhat the

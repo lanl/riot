@@ -535,6 +535,41 @@ evaluated at each iterate of :math:`T_e` and lagged in the Jacobian like the
 rest of the Peltier flux, and both energies are updated by its divergence. It
 has no time step limit of its own.
 
+Righi–Leduc Effect
+~~~~~~~~~~~~~~~~~~
+
+``righi_leduc = true`` adds the cross-field part of the electron heat flux,
+
+.. math::
+
+     \vec{q}_{RL} = -\kappa_\wedge\,\hat{b}\times\nabla T_e
+     = \nabla\times(T_e\vec{w}) + T_e\vec{u}, \qquad
+     \vec{w} = \kappa_\wedge\hat{b}, \qquad \vec{u} = -\nabla\times\vec{w},
+
+which is perpendicular to both the field and the temperature gradient, so it
+produces no entropy. :math:`\kappa_\wedge` is the Spitzer–Härm
+:math:`\kappa_\parallel` times the ratio :math:`\kappa_\wedge/\kappa_\parallel`
+of Braginskii's table used for the ``braginskii`` conductivity, mixed by volume
+over the materials, and is zero at :math:`\vec{B} = 0`. It needs
+``electron_conductivity_model = braginskii``.
+
+The divergence-free part :math:`\nabla\times(T_e\vec{w})` drops out of the
+energy equation, so the flux is taken in its advective form :math:`T_e\vec{u}`:
+:math:`\vec{w}` is set in the cells (``gol::righi_leduc``) from
+:math:`\vec{B}^{n+1}` and :math:`T_e^n` at the start of the conduction step,
+averaged to the edges like the anisotropic resistive EMF and corrected at
+fine–coarse boundaries like an EMF, and :math:`\vec{u}` on the faces
+(``gol::righi_leduc_velocity``) is its discrete curl, which has no discrete
+divergence on any level, so a uniform :math:`T_e` is left unchanged to
+round-off with mesh refinement too. The face flux is :math:`u_f` times
+the upwind :math:`T_e^n`, explicit and first order, and is added to the
+residual and to the final fluxes, so both energies are updated by its
+divergence and :math:`T_e` keeps within its range. The package then limits the
+time step to :math:`\Delta t \le C\min 2V\rho c_{v,e}/\sum_f |u_f| A_f`, with
+the ``cfl`` :math:`C` of the ``<hydro>`` block. Dropping the divergence-free
+part changes the flux through the boundary of a domain that is not periodic, and
+the electron heat flux limiter does not limit :math:`\kappa_\wedge`.
+
 Initial Conditions
 ------------------
 
@@ -611,7 +646,9 @@ with a mode of its own (``--case advect``) or in the plane (``--case
 oblique``), or a field on the cold half only (``--case half``). ``--length``
 and ``--free_dt`` shrink the domain until the Nernst limit sets the step.
 ``ettingshausen.py`` heats the electrons where a field mode is weakest by the
-Ettingshausen flux, at uniform temperature. Each deck takes ``--help``.
+Ettingshausen flux, at uniform temperature. ``righi_leduc.py`` carries heat
+along an electron temperature mode across a field mode by the Righi–Leduc flux
+(``--no_righi_leduc`` for a control run). Each deck takes ``--help``.
 
 Input Parameters
 ----------------
@@ -733,6 +770,10 @@ Input Parameters
      - bool
      - ``false``
      - Ettingshausen heat flux :math:`-\nu T_e\vec{B}\times\vec{J}` (requires ``thermoelectric``).
+   * - righi_leduc
+     - bool
+     - ``false``
+     - Righi–Leduc heat flux :math:`-\kappa_\wedge\hat{b}\times\nabla T_e`, with its time step limit (requires ``electron_conductivity_model = braginskii``).
    * - fractional_change_scale
      - Real
      - ``0.1``
@@ -846,3 +887,11 @@ addition to those of Chapter :ref:`chap:hydro`. ``ffbulk`` is
      - :math:`\chi k_B\beta\cdot\vec{J}`
      - 3
      - Cell, Derived, OneCopy, Vector, OperatorSplit; cell Peltier vector of the current, the Peltier flux over :math:`T_e`. ``thermoelectric`` only.
+   * - gol::righi_leduc
+     - :math:`\kappa_\wedge\hat{b}`
+     - 3
+     - Cell, Derived, OneCopy, Vector, OperatorSplit; Righi–Leduc vector :math:`\vec{w}`, at unit time step after the time step estimate. ``righi_leduc`` only.
+   * - gol::righi_leduc_velocity
+     - :math:`\vec{u} = -\nabla\times\vec{w}`
+     - —
+     - Face, Derived, OneCopy, WithFluxes, OperatorSplit; Righi–Leduc velocity on the faces, its edge fluxes the edge :math:`\vec{w}`. ``righi_leduc`` only.

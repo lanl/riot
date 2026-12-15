@@ -60,6 +60,10 @@ TaskStatus CopyBToResistiveSolve(MeshData<Real> *md_base, MeshData<Real> *md_u,
 TaskStatus SetSourceEMF(MeshData<Real> *md_base, MeshData<Real> *md_rhs);
 TaskStatus AddSourceRHS(MeshData<Real> *md_rhs, const Real dt);
 TaskStatus SetPeltierCellFlux(MeshData<Real> *md);
+TaskStatus SetRighiLeducEdges(MeshData<Real> *md);
+TaskStatus SetRighiLeducVelocity(MeshData<Real> *md);
+TaskStatus AddRighiLeducFluxes(MeshData<Real> *md, MeshData<Real> *md_rhs);
+Real RighiLeducAdvectionTime(MeshData<Real> *md);
 void SetNernstCellVelocity(MeshData<Real> *md, const int nghost);
 TaskStatus SetImplicitResistiveFluxes(MeshData<Real> *md_u, MeshData<Real> *md_base);
 TaskStatus UpdateResistiveEnergy(MeshData<Real> *md, const Real dt);
@@ -68,6 +72,7 @@ TaskStatus AddOhmicHeating(MeshData<Real> *md, MeshData<Real> *dudt);
 // electron_conduction.cpp
 bool InitializeElectronConduction(StateDescriptor *pkg, ParameterInput *pin);
 Real ElectronConductionTimestep(MeshData<Real> *md);
+Real RighiLeducTimestep(MeshData<Real> *md);
 Real electron_conduction_iterations(MeshData<Real> *md);
 Real electron_conduction_solver_iterations(MeshData<Real> *md);
 parthenon::TaskCollection ElectronConductionStep(Mesh *pmesh, parthenon::SimTime &tm,

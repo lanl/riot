@@ -376,6 +376,8 @@ VARIABLE_SCALAR(gol, temp_tstep_criterion, false);
 VARIABLE_VECTOR(gol, Daniso, false, 6);
 VARIABLE_VECTOR(gol, aniso_flux, false, 3);
 VARIABLE_VECTOR(gol, peltier, false, 3);
+VARIABLE_VECTOR(gol, righi_leduc, false, 3);
+VARIABLE_FACE(gol, righi_leduc_velocity, false);
 } // namespace ConductionVars
 } // namespace GeneralizedOhm
 

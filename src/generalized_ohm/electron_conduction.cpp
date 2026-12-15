@@ -86,8 +86,11 @@ Conductivity ConductivityFromString(const std::string &model) {
 //!        the cell field, is zero at B = 0, where r = 1. With newton, dDcell_dT is the
 //!        derivative of Dcell, d ln kappa_perp / d ln T_e = 5/2 + 3/2 d ln r / d ln x_e
 //!        with x_e ~ T_e^3/2 (neglecting the Coulomb logarithm and the ionization). The
-//!        derivatives of W are left out of the Jacobian.
-template <bool newton>
+//!        derivatives of W are left out of the Jacobian. With wedge, also righi_leduc =
+//!        dt kappa_wedge bhat, with kappa_wedge = kappa_par r_wedge and r_wedge the ratio
+//!        of the cross-field to the parallel conductivity of
+//!        BraginskiiElectronConductivity, for the Righi-Leduc heat flux.
+template <bool newton, bool wedge>
 void BraginskiiCellConduction(MeshData<Real> *md, const Real dt) {
   using TE = parthenon::TopologicalElement;
   auto pm = md->GetParentPointer();
@@ -107,7 +110,7 @@ void BraginskiiCellConduction(MeshData<Real> *md, const Real dt) {
   auto v = riot::MakePack<cm::lT_cache, cm::lr_cache, cm::rho, ccmat::rho,
                           ccbulk::electron_temperature, ccbulk::temperature,
                           cm::ionization_zbar, ccmat::volume_fraction, ccbulk::bfield,
-                          cv::Dcell, cv::dDcell_dT, cv::Daniso>(md);
+                          cv::Dcell, cv::dDcell_dT, cv::Daniso, cv::righi_leduc>(md);
   using lt = RiotUtils::LoopType<>;
   auto idx_space = lt::GetIndexSpace(IndexDomain::entire, 0, v.GetNBlocks(), md, TE::CC);
   RiotLoop::outer(
@@ -126,6 +129,16 @@ void BraginskiiCellConduction(MeshData<Real> *md, const Real dt) {
             return d_perp;
           }
         }();
+        // righi_leduc is only registered, and so only viewed, with wedge. The sum of dt
+        // kappa_wedge goes in its first component.
+        auto righi_leduc_view = [&](const int n) {
+          if constexpr (wedge) {
+            return RiotLoop::make_var_view(idx_range, v, cv::righi_leduc(n));
+          } else {
+            return d_perp;
+          }
+        };
+        [[maybe_unused]] auto d_wedge = righi_leduc_view(0);
         auto tele = RiotLoop::make_var_view(idx_range, v, ccbulk::electron_temperature());
         auto tion = RiotLoop::make_var_view(idx_range, v, ccbulk::temperature());
         auto bx = RiotLoop::make_var_view(idx_range, v, ccbulk::bfield(0));
@@ -157,6 +170,10 @@ void BraginskiiCellConduction(MeshData<Real> *md, const Real dt) {
             const Real d = d_par * ratio.perp / ratio.par;
             d_perp(kji) = (m == 0) ? d : d_perp(kji) + d;
             d_aniso(kji) = (m == 0) ? d_par - d : d_aniso(kji) + d_par - d;
+            if constexpr (wedge) {
+              const Real dw = d_par * ratio.wedge / ratio.par;
+              d_wedge(kji) = (m == 0) ? dw : d_wedge(kji) + dw;
+            }
             if constexpr (newton) {
               const Real dd =
                   d *
@@ -184,6 +201,17 @@ void BraginskiiCellConduction(MeshData<Real> *md, const Real dt) {
           w4(kji) = scale * b[2] * b[0];
           w5(kji) = scale * b[0] * b[1];
         });
+        if constexpr (wedge) {
+          auto wy = righi_leduc_view(1);
+          auto wz = righi_leduc_view(2);
+          RiotLoop::inner(idx_range, [&](const auto kji) {
+            const Real bmag = std::sqrt(SQR(bx(kji)) + SQR(by(kji)) + SQR(bz(kji)));
+            const Real scale = bmag > 0.0 ? d_wedge(kji) / bmag : 0.0;
+            d_wedge(kji) = scale * bx(kji);
+            wy(kji) = scale * by(kji);
+            wz(kji) = scale * bz(kji);
+          });
+        }
       });
 }
 
@@ -197,9 +225,9 @@ void CellConduction(MeshData<Real> *md, const Real dt) {
   const Real kappa0 = pkg->Param<Real>("electron_conductivity");
   if constexpr (model == Conductivity::Braginskii) {
     if (pkg->Param<bool>("electron_conduction_newton")) {
-      BraginskiiCellConduction<true>(md, dt);
+      BraginskiiCellConduction<true, false>(md, dt);
     } else {
-      BraginskiiCellConduction<false>(md, dt);
+      BraginskiiCellConduction<false, false>(md, dt);
     }
   } else if constexpr (model == Conductivity::Spitzer) {
     auto &ion_pkg = pm->packages.Get("ionization");
@@ -452,9 +480,10 @@ TaskStatus StoreTemperature(MeshData<Real> *md) {
 
 //----------------------------------------------------------------------------------------
 //! \brief The heat capacity sum_m f_m rho_m c_ve,m at the iterate T_e in diag_loc of
-//!        md_out, and the local part of the residual, sum_m f_m rho_m (e_m(T_e) -
-//!        e_m(T_e^n)), in delta of md_rhs, with T_e^n from temperature_old
-TaskStatus SetLocal(MeshData<Real> *md, MeshData<Real> *md_out, MeshData<Real> *md_rhs) {
+//!        md_out and, with residual, the local part of the residual, sum_m f_m rho_m
+//!        (e_m(T_e) - e_m(T_e^n)), in delta of md_rhs, with T_e^n from temperature_old
+template <bool residual>
+void LocalTerms(MeshData<Real> *md, MeshData<Real> *md_out, MeshData<Real> *md_rhs) {
   auto pm = md->GetParentPointer();
   auto &materials = pm->packages.Get("materials");
   const auto &electron_eos = materials->Param<RiotEOS::EOS_Array_t>("d.d.electron_EOS");
@@ -489,16 +518,31 @@ TaskStatus SetLocal(MeshData<Real> *md, MeshData<Real> *md_out, MeshData<Real> *
             const Real fvm = v(b, ccmat::volume_fraction(m), k, j, i);
             rhocve_sum += rhom * fvm *
                           eose.SpecificHeatFromDensityTemperature(rhom, tele, lambda[m]);
-            de_sum +=
-                rhom * fvm *
-                (eose.InternalEnergyFromDensityTemperature(rhom, tele, lambda[m]) -
-                 eose.InternalEnergyFromDensityTemperature(rhom, tele_old, lambda[m]));
+            if constexpr (residual) {
+              de_sum +=
+                  rhom * fvm *
+                  (eose.InternalEnergyFromDensityTemperature(rhom, tele, lambda[m]) -
+                   eose.InternalEnergyFromDensityTemperature(rhom, tele_old, lambda[m]));
+            }
           }
           v_out(b, cv::diag_loc(), k, j, i) = rhocve_sum;
-          v_rhs(b, cv::delta(), k, j, i) = de_sum;
+          if constexpr (residual) v_rhs(b, cv::delta(), k, j, i) = de_sum;
         });
       });
+}
+
+TaskStatus SetLocal(MeshData<Real> *md, MeshData<Real> *md_out, MeshData<Real> *md_rhs) {
+  LocalTerms<true>(md, md_out, md_rhs);
   return TaskStatus::complete;
+}
+
+//----------------------------------------------------------------------------------------
+//! \brief righi_leduc = dt kappa_wedge bhat of the current state in the cells of md, the
+//!        entire domain, and on the edges (SetRighiLeducEdges), for the Righi-Leduc heat
+//!        flux (AddRighiLeducFluxes)
+TaskStatus SetRighiLeducCoefficient(MeshData<Real> *md, const Real dt) {
+  BraginskiiCellConduction<false, true>(md, dt);
+  return SetRighiLeducEdges(md);
 }
 
 //----------------------------------------------------------------------------------------
@@ -612,7 +656,17 @@ bool InitializeElectronConduction(StateDescriptor *pkg, ParameterInput *pin) {
       pin->GetOrAddBoolean("generalized_ohm", "electron_conduction", false,
                            "Nonlinear electron heat conduction step after the B solve");
   params.Add("electron_conduction", electron_conduction);
-  if (!electron_conduction) return false;
+  // The Righi-Leduc heat flux -kappa_wedge bhat x grad T_e of the braginskii model,
+  // upwinded and explicit
+  const bool righi_leduc = pin->GetOrAddBoolean(
+      "generalized_ohm", "righi_leduc", false,
+      "Righi-Leduc effect of the braginskii conductivity: the cross-field heat flux");
+  params.Add("righi_leduc", righi_leduc);
+  if (!electron_conduction) {
+    PARTHENON_REQUIRE_THROWS(!righi_leduc, "generalized_ohm/righi_leduc needs "
+                                           "electron_conduction = true");
+    return false;
+  }
 
   PARTHENON_REQUIRE_THROWS(pin->GetOrAddBoolean("physics", "ionization", false),
                            "generalized_ohm/electron_conduction needs physics/ionization "
@@ -638,6 +692,9 @@ bool InitializeElectronConduction(StateDescriptor *pkg, ParameterInput *pin) {
                            "true");
   PARTHENON_REQUIRE_THROWS(!anisotropic || parthenon::Globals::nghost > 1,
                            "The braginskii electron conductivity needs nghost >= 2");
+  PARTHENON_REQUIRE_THROWS(!righi_leduc || anisotropic,
+                           "generalized_ohm/righi_leduc needs "
+                           "electron_conductivity_model = braginskii");
   params.Add("electron_conductivity",
              pin->GetOrAddReal("generalized_ohm", "electron_conductivity", 1.0,
                                "kappa_0 of the electron conductivity"));
@@ -725,6 +782,13 @@ bool InitializeElectronConduction(StateDescriptor *pkg, ParameterInput *pin) {
                              Metadata::Vector, OperatorSplit},
                             std::vector<int>{3});
     pkg->AddField<cv::aniso_flux>(m_aniso);
+    if (righi_leduc) {
+      pkg->AddField<cv::righi_leduc>(m_aniso);
+      // The Righi-Leduc velocity, whose edge fluxes hold the edge w
+      pkg->AddField<cv::righi_leduc_velocity>(
+          Metadata({Metadata::Face, Metadata::Derived, Metadata::OneCopy,
+                    Metadata::WithFluxes, OperatorSplit}));
+    }
   }
   // The Peltier flux of the thermoelectric coupling (InitializeResistivity checks the
   // requirements)
@@ -794,6 +858,18 @@ Real ElectronConductionTimestep(MeshData<Real> *md) {
 }
 
 //----------------------------------------------------------------------------------------
+//! \fn  Real GeneralizedOhm::RighiLeducTimestep
+//! \brief The time in which the Righi-Leduc flux of the current state carries the heat of
+//!        a cell out of it (RighiLeducAdvectionTime), the limit of its explicit step
+Real RighiLeducTimestep(MeshData<Real> *md) {
+  // The edge w uncorrected at fine-coarse boundaries, enough for the estimate
+  SetRighiLeducCoefficient(md, 1.0);
+  SetRighiLeducVelocity(md);
+  LocalTerms<false>(md, md, md);
+  return RighiLeducAdvectionTime(md);
+}
+
+//----------------------------------------------------------------------------------------
 //! \fn  Real GeneralizedOhm::electron_conduction_iterations
 //! \brief Iterations of the latest electron conduction step (history output)
 Real electron_conduction_iterations(MeshData<Real> *md) {
@@ -828,6 +904,7 @@ parthenon::TaskCollection ElectronConductionStep(Mesh *pmesh, parthenon::SimTime
   const bool anisotropic =
       pkg->Param<Conductivity>("electron_conductivity_model") == Conductivity::Braginskii;
   const bool thermoelectric = pkg->Param<bool>("thermoelectric");
+  const bool righi_leduc = pkg->Param<bool>("righi_leduc");
   auto l1 = pkg->Param<std::shared_ptr<reduce_t>>("conduction_l1");
   auto solver =
       pkg->Param<std::shared_ptr<parthenon::solvers::SolverBase>>("conduction_solver");
@@ -856,6 +933,18 @@ parthenon::TaskCollection ElectronConductionStep(Mesh *pmesh, parthenon::SimTime
     auto store = tl.AddTask(none, StoreTemperature, md_base.get());
     // The Peltier flux of the current of B^{n+1}, from the resistive step
     if (thermoelectric) store = tl.AddTask(store, SetPeltierCellFlux, md_base.get());
+    // The Righi-Leduc velocity of T_e^n, of the edge w corrected at fine-coarse
+    // boundaries so that it has no divergence on any level
+    if (righi_leduc) {
+      auto &md_rl = pmesh->mesh_data.AddShallow("righi_leduc", md_base,
+                                                {cv::righi_leduc_velocity::name()});
+      auto edges = tl.AddTask(store, SetRighiLeducCoefficient, md_base.get(), dt);
+      auto start = tl.AddTask(store, parthenon::StartReceiveFluxCorrections, md_rl);
+      auto send = tl.AddTask(edges, parthenon::LoadAndSendFluxCorrections, md_rl);
+      auto recv = tl.AddTask(start, parthenon::ReceiveFluxCorrections, md_rl);
+      auto set = tl.AddTask(send | recv, parthenon::SetFluxCorrections, md_rl);
+      store = tl.AddTask(set, SetRighiLeducVelocity, md_base.get());
+    }
     auto [itl, iterate] = tl.AddSublist(store, {1, iterations});
     {
       auto passes = std::make_shared<int>(0);
@@ -877,6 +966,9 @@ parthenon::TaskCollection ElectronConductionStep(Mesh *pmesh, parthenon::SimTime
       }
       if (thermoelectric) {
         flux = itl.AddTask(flux, AddPeltierFluxes, md.get(), md_rhs.get(), dt);
+      }
+      if (righi_leduc) {
+        flux = itl.AddTask(flux, AddRighiLeducFluxes, md_base.get(), md_rhs.get());
       }
       auto rhs =
           Ionization::AddFluxContribution<cv::delta>(itl, flux | local, md, md_rhs);
@@ -928,6 +1020,9 @@ parthenon::TaskCollection ElectronConductionStep(Mesh *pmesh, parthenon::SimTime
     }
     if (thermoelectric) {
       flux = tl.AddTask(flux, AddPeltierFluxes, md.get(), md_rhs.get(), dt);
+    }
+    if (righi_leduc) {
+      flux = tl.AddTask(flux, AddRighiLeducFluxes, md_base.get(), md_rhs.get());
     }
     auto zero = tl.AddTask(
         flux, parthenon::solvers::utils::SetToZero<parthenon::TypeList<cv::delta>>,

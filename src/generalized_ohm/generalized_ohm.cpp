@@ -361,7 +361,9 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
 //!        braginskii model eta is the largest eigenvalue D_perp of the tensor, D_par plus
 //!        half the trace of its anisotropic part. With electron conduction, the limit on
 //!        the change of T_e (ElectronConductionTimestep). With the Nernst effect, the
-//!        limit of its upwinded advection, cfl / sum_d |u_N,d| / dx_d.
+//!        limit of its upwinded advection, cfl / sum_d |u_N,d| / dx_d. With the
+//!        Righi-Leduc effect, cfl times the limit of its explicit flux
+//!        (RighiLeducTimestep).
 Real EstimateTimestepMesh(MeshData<Real> *md) {
   auto pm = md->GetParentPointer();
   auto &pkg = pm->packages.Get("generalized_ohm");
@@ -377,6 +379,10 @@ Real EstimateTimestepMesh(MeshData<Real> *md) {
   }
   if (pkg->Param<bool>("electron_conduction")) {
     dt = std::min(dt, ElectronConductionTimestep(md));
+  }
+  if (pkg->Param<bool>("righi_leduc")) {
+    dt = std::min(dt,
+                  pm->packages.Get("hydro")->Param<Real>("cfl") * RighiLeducTimestep(md));
   }
   return dt;
 }
