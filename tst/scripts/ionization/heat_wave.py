@@ -1,0 +1,176 @@
+# ========================================================================================
+#  (C) (or copyright) 2026. Triad National Security, LLC. All rights reserved.
+#
+#  This program was produced under U.S. Government contract 89233218CNA000001 for Los
+#  Alamos National Laboratory (LANL), which is operated by Triad National Security, LLC
+#  for the U.S. Department of Energy/National Nuclear Security Administration. All rights
+#  in the program are reserved by Triad National Security, LLC, and the U.S. Department
+#  of Energy/National Nuclear Security Administration. The Government is granted for
+#  itself and others acting on its behalf a nonexclusive, paid-up, irrevocable worldwide
+#  license in this material to reproduce, prepare derivative works, distribute copies to
+#  the public, perform publicly and display publicly, and to permit others to do so.
+# ========================================================================================
+# This file was made in part with generative AI.
+
+#
+# Regression test for the nonlinear electron conduction step
+# (ionization/electron_conduction_iterations > 0): the planar Zel'dovich heat wave of
+# kappa ~ T^5/2, in 10 steps of about 450 explicit diffusion times each. The converged
+# nonlinear step must track the self-similar solution (L1 error and front position),
+# where the linearized step, with kappa frozen at T^n, stalls the front. A single
+# iteration must reproduce the linearized step to the solver tolerance, and the
+# electron and total energies must be conserved to round-off whether or not the
+# iterations converge (the energies are updated by the divergence of the heat flux). The
+# iterations of each step, from the history, are bounded, and the error decreases with
+# the step.
+
+# Modules
+import logging
+import os
+import sys
+import numpy as np
+import scripts.utils.riot as riot
+
+sys.path.insert(
+    0,
+    "../external/parthenon/scripts/python/packages/parthenon_tools/parthenon_tools",
+)
+from phdf import phdf
+
+sys.path[:0] = [riot.riot_input_path, riot.singularity_path, "../inputs/ionization"]
+from heat_wave import solution, start_time
+
+logger = logging.getLogger("riot" + __name__[7:])  # set logger name
+
+nranks = 1
+XF0 = 0.3
+TFLOOR = 1.0e-3
+# (problem_id, generator arguments)
+RUNS = [
+    ("heat_wave_linear", ["--iterations", "0"]),
+    ("heat_wave_one", ["--iterations", "1"]),
+    ("heat_wave", ["--iterations", "60"]),
+    ("heat_wave_20", ["--iterations", "60", "--nsteps", "20"]),
+    ("heat_wave_loose", ["--iterations", "3", "--tol", "1.0e-2"]),
+]
+# Max L1 error of the converged runs over the L1 norm of the solution, measured 0.0246
+# (10 steps) and 0.0140 (20 steps), and min of the linearized run, measured 0.309
+MAX_L1 = {"heat_wave": 0.03, "heat_wave_20": 0.017}
+MIN_L1_LINEAR = 0.2
+# Max |T_one - T_linear| / T_c, measured 1.9e-13
+MAX_ONE_DIFF = 1.0e-10
+# Max relative change of the electron and total energies, measured 3.6e-16
+MAX_ENERGY_ERR = 1.0e-14
+# Max nonlinear iterations of a step, measured 35 (10 steps) and 30 (20 steps), below the
+# limit of 60, so the runs converge
+MAX_ITERS = {"heat_wave": 40, "heat_wave_20": 35}
+
+
+def run_one(problem_id, generator_args):
+    logger.debug("Generating input " + __name__ + " " + problem_id)
+    riot.generate("ionization/heat_wave.py", generator_args)
+    # Parthenon appends to an existing history file, so remove one left by a previous
+    # run in a reused build directory
+    hst = "build/src/" + problem_id + ".out0.hst"
+    if os.path.exists(hst):
+        os.remove(hst)
+    logger.debug("Runnning test " + __name__ + " " + problem_id)
+    riot.mpirun(
+        nranks, "ionization/heat_wave.rin", ["parthenon/job/problem_id=" + problem_id]
+    )
+
+
+# Run riot
+def run(**kwargs):
+    for problem_id, generator_args in RUNS:
+        run_one(problem_id, generator_args)
+
+
+def front(x, temp):
+    """Outermost cell center above a tenth of the peak"""
+    return np.abs(x[temp > 0.1 * temp.max()]).max()
+
+
+# Analyze outputs
+def analyze():
+    logger.debug("Analyzing test " + __name__)
+    analyze_status = True
+    final = {}
+    for problem_id, args in RUNS:
+        base = "build/src/" + problem_id + ".out1."
+        data0 = phdf(base + "00000.phdf")
+        data = phdf(base + "final.phdf")
+        x = data.x.ravel()
+        temp = data.Get("c.c.bulk.electron_temperature").ravel()
+        final[problem_id] = temp
+        if np.isnan(temp).any():
+            logger.warning(problem_id + ": NaN encountered")
+            analyze_status = False
+            continue
+
+        # Uniform cells, so the totals are the sums over the cells. The linearized step
+        # updates the energies by rho c_ve delta, conservative only to the solver
+        # tolerance (measured 3e-13).
+        checked = ["electron_internal_energy", "total_material_energy"]
+        for var in [] if problem_id == "heat_wave_linear" else checked:
+            e0 = data0.Get("c.c.bulk." + var).sum()
+            de = abs(data.Get("c.c.bulk." + var).sum() - e0) / e0
+            logger.debug("{0}: {1} change {2:g}".format(problem_id, var, de))
+            if not de <= MAX_ENERGY_ERR:
+                logger.warning("{0}: {1} changed by {2:g}".format(problem_id, var, de))
+                analyze_status = False
+
+        exact = solution(x, start_time(XF0) + data.Time, XF0, TFLOOR)
+        l1 = np.abs(temp - exact).sum() / exact.sum()
+        logger.debug(
+            "{0}: L1 error {1:g}, front {2:g} (exact {3:g})".format(
+                problem_id, l1, front(x, temp), front(x, exact)
+            )
+        )
+        if problem_id in MAX_L1:
+            dx = x[1] - x[0]
+            if not l1 <= MAX_L1[problem_id]:
+                logger.warning(
+                    "{0}: L1 error {1:g} > {2:g}".format(
+                        problem_id, l1, MAX_L1[problem_id]
+                    )
+                )
+                analyze_status = False
+            if not abs(front(x, temp) - front(x, exact)) <= 1.01 * dx:
+                logger.warning(
+                    "{0}: front {1:g}, exact {2:g}".format(
+                        problem_id, front(x, temp), front(x, exact)
+                    )
+                )
+                analyze_status = False
+        if problem_id == "heat_wave_linear" and not l1 >= MIN_L1_LINEAR:
+            logger.warning(
+                "{0}: L1 error {1:g} < {2:g}, the test no longer discriminates".format(
+                    problem_id, l1, MIN_L1_LINEAR
+                )
+            )
+            analyze_status = False
+
+        # time, dt, cycle, nbtotal, electron_conduction_iterations
+        if problem_id in MAX_ITERS:
+            hst = np.loadtxt("build/src/" + problem_id + ".out0.hst", ndmin=2)
+            iters = hst[1:, 4].max()
+            logger.debug("{0}: max iterations {1:g}".format(problem_id, iters))
+            if iters > MAX_ITERS[problem_id]:
+                logger.warning(
+                    "{0}: {1:g} iterations > {2:d}".format(
+                        problem_id, iters, MAX_ITERS[problem_id]
+                    )
+                )
+                analyze_status = False
+
+    diff = np.abs(final["heat_wave_one"] - final["heat_wave_linear"]).max()
+    logger.debug("One iteration - linearized step {0:g}".format(diff))
+    if not diff <= MAX_ONE_DIFF:
+        logger.warning(
+            "One iteration differs from the linearized step by {0:g} > {1:g}".format(
+                diff, MAX_ONE_DIFF
+            )
+        )
+        analyze_status = False
+    return analyze_status

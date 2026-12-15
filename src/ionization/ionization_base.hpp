@@ -21,6 +21,7 @@ enum class EntropyDirection { ToEntropy, ToEnergy };
 enum class EntropyForm { Primitive, Conserved };
 enum class ElectronThermalConductivityModel {
   Constant,
+  PowerLaw,
   SpitzerVolumeAverageArithmetic,
   SpitzerVolumeAverageHarmonic,
   SpitzerElectronNumberDensityAverage

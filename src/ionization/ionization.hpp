@@ -15,9 +15,11 @@
 // This file was made in part with generative AI.
 
 #include <memory>
+#include <vector>
 
 #include <parthenon/package.hpp>
 #include <utils/error_checking.hpp>
+#include <utils/reductions.hpp>
 
 #include <singularity-eos/closure/mixed_cell_models.hpp>
 #include <singularity-eos/eos/eos.hpp>
@@ -76,6 +78,19 @@ TaskStatus UpdateStateFromConduction(MeshData<Real> *md_base, MeshData<Real> *md
 
 template <TransportSpecies Species>
 TaskStatus SetLocal(MeshData<Real> *md, MeshData<Real> *md_out);
+
+// Nonlinear electron conduction (ionization/electron_conduction_iterations > 0)
+Real ElectronConductionIterations(MeshData<Real> *md);
+TaskStatus StoreConductionTemperature(MeshData<Real> *md);
+TaskStatus SetNonlinearConductionLocal(MeshData<Real> *md, MeshData<Real> *md_out,
+                                       MeshData<Real> *md_rhs);
+TaskStatus ApplyNonlinearConductionUpdate(MeshData<Real> *md_base, MeshData<Real> *md_u,
+                                          parthenon::AllReduce<std::vector<Real>> *l1);
+TaskStatus
+NonlinearConductionCompletion(std::shared_ptr<parthenon::AllReduce<std::vector<Real>>> l1,
+                              std::shared_ptr<int> passes, Mesh *pmesh, int partition);
+TaskStatus UpdateStateFromConductionFluxes(MeshData<Real> *md_base,
+                                           MeshData<Real> *md_rhs, const Real dt);
 
 template <class var_t, class D_t, class rhs_t>
 parthenon::TaskStatus

@@ -103,7 +103,15 @@ using a BiCGSTAB linear solve. In a mixed cell the effective conductivity is a v
                 \frac{k_B^{7/2}}{e^4\sqrt{m_e}}\,\frac{T_e^{5/2}}{\ln\Lambda},
      \qquad \alpha(\bar{Z}_m) = \frac{1}{1 + 3.3/\bar{Z}_m},
 
-and the per-material ion conductivity :math:`\kappa_{i,m}` to the Braginskii form. Either may instead be set to a constant.
+and the per-material ion conductivity :math:`\kappa_{i,m}` to the Braginskii form. Either may instead be set to a constant, and the electron conductivity to the power law :math:`\kappa_{e,m} = \kappa_0\,(T_e/T_0)^n` (``power_law``, with :math:`\kappa_0` = ``electron_conductivity``).
+
+By default the step is linearized: :math:`\kappa` and :math:`c_v` are frozen at :math:`T^n` and the energy is updated by :math:`\rho c_v\,\delta T`. With a conductivity that rises steeply with temperature, such as Spitzer–Härm, a step much longer than the explicit diffusion time then lags a heat front, which advances into cold material only at its cold conductivity. Setting ``electron_conduction_iterations`` to :math:`N > 0` instead solves the backward-Euler equation for :math:`T_e` fully nonlinearly,
+
+.. math::
+
+     \sum_m f_m \rho_m \left[e_{e,m}(T_e) - e_{e,m}(T_e^n)\right] - \Delta t\,\nabla\!\cdot\!\left(\kappa(T_e)\,\nabla T_e\right) = 0 ,
+
+by up to :math:`N` iterations of the linearized solve with :math:`\kappa` and :math:`c_v` refreshed at the latest iterate (a lagged-coefficient Jacobian, without the :math:`\partial\kappa/\partial T` terms, so convergence is linear). An update that would lower :math:`T_e` by more than 90% is applied as :math:`T_e\,e^{-\delta/T_e}`, which keeps it positive. The iterations stop when :math:`\sum|\delta|/\sum T_e` over the mesh falls below ``electron_conduction_tolerance``; otherwise the step continues from the last iterate with a warning. The energies are then updated by the divergence of the heat flux at the final iterate, so the step conserves energy to round-off whether or not it converged. One iteration reproduces the linearized step. The iterations of the latest step are in the ``electron_conduction_iterations`` history column. ``heat_wave.py`` in ``inputs/ionization`` runs the Zel'dovich heat wave of :math:`\kappa \propto T^{5/2}`; at about 450 explicit diffusion times per step, the converged step keeps the front within a cell of the self-similar solution, where the linearized step lags it by a quarter, in 16 to 35 iterations per step.
 
 Plasma Viscosity
 ~~~~~~~~~~~~~~~~
@@ -183,11 +191,27 @@ Ionization is enabled with the ``ionization`` toggle in the ``<physics>`` block 
    * - electron_conductivity_model
      - string
      - ``spitzer_volume_average_arithmetic``
-     - Electron conductivity model (Spitzer variants or ``constant``).
+     - Electron conductivity model (Spitzer variants, ``constant`` or ``power_law``).
    * - electron_conductivity
      - Real
      - ``0.0``
-     - Constant electron conductivity (if selected).
+     - Constant electron conductivity, or :math:`\kappa_0` of ``power_law``.
+   * - electron_conductivity_temperature
+     - Real
+     - ``1.0``
+     - :math:`T_0` of ``power_law``.
+   * - electron_conductivity_exponent
+     - Real
+     - ``2.5``
+     - :math:`n` of ``power_law``.
+   * - electron_conduction_iterations
+     - int
+     - ``0``
+     - Maximum nonlinear iterations of the electron conduction step; 0 for the linearized step.
+   * - electron_conduction_tolerance
+     - Real
+     - ``1e-8``
+     - Tolerance on :math:`\sum|\delta T_e|/\sum T_e` of the nonlinear iterations.
    * - ion_thermal_conduction
      - bool
      - ``false``
