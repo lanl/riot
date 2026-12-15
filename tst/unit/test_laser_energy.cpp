@@ -22,43 +22,6 @@
 using Catch::Approx;
 using parthenon::Real;
 
-namespace {
-
-Laser::LaserEnergy MakeLaserEnergy(std::vector<Real> power) {
-  std::vector<Real> time{0.0, 1.0, 2.0};
-  return Laser::LaserEnergy(time, power);
-}
-
-} // namespace
-
-TEST_CASE("Laser source rescaling preserves integrated pulse energy") {
-  const Real time = 0.0;
-  const Real dt_trial = 2.0e-9;
-  const Real dt_used = 0.25e-9;
-
-  std::vector<Laser::LaserEnergy> lasers;
-  lasers.emplace_back(MakeLaserEnergy({0.0, 1.0, 2.0}));
-
-  Real trial_energy = 0.0;
-  Real used_energy = 0.0;
-  for (const auto &laser : lasers) {
-    trial_energy += laser.GetEnergy(time, time + dt_trial);
-    used_energy += laser.GetEnergy(time, time + dt_used);
-  }
-
-  const Real scale = Laser::SourceRescaleFactor(lasers, time, dt_trial, dt_used);
-  const Real applied_energy = scale * trial_energy / dt_trial * dt_used;
-  REQUIRE(scale == Approx(0.125));
-  REQUIRE(applied_energy == Approx(used_energy));
-}
-
-TEST_CASE("Laser source rescaling is unity without timestep reduction") {
-  std::vector<Laser::LaserEnergy> lasers;
-  lasers.emplace_back(MakeLaserEnergy({1.0, 1.0, 1.0}));
-  const Real scale = Laser::SourceRescaleFactor(lasers, 0.0, 0.5e-9, 0.5e-9);
-  REQUIRE(scale == Approx(1.0));
-}
-
 TEST_CASE("Laser energy interpolation accounts for a nonzero start time") {
   std::vector<Real> shifted_time{2.0, 3.0, 4.0};
   std::vector<Real> shifted_power{1.0, 1.0, 1.0};
@@ -120,4 +83,43 @@ TEST_CASE("Implicit laser absorption approaches frozen-temperature absorption") 
       Laser::ImplicitAbsorbedEnergy(incident_energy, tau0, 100.0, 1.0e20, 1.0);
 
   CHECK(absorbed == Approx(incident_energy * (1.0 - std::exp(-tau0))));
+}
+
+TEST_CASE("Implicit laser absorption solves its equation for a small temperature rise") {
+  // The absorbed energy has to satisfy
+  //   absorbed = E (1 - exp(-tau0 (T / (T + absorbed / (C V)))^(3/2))).
+  // A small rise is solved in closed form, so check the residual across the range of
+  // optical depths and rises.
+  const Real incident_energy = 7.0;
+  const Real electron_temperature = 3.0;
+  const Real cell_volume = 1.0;
+  for (const Real tau0 : {1.0e-12, 1.0e-8, 1.0e-3, 0.1, 1.0, 3.0, 10.0, 40.0}) {
+    for (const Real rise : {1.0e-10, 1.0e-6, 1.0e-5, 1.0e-4, 1.1e-4, 1.0e-3}) {
+      // rise = E / (C V T)
+      const Real heat_capacity = incident_energy / (rise * electron_temperature);
+      const Real absorbed = Laser::ImplicitAbsorbedEnergy(
+          incident_energy, tau0, electron_temperature, heat_capacity, cell_volume);
+      const Real final_temperature =
+          electron_temperature + absorbed / (heat_capacity * cell_volume);
+      // expm1 keeps the accuracy for a small optical depth
+      const Real residual =
+          -incident_energy *
+          std::expm1(-tau0 * std::pow(electron_temperature / final_temperature, 1.5));
+      INFO("tau0 = " << tau0 << ", rise = " << rise);
+      CHECK(absorbed == Approx(residual).epsilon(1.0e-8));
+    }
+  }
+}
+
+TEST_CASE("Implicit laser absorption at a frozen temperature is accurate for any optical "
+          "depth") {
+  const Real incident_energy = 5.0;
+  // the optical depths on both sides of the point at which the series takes over
+  for (const Real tau0 : {1.0e-12, 1.0e-9, 1.0e-6, 1.0e-4, 5.0e-4, 9.99e-4, 1.0e-3,
+                          1.001e-3, 2.0e-3, 1.0e-2, 0.5}) {
+    const Real absorbed =
+        Laser::ImplicitAbsorbedEnergy(incident_energy, tau0, 100.0, 1.0e30, 1.0);
+    INFO("tau0 = " << tau0);
+    CHECK(absorbed == Approx(-incident_energy * std::expm1(-tau0)).epsilon(1.0e-12));
+  }
 }

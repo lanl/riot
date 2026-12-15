@@ -40,9 +40,6 @@ class LaserEnergy {
   Real CumulativeEnergy(const Real t) const;
 };
 
-Real SourceRescaleFactor(const std::vector<LaserEnergy> &lasers, const Real t0,
-                         const Real dt_trial, const Real dt_used);
-
 class LaserProfile {
  public:
   enum class ProfileType { flat, super_gaussian };

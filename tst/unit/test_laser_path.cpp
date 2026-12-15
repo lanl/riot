@@ -37,9 +37,10 @@
 //   * COMPOSITION: the path of a cell crossed in two successive calls adds up to the
 //     distance covered, i.e. a cell cannot "lose" length depending on where it is split.
 //
-// ParticlePusher only touches the cell through `ndim`, `xb`, and `grad_ne`, so a mock
-// cell is enough: no mesh or Kokkos device kernel is needed. The coordinate system is
-// fixed when Parthenon is configured; these tests are written for Cartesian coordinates.
+// ParticlePusher only touches the cell through `ndim`, `xb`, `min_size`, `max_node_ne`,
+// `ne`, and `grad_ne`, so a mock cell is enough: no mesh or Kokkos device kernel is
+// needed. The coordinate system is fixed when Parthenon is configured; these tests are
+// written for Cartesian coordinates.
 
 #include <array>
 #include <cmath>
@@ -73,6 +74,25 @@ struct MockCell {
            const std::array<Real, 3> &gradient)
       : ndim(ndim), xb(bounds), gradient(gradient), density0(0.0),
         interpolate_density(false) {}
+
+  // the smallest width along the directions that the problem has
+  Real min_size() const {
+    Real size = xb[1] - xb[0];
+    if (ndim > 1) size = std::min(size, xb[3] - xb[2]);
+    if (ndim > 2) size = std::min(size, xb[5] - xb[4]);
+    return size;
+  }
+
+  // the largest density at a corner of the cell, which for a density that is linear
+  // in each direction is its largest anywhere in it
+  Real max_node_ne() const {
+    Real nmax = ne(xb[0], xb[2], xb[4]);
+    for (int kk = 0; kk <= (ndim > 2); kk++)
+      for (int jj = 0; jj <= (ndim > 1); jj++)
+        for (int ii = 0; ii <= 1; ii++)
+          nmax = std::max(nmax, ne(xb[ii], xb[2 + jj], xb[4 + kk]));
+    return nmax;
+  }
 
   Real ne(const Real x, const Real y, const Real z) const {
     return density0 +

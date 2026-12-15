@@ -15,6 +15,7 @@
 #include <fstream>
 #include <limits>
 #include <memory>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -37,6 +38,7 @@
 #include "materials/materials.hpp"
 #include "mix/mix.hpp"
 #include "multiphysics/fill_shared_derived.hpp"
+#include "resistivity/resistivity.hpp"
 #include "riot_driver.hpp"
 #include "riot_utils/fpe_trap.hpp"
 #include "riot_utils/sparse_update.hpp"
@@ -112,6 +114,8 @@ RiotDriver::RiotDriver(ParameterInput *pin, ApplicationInput *app_in, Mesh *pm)
   sparse_dealloc = riot_pkg->Param<bool>("sparse_dealloc");
   use_general_pte = (do_hydro) ? mat_pkg->Param<bool>("use_general_pte") : false;
   do_mhd = (do_hydro) ? hydro_pkg->Param<bool>("do_mhd") : false;
+  do_explicit_resistivity = riot_pkg->Param<bool>("do_resistivity") &&
+                            !pm->packages.Get("resistivity")->Param<bool>("implicit");
 }
 
 //----------------------------------------------------------------------------------------
@@ -156,6 +160,14 @@ TaskListStatus RiotDriver::Step() {
       if (status != TaskListStatus::complete) return status;
       reset_dt = Laser::CheckDt(pmesh, &integrator->dt);
       tm.dt = integrator->dt;
+      if (reset_dt && parthenon::Globals::my_rank == 0) {
+        // every retry traces all of the rays again
+        std::stringstream msg;
+        msg << "The laser energy deposition limits the time step: reducing dt to "
+            << integrator->dt << " and tracing the lasers again (attempt "
+            << laser_attempt << ").";
+        PARTHENON_WARN(msg);
+      }
     } while (reset_dt);
   }
 
@@ -252,6 +264,12 @@ TaskCollection RiotDriver::RiotStepTasks() {
       auto ct_emf = none;
       if (do_mhd) {
         ct_emf = tl.AddTask(hydro_flx, Hydro::CalculateCornerEMF, mu0.get(), dt);
+        // add the resistive EMF eta J to the ideal one, and the Poynting flux eta J x B
+        // to the energy flux after the other tasks that add to it
+        if (do_explicit_resistivity) {
+          ct_emf = tl.AddTask(ct_emf | mix_flx | plasma_viscosity_flx,
+                              Resistivity::AddResistiveFluxes, mu0.get());
+        }
       }
 
       // send flux corrections
