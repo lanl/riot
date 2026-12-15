@@ -412,9 +412,10 @@ Peltier flux are
 Their work on the electrons, :math:`\vec{J}\cdot\vec{\mathcal{E}}_s -
 \nabla\!\cdot\vec{q}_\Pi = \chi k_B T_e\nabla\!\cdot(\beta\vec{J})`, is the
 Thomson heat, which vanishes for uniform :math:`\beta`. The cross-field
-:math:`\beta_\wedge` part is left out here; its Nernst EMF is the ``nernst``
-option below, and the Ettingshausen flux is not implemented. It needs the ``braginskii``
-resistivity with ``mode = implicit`` and ``electron_conduction = true``.
+:math:`\beta_\wedge` part is left out here; its Nernst EMF and Ettingshausen
+flux are the ``nernst`` and ``ettingshausen`` options below. It needs the
+``braginskii`` resistivity with ``mode = implicit`` and ``electron_conduction =
+true``.
 
 The coupling is split between the two steps. :math:`\beta` is set with
 :math:`D_\eta` at the start of the resistive step, from :math:`\vec{B}^n` and
@@ -507,6 +508,33 @@ stays at round-off. The package then limits the time step to
 :math:`C` of the ``<hydro>`` block. The electron heat flux limiter does not
 yet limit :math:`\beta_\wedge`.
 
+Ettingshausen Effect
+~~~~~~~~~~~~~~~~~~~~
+
+``ettingshausen = true`` adds the cross-field part of the Peltier heat flux,
+
+.. math::
+
+     \vec{q}_E = -\chi k_B\,T_e\,\beta_\wedge\,\hat{b}\times\vec{J}
+     = -\nu\,T_e\,\vec{B}\times\vec{J},
+
+with the :math:`\nu` of the Nernst effect. By the Onsager relations the
+Peltier coefficient is the :math:`\beta` of the thermal force, at the same
+field, so the sign of the cross-field part is that of the Nernst EMF, as in
+Braginskii's heat flux. Across a field :math:`B_z(x)`, the flux
+:math:`-\nu T_e\,\partial_x(B^2/2)\,\hat{x}` carries heat down the magnetic
+pressure gradient. The cross-field parts produce no entropy, and, unlike the
+symmetric part, the Nernst work and the Ettingshausen heating do not cancel:
+they exchange energy reversibly between the field and the electrons. It needs
+``thermoelectric = true``.
+
+:math:`\nu` is set with :math:`\beta` at the start of the resistive step, and
+the conduction step adds :math:`\nu\vec{B}\times\vec{J}` of the cell field
+and current of :math:`\vec{B}^{n+1}` to the cell Peltier flux, so the flux is
+evaluated at each iterate of :math:`T_e` and lagged in the Jacobian like the
+rest of the Peltier flux, and both energies are updated by its divergence. It
+has no time step limit of its own.
+
 Initial Conditions
 ------------------
 
@@ -582,7 +610,8 @@ effect: a uniform field across the gradient (``--case compress``), a field
 with a mode of its own (``--case advect``) or in the plane (``--case
 oblique``), or a field on the cold half only (``--case half``). ``--length``
 and ``--free_dt`` shrink the domain until the Nernst limit sets the step.
-Each deck takes ``--help``.
+``ettingshausen.py`` heats the electrons where a field mode is weakest by the
+Ettingshausen flux, at uniform temperature. Each deck takes ``--help``.
 
 Input Parameters
 ----------------
@@ -700,6 +729,10 @@ Input Parameters
      - bool
      - ``false``
      - Nernst EMF :math:`-\vec{u}_N\times\vec{B}`, with its time step limit (requires ``model = braginskii`` and ``mode = implicit``).
+   * - ettingshausen
+     - bool
+     - ``false``
+     - Ettingshausen heat flux :math:`-\nu T_e\vec{B}\times\vec{J}` (requires ``thermoelectric``).
    * - fractional_change_scale
      - Real
      - ``0.1``
@@ -792,7 +825,7 @@ addition to those of Chapter :ref:`chap:hydro`. ``ffbulk`` is
    * - ccbulk::nernst_coefficient, ccbulk::nernst_velocity
      - :math:`\nu`, :math:`\vec{u}_N`
      - 1, 3
-     - Cell, Derived, OneCopy, OperatorSplit; Nernst coefficient and cell Nernst velocity. ``nernst`` only.
+     - Cell, Derived, OneCopy, OperatorSplit; Nernst coefficient and cell Nernst velocity. The coefficient with ``nernst`` or ``ettingshausen``, the velocity with ``nernst`` only.
    * - gol::D, gol::Dcell, gol::dDcell_dT
      - :math:`\Delta t\,\kappa`
      - —, 1, 1

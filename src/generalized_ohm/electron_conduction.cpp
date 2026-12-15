@@ -393,7 +393,8 @@ TaskStatus AddAnisoRHSFluxes(MeshData<Real> *md, MeshData<Real> *md_rhs,
 
 //----------------------------------------------------------------------------------------
 //! \brief Add the Peltier heat flux of the thermoelectric coupling, dt q with q = -T_e p
-//!        and p = chi k_B beta . J (SetPeltierCellFlux), to the fluxes of delta of
+//!        and p = chi k_B beta . J (SetPeltierCellFlux, with the Ettingshausen part
+//!        nu B x J if the package has it), to the fluxes of delta of
 //!        md_rhs: -dt (V_L T_L p_L + V_R T_R p_R) / (2 A dx) on the face between cells L
 //!        and R, as the anisotropic correction (AnisoFaceFlux), whose divergence is the
 //!        adjoint of the cell gradient of the Seebeck EMF (SetSeebeckCellEMF). T_e is the

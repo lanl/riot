@@ -118,7 +118,8 @@ void FillFaceEtaDir(MeshData<Real> *md, const Pack_t &v) {
 //!        thermoelectric_perp = chi k_B beta_perp and thermoelectric_aniso = s, s s^T =
 //!        chi k_B (beta_par - beta_perp) bhat bhat. The cross-field part is left out.
 //!        With nernst (which needs anisotropic), also nernst_coefficient, the sum over
-//!        the materials of the volume fraction times (beta_wedge / x_e) k_B tau_e / m_e.
+//!        the materials of the volume fraction times (beta_wedge / x_e) k_B tau_e / m_e,
+//!        for the Nernst and Ettingshausen effects.
 template <bool anisotropic, bool thermoelectric, bool nernst>
 void FillPlasmaResistivity(MeshData<Real> *md, const IndexDomain domain) {
   namespace ccmat = cell_variables::cell_averaged::mat;
@@ -299,7 +300,7 @@ void FillCellResistivity(MeshData<Real> *md, const IndexDomain domain) {
   }
 
   const bool thermoelectric = pkg->Param<bool>("thermoelectric");
-  const bool nernst = pkg->Param<bool>("nernst");
+  const bool nernst = pkg->Param<bool>("nernst") || pkg->Param<bool>("ettingshausen");
   if (thermoelectric && nernst) {
     FillPlasmaResistivity<true, true, true>(md, domain);
   } else if (thermoelectric) {

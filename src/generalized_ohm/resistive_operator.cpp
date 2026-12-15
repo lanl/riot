@@ -1237,17 +1237,33 @@ TaskStatus AddSourceRHS(MeshData<Real> *md_rhs, const Real dt) {
 }
 
 //----------------------------------------------------------------------------------------
-//! \fn  TaskStatus GeneralizedOhm::SetPeltierCellFlux
-//! \brief Set p = chi k_B beta . J_c, with beta from FillResistivity and J_c the cell
-//!        current of the face field of md (CellCurrent), in the cells of md and one cell
-//!        beyond, so that the Peltier heat flux of the electron conduction is -T_e p
-TaskStatus SetPeltierCellFlux(MeshData<Real> *md) {
+// Peltier and Ettingshausen heat fluxes
+//
+// The Peltier flux -chi k_B T_e beta . J of the electron conduction has the beta of the
+// Seebeck and Nernst EMFs, -chi k_B beta . grad T_e (by the Onsager relations, the
+// transpose at the reversed field, which is beta). The cross-field part of beta is
+// beta_wedge bhat x, and chi k_B beta_wedge bhat = nu B, with nu the Nernst coefficient
+// (SetNernstCellVelocity), so it adds the Ettingshausen flux -nu T_e B x J. The work of
+// the symmetric part on the current and the heating of its flux cancel up to the Thomson
+// heat; the cross-field parts produce no entropy, and their work and heating do not
+// cancel.
+
+//! Set p = chi k_B beta . J_c, with beta from FillResistivity and J_c the cell current of
+//! the face field of md (CellCurrent), in the cells of md and one cell beyond. With
+//! ettingshausen, p includes the cross-field part nu B_c x J_c, with nu of the start of
+//! the resistive step and B_c the cell field of B^{n+1}.
+template <bool ettingshausen>
+void SetPeltierCellFlux(MeshData<Real> *md) {
   using bf = ffbulk::bfield;
+  using bc = ccbulk::bfield;
   using beta_perp = ccbulk::thermoelectric_perp;
   using s = ccbulk::thermoelectric_aniso;
+  using nu = ccbulk::nernst_coefficient;
   using p = ConductionVars::peltier;
-  auto v = riot::MakePack<bf, beta_perp, s, p>(md);
-  if (v.GetNBlocks() == 0) return TaskStatus::complete;
+  // nu is only registered, and the cell field only read, with the Nernst or
+  // Ettingshausen effects
+  auto v = riot::MakePack<bf, bc, beta_perp, s, nu, p>(md);
+  if (v.GetNBlocks() == 0) return;
   using lt = RiotUtils::LoopType<LoopConstraint::DifferentMemSpaces>;
   auto idx_space =
       lt::GetIndexSpace(IndexDomain::interior, 1, v.GetNBlocks(), md, TE::CC);
@@ -1267,8 +1283,31 @@ TaskStatus SetPeltierCellFlux(MeshData<Real> *md) {
           for (int d = 0; d < 3; ++d) {
             pv(p(d), c) = pv(beta_perp(), c) * j[d] + pv(s(d), c) * s_j;
           }
+          if constexpr (ettingshausen) {
+            const Real nu_c = pv(nu(), c);
+            for (int d = 0; d < 3; ++d) {
+              const int e1 = (d + 1) % 3;
+              const int e2 = (d + 2) % 3;
+              pv(p(d), c) += nu_c * (pv(bc(e1), c) * j[e2] - pv(bc(e2), c) * j[e1]);
+            }
+          }
         });
       });
+}
+
+//----------------------------------------------------------------------------------------
+//! \fn  TaskStatus GeneralizedOhm::SetPeltierCellFlux
+//! \brief Set p = chi k_B beta . J_c of the face field of md, with the Ettingshausen
+//!        part if the package has it, so that the Peltier heat flux of the electron
+//!        conduction is -T_e p
+TaskStatus SetPeltierCellFlux(MeshData<Real> *md) {
+  if (md->GetMeshPointer()
+          ->packages.Get("generalized_ohm")
+          ->Param<bool>("ettingshausen")) {
+    SetPeltierCellFlux<true>(md);
+  } else {
+    SetPeltierCellFlux<false>(md);
+  }
   return TaskStatus::complete;
 }
 

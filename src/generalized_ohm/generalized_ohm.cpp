@@ -220,6 +220,14 @@ void InitializeResistivity(StateDescriptor *pkg, ParameterInput *pin) {
   PARTHENON_REQUIRE_THROWS(
       !nernst || (anisotropic && implicit),
       "generalized_ohm/nernst needs the braginskii model and mode = implicit");
+  // The Ettingshausen heat flux, the cross-field part of the Peltier flux, with the
+  // coefficient of the Nernst effect
+  const bool ettingshausen = pin->GetOrAddBoolean(
+      "generalized_ohm", "ettingshausen", false,
+      "Ettingshausen effect of the braginskii model: the cross-field Peltier heat flux");
+  params.Add("ettingshausen", ettingshausen);
+  PARTHENON_REQUIRE_THROWS(!ettingshausen || thermoelectric,
+                           "generalized_ohm/ettingshausen needs thermoelectric = true");
   params.Add("power_law", PowerLaw{eta, rho0, alpha, eta_min, eta_max});
   params.Add("spitzer", Spitzer{eta, eta_min, eta_max});
 
@@ -266,10 +274,8 @@ void InitializeResistivity(StateDescriptor *pkg, ParameterInput *pin) {
       pkg->AddField<ccbulk::thermoelectric_aniso>(Metadata(f, std::vector<int>{3}));
       pkg->AddField<ccbulk::seebeck_emf>(Metadata(f, std::vector<int>{3}));
     }
-    if (nernst) {
-      pkg->AddField<ccbulk::nernst_coefficient>(Metadata(f));
-      pkg->AddField<ccbulk::nernst_velocity>(Metadata(f, std::vector<int>{3}));
-    }
+    if (nernst || ettingshausen) pkg->AddField<ccbulk::nernst_coefficient>(Metadata(f));
+    if (nernst) pkg->AddField<ccbulk::nernst_velocity>(Metadata(f, std::vector<int>{3}));
   }
 
   if constexpr (parthenon::IsCoord<parthenon::UniformCylindrical>()) {
@@ -335,6 +341,7 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
     params.Add("thermoelectric", false);
     params.Add("biermann", false);
     params.Add("nernst", false);
+    params.Add("ettingshausen", false);
   }
   // The resistive EMF of the hydro step
   const bool explicit_resistivity = resistivity && !params.Get<bool>("implicit");
