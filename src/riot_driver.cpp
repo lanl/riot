@@ -313,6 +313,16 @@ TaskCollection RiotDriver::RiotStepTasks() {
             none, Ionization::CalculateElectronPDVWork, mu0.get(),
             RiotUtils::GetOrAddSubsetPartition(pmesh, ion_pkg, "dudt", i).get());
         // TODO(JMM): Add heat exchange sources
+        // the Ohmic heating of the explicit EMF goes to the electrons, with the eta that
+        // AddResistiveFluxes fills
+        if (do_explicit_resistivity) {
+          auto &res_pkg = pmesh->packages.Get("resistivity");
+          ionization_source =
+              ionization_source |
+              tl.AddTask(
+                  ct_emf, Resistivity::AddOhmicHeating, mu0.get(),
+                  RiotUtils::GetOrAddSubsetPartition(pmesh, res_pkg, "dudt", i).get());
+        }
       }
 
       // receive and apply flux corrections

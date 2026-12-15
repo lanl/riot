@@ -50,6 +50,7 @@ namespace Hydro {
 
 namespace {
 namespace DiscreteOperators = RiotUtils::DiscreteOperators;
+using DiscreteOperators::CellFaceComponent;
 using DiscreteOperators::Curl;
 using DiscreteOperators::Dir;
 using DiscreteOperators::Divergence;
@@ -231,40 +232,6 @@ void UpdateFaceField(MeshData<Real> *umd, const Pack_t &v, const Pack0_t &v0,
       });
 }
 
-//----------------------------------------------------------------------------------------
-//! \brief Cell-centered value of face-field component d, interpolated linearly from the
-//!        two faces to the cell centroid (the midpoint except, e.g., for the radial
-//!        direction of curvilinear coordinates). Components in collapsed directions are
-//!        uniform across the cell and copied. This assumes an orthogonal grid, where the
-//!        normal face field of direction d is the d component of B; a non-orthogonal
-//!        (e.g. patched) mesh would need the face fluxes mapped through the metric.
-template <int d, int NDIM, typename Coords_t, typename View_t, typename Idx_t,
-          typename Off_t>
-KOKKOS_FORCEINLINE_FUNCTION Real CellBComponent(const Coords_t &coords, const int k,
-                                                const int j, const int i,
-                                                const View_t &pv, const Idx_t c,
-                                                const Off_t dd) {
-  namespace ccbulk = cell_variables::cell_averaged::bulk;
-  namespace ffbulk = face_variables::face_averaged::bulk;
-  constexpr TE te = FaceTE(d);
-  if constexpr (d < NDIM) {
-    const Real blo = pv(te, ffbulk::bfield(), c);
-    const Real bhi = pv(te, ffbulk::bfield(), c + dd);
-    if constexpr (parthenon::IsCoord<parthenon::UniformCartesian>()) {
-      return 0.5 * (blo + bhi);
-    } else {
-      constexpr auto dir = Dir(d);
-      const int n = (d == 0) ? i : ((d == 1) ? j : k);
-      const Real xlo = coords.template Xf<dir>(n);
-      const Real xhi = coords.template Xf<dir>(n + 1);
-      const Real xc = coords.template Xc<dir>(n);
-      return ((xhi - xc) * blo + (xc - xlo) * bhi) / (xhi - xlo);
-    }
-  } else {
-    return pv(te, ffbulk::bfield(), c);
-  }
-}
-
 template <int NDIM>
 void CopyFaceBToAlignedImpl(MeshData<Real> *md) {
   namespace ccbulk = cell_variables::cell_averaged::bulk;
@@ -292,6 +259,7 @@ template <int NDIM>
 void FaceToCellBImpl(MeshData<Real> *md, IndexDomain domain) {
   namespace ccbulk = cell_variables::cell_averaged::bulk;
   namespace ffbulk = face_variables::face_averaged::bulk;
+  using bf = ffbulk::bfield;
   auto v = riot::MakePack<ffbulk::bfield, ccbulk::bfield>(md);
   if (v.GetNBlocks() == 0) return;
   using lt = RiotUtils::LoopType<LoopConstraint::DifferentMemSpaces>;
@@ -304,10 +272,13 @@ void FaceToCellBImpl(MeshData<Real> *md, IndexDomain domain) {
         auto &coords = v.GetCoordinates(b);
         auto pv = RiotLoop::make_pack_view(idx_range, v);
         RiotLoop::inner(idx_range, [&](const auto c) {
-          const auto [k, j, i] = idx_range.GetKJI(c);
-          pv(ccbulk::bfield(0), c) = CellBComponent<0, NDIM>(coords, k, j, i, pv, c, d1);
-          pv(ccbulk::bfield(1), c) = CellBComponent<1, NDIM>(coords, k, j, i, pv, c, d2);
-          pv(ccbulk::bfield(2), c) = CellBComponent<2, NDIM>(coords, k, j, i, pv, c, d3);
+          const Index3 cc(idx_range.GetKJI(c));
+          pv(ccbulk::bfield(0), c) =
+              CellFaceComponent<0, NDIM, bf>(coords, cc, pv, c, d1);
+          pv(ccbulk::bfield(1), c) =
+              CellFaceComponent<1, NDIM, bf>(coords, cc, pv, c, d2);
+          pv(ccbulk::bfield(2), c) =
+              CellFaceComponent<2, NDIM, bf>(coords, cc, pv, c, d3);
         });
       });
 }

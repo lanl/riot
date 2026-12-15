@@ -194,6 +194,34 @@ TaskStatus SetResistiveOperatorEMF(std::shared_ptr<MeshData<Real>> &md_mat,
   SetResistiveEMF<false, rbfield, rbfield>(md.get(), md.get(), md_mat.get());
   return TaskStatus::complete;
 }
+
+//----------------------------------------------------------------------------------------
+// Ohmic heating
+
+//! eta_e J_e^2 of the E_n edge e of cell c, with dp and dq its transverse unit offsets
+template <int n, typename var_t, typename Coords_t, typename View_t, typename Idx_t,
+          typename Off_t>
+KOKKOS_FORCEINLINE_FUNCTION Real EdgeJE(const Coords_t &coords, const Index3 &c,
+                                        const View_t &pv, const Idx_t e, const Off_t dp,
+                                        const Off_t dq) {
+  const Real j = DiscreteOperators::DualCurl<n, var_t>(coords, c, pv, e, dp, dq);
+  return pv(EdgeTE(n), eebulk::Deta(), e) * j * j;
+}
+
+//! A quarter of the sum of eta_e J_e^2 over the four E_n edges of cell c, at offsets 0,
+//! dp, dq and dp + dq. Along collapsed directions these are the same edge.
+template <int n, typename var_t, typename Coords_t, typename View_t, typename Idx_t,
+          typename Off_t>
+KOKKOS_FORCEINLINE_FUNCTION Real EdgeOhmicHeating(const Coords_t &coords, const Index3 &c,
+                                                  const View_t &pv, const Idx_t ci,
+                                                  const Off_t dp, const Off_t dq) {
+  const Index3 op = KJI(dp);
+  const Index3 oq = KJI(dq);
+  return 0.25 * (EdgeJE<n, var_t>(coords, c, pv, ci, dp, dq) +
+                 EdgeJE<n, var_t>(coords, c + op, pv, ci + dp, dp, dq) +
+                 EdgeJE<n, var_t>(coords, c + oq, pv, ci + dq, dp, dq) +
+                 EdgeJE<n, var_t>(coords, c + op + oq, pv, ci + dp + dq, dp, dq));
+}
 } // namespace
 
 //----------------------------------------------------------------------------------------
@@ -219,12 +247,73 @@ TaskStatus SetImplicitResistiveFluxes(MeshData<Real> *md_u, MeshData<Real> *md_b
   return TaskStatus::complete;
 }
 
+namespace {
+//! \brief The energy update of UpdateResistiveEnergy that also heats the electrons with
+//!        Q_e = dE - d(B^2/2), the change of the total energy less that of the magnetic
+//!        energy of the cell field. B^n is ccbulk::bfield (set by Hydro::FaceToCellB
+//!        before the CT update) and B^{n+1} the same interpolation of the updated faces,
+//!        so the ion energy that FillSharedDerived forms, E - KE - B^2/2 - E_e, is
+//!        unchanged by the step.
+template <int NDIM>
+void UpdateResistiveEnergyElectrons(MeshData<Real> *md, const Real dt) {
+  using parthenon::PDOpt;
+  using energy = ccbulk::total_material_energy;
+  using eint = ccbulk::electron_internal_energy;
+  using bf = ffbulk::bfield;
+  using DiscreteOperators::CellFaceComponent;
+  auto v = riot::MakePack<energy, eint, bf, ccbulk::bfield>(
+      md, std::vector<int>{}, std::set<PDOpt>{PDOpt::WithFluxes});
+  if (v.GetNBlocks() == 0) return;
+  using lt = RiotUtils::LoopType<LoopConstraint::DifferentMemSpaces>;
+  auto idx_space =
+      lt::GetIndexSpace(IndexDomain::interior, 0, v.GetNBlocks(), md, TE::CC);
+  const auto d1 = idx_space.GetDelta(X1DIR);
+  const auto d2 = idx_space.GetDelta(X2DIR);
+  const auto d3 = idx_space.GetDelta(X3DIR);
+  RiotLoop::outer(
+      idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
+        auto &coords = v.GetCoordinates(b);
+        auto pv = RiotLoop::make_pack_view(idx_range, v);
+        auto fv = RiotLoop::make_flux_pack_view(idx_range, v);
+        RiotLoop::inner(idx_range, [&](const auto c) {
+          const Index3 cc(idx_range.GetKJI(c));
+          const Real de =
+              -dt * DiscreteOperators::Divergence<energy>(coords, cc, fv, c, d1, d2, d3);
+          const Real b0 = CellFaceComponent<0, NDIM, bf>(coords, cc, pv, c, d1);
+          const Real b1 = CellFaceComponent<1, NDIM, bf>(coords, cc, pv, c, d2);
+          const Real b2 = CellFaceComponent<2, NDIM, bf>(coords, cc, pv, c, d3);
+          const Real dbsq =
+              0.5 * ((SQR(b0) + SQR(b1) + SQR(b2)) -
+                     (SQR(pv(ccbulk::bfield(0), c)) + SQR(pv(ccbulk::bfield(1), c)) +
+                      SQR(pv(ccbulk::bfield(2), c))));
+          pv(energy(), c) += de;
+          pv(eint(), c) += de - dbsq;
+        });
+      });
+}
+} // namespace
+
 //----------------------------------------------------------------------------------------
 //! \fn  TaskStatus Resistivity::UpdateResistiveEnergy
-//! \brief Update the total energy with the divergence of the implicit Poynting flux
+//! \brief Update the total energy with the divergence of the implicit Poynting flux, and
+//!        with ionization deposit the Ohmic heating in the electrons
 TaskStatus UpdateResistiveEnergy(MeshData<Real> *md, const Real dt) {
   using parthenon::PDOpt;
   using energy = ccbulk::total_material_energy;
+  auto *pm = md->GetMeshPointer();
+  if (pm->packages.Get("resistivity")->Param<bool>("heat_electrons")) {
+    switch (pm->ndim) {
+    case 1:
+      UpdateResistiveEnergyElectrons<1>(md, dt);
+      break;
+    case 2:
+      UpdateResistiveEnergyElectrons<2>(md, dt);
+      break;
+    default:
+      UpdateResistiveEnergyElectrons<3>(md, dt);
+    }
+    return TaskStatus::complete;
+  }
   auto v =
       riot::MakePack<energy>(md, std::vector<int>{}, std::set<PDOpt>{PDOpt::WithFluxes});
   if (v.GetNBlocks() == 0) return TaskStatus::complete;
@@ -243,6 +332,40 @@ TaskStatus UpdateResistiveEnergy(MeshData<Real> *md, const Real dt) {
           pv(energy(), c) -=
               dt * DiscreteOperators::Divergence<energy>(
                        coords, Index3(idx_range.GetKJI(c)), fv, c, d1, d2, d3);
+        });
+      });
+  return TaskStatus::complete;
+}
+
+//----------------------------------------------------------------------------------------
+//! \fn  TaskStatus Resistivity::AddOhmicHeating
+//! \brief The Ohmic heating of the explicit EMF as an electron energy source in dudt,
+//!        sum_n 1/4 sum_e eta_e J_e^2 over the four E_n edges of each cell. Summed with
+//!        the cell volumes, this is sum_e V_e J_e E_e over the edges, the loss of the
+//!        magnetic energy of the faces, with V_e the mean volume of the four cells. Uses
+//!        the edge eta that AddResistiveFluxes fills.
+TaskStatus AddOhmicHeating(MeshData<Real> *md, MeshData<Real> *dudt) {
+  using eint = ccbulk::electron_internal_energy;
+  using bf = ffbulk::bfield;
+  auto v = riot::MakePack<bf, eebulk::Deta>(md);
+  auto dv = riot::MakePack<eint>(dudt);
+  if (v.GetNBlocks() == 0) return TaskStatus::complete;
+  using lt = RiotUtils::LoopType<LoopConstraint::DifferentMemSpaces>;
+  auto idx_space =
+      lt::GetIndexSpace(IndexDomain::interior, 0, v.GetNBlocks(), md, TE::CC);
+  const auto d1 = idx_space.GetDelta(X1DIR);
+  const auto d2 = idx_space.GetDelta(X2DIR);
+  const auto d3 = idx_space.GetDelta(X3DIR);
+  RiotLoop::outer(
+      idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
+        auto &coords = v.GetCoordinates(b);
+        auto pv = RiotLoop::make_pack_view(idx_range, v);
+        auto pdv = RiotLoop::make_pack_view(idx_range, dv);
+        RiotLoop::inner(idx_range, [&](const auto c) {
+          const Index3 cc(idx_range.GetKJI(c));
+          pdv(eint(), c) = EdgeOhmicHeating<0, bf>(coords, cc, pv, c, d2, d3) +
+                           EdgeOhmicHeating<1, bf>(coords, cc, pv, c, d3, d1) +
+                           EdgeOhmicHeating<2, bf>(coords, cc, pv, c, d1, d2);
         });
       });
   return TaskStatus::complete;

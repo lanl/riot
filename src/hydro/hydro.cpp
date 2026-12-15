@@ -86,8 +86,8 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin,
     auto recon_tag = RiotReconstruction::NAME_MAP.at(recon_name);
     int stencil_width = RiotReconstruction::STENCIL_WIDTH.at(recon_tag);
     stencil_width += (do_ionization && do_plasma_viscosity);
-    // CT corner EMFs need face EMFs from one transverse ghost row. MHD is incompatible
-    // with ionization (below), so this never stacks with the viscosity ghost.
+    // CT corner EMFs need face EMFs from one transverse ghost row, on top of the
+    // viscosity ghost when both are on
     stencil_width += do_mhd;
     PARTHENON_REQUIRE(nghost > stencil_width,
                       "Must have enough ghosts for reconstruction stencil " + recon_name);

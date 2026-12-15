@@ -93,6 +93,8 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
       "backward Euler step");
   const bool implicit = (mode == "implicit");
   params.Add("implicit", implicit);
+  // With ionization the Ohmic heating goes to the electrons
+  params.Add("heat_electrons", do_ionization);
 
   // The power law diffusivity eta (rho / rho0)^-alpha (the constant model is alpha = 0),
   // or eta times the Spitzer diffusivity. Both are clamped to [eta_min, eta_max].
@@ -186,6 +188,11 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
     pkg->AddParam<>(parthenon::hist_param_key, scalar_histories, true);
   } else {
     pkg->EstimateTimestepMesh = EstimateTimestepMesh;
+    if (do_ionization) {
+      pkg->RegisterMeshDataSubset("dudt",
+                                  RiotUtils::MakePackageDudtRequirements(
+                                      {ccbulk::electron_internal_energy::name()}));
+    }
   }
 
   return pkg;
@@ -234,7 +241,8 @@ Real resistivity_iterations(MeshData<Real> *md) {
 //! \fn  TaskCollection Resistivity::ResistiveStep
 //! \brief Operator split backward Euler step of Ohmic resistivity. Solve A B* = B^n (see
 //!        resistivity_equation.hpp), then set the edge EMF to eta curl B* and update B^n
-//!        with constrained transport, B^{n+1} = B^n - dt curl E.
+//!        with constrained transport, B^{n+1} = B^n - dt curl E. With ionization the
+//!        Ohmic heating goes to the electrons (UpdateResistiveEnergy).
 parthenon::TaskCollection ResistiveStep(Mesh *pmesh, parthenon::SimTime &tm,
                                         const Real dt) {
   using parthenon::TaskID;
@@ -246,6 +254,7 @@ parthenon::TaskCollection ResistiveStep(Mesh *pmesh, parthenon::SimTime &tm,
   pkg->UpdateParam("dt", dt);
   auto solver = pkg->Param<std::shared_ptr<ResistiveSolver>>("solver");
   const bool multilevel = pmesh->multilevel;
+  const bool heat_electrons = pkg->Param<bool>("heat_electrons");
 
   const int num_partitions = pmesh->DefaultNumPartitions();
   parthenon::TaskRegion &tr = tc.AddRegion(num_partitions);
@@ -285,8 +294,19 @@ parthenon::TaskCollection ResistiveStep(Mesh *pmesh, parthenon::SimTime &tm,
     auto send = tl.AddTask(flx, parthenon::LoadAndSendFluxCorrections, md_flx);
     auto recv = tl.AddTask(start, parthenon::ReceiveFluxCorrections, md_flx);
     auto set = tl.AddTask(send | recv, parthenon::SetFluxCorrections, md_flx);
-    auto update_b = tl.AddTask(set, Hydro::UpdateFaceFields, md_base.get(), md_base.get(),
-                               1.0, 0.0, dt);
+    // The cell field of B^n, for the Ohmic heating of the electrons
+    auto cell_b = set;
+    if (heat_electrons) {
+      cell_b = tl.AddTask(
+          set,
+          [](MeshData<Real> *md) {
+            Hydro::FaceToCellB(md, IndexDomain::interior);
+            return TaskStatus::complete;
+          },
+          md_base.get());
+    }
+    auto update_b = tl.AddTask(cell_b, Hydro::UpdateFaceFields, md_base.get(),
+                               md_base.get(), 1.0, 0.0, dt);
     auto update = tl.AddTask(update_b, UpdateResistiveEnergy, md_base.get(), dt);
     RiotUtils::AddOperatorSplitFinalizeTasks(tl, update, md_base);
   }

@@ -100,6 +100,39 @@ KOKKOS_FORCEINLINE_FUNCTION Real EdgeControlVolume(const Coords_t &coords,
 }
 
 //----------------------------------------------------------------------------------------
+//! \brief Cell-centred value of component d of the face field var_t in cell c, with ci
+//!        its index into pv and dd the unit offset along d, interpolated linearly from
+//!        the two F_d faces to the cell centroid (the midpoint except, e.g., for the
+//!        radial direction of curvilinear coordinates). Components in collapsed
+//!        directions are uniform across the cell and copied. This assumes an orthogonal
+//!        grid, where the normal face field of direction d is the d component of B; a
+//!        non-orthogonal (e.g. patched) mesh would need the face fluxes mapped through
+//!        the metric. This is the cell field of the total energy (Hydro::FaceToCellB).
+template <int d, int NDIM, typename var_t, typename Coords_t, typename View_t,
+          typename Idx_t, typename Off_t>
+KOKKOS_FORCEINLINE_FUNCTION Real CellFaceComponent(const Coords_t &coords,
+                                                   const Index3 &c, const View_t &pv,
+                                                   const Idx_t ci, const Off_t dd) {
+  constexpr TE te = FaceTE(d);
+  if constexpr (d < NDIM) {
+    const Real blo = pv(te, var_t(), ci);
+    const Real bhi = pv(te, var_t(), ci + dd);
+    if constexpr (parthenon::IsCoord<parthenon::UniformCartesian>()) {
+      return 0.5 * (blo + bhi);
+    } else {
+      constexpr auto dir = Dir(d);
+      const int n = (d == 0) ? c.i : ((d == 1) ? c.j : c.k);
+      const Real xlo = coords.template Xf<dir>(n);
+      const Real xhi = coords.template Xf<dir>(n + 1);
+      const Real xc = coords.template Xc<dir>(n);
+      return ((xhi - xc) * blo + (xc - xlo) * bhi) / (xhi - xlo);
+    }
+  } else {
+    return pv(te, var_t(), ci);
+  }
+}
+
+//----------------------------------------------------------------------------------------
 //! \brief Dual curl (curl B)_n on the E_n edge e of cell c, from the face field var_t,
 //!          L_n / V_e { [h_q B_q]_{e-dp}^{e} - [h_p B_p]_{e-dq}^{e} },
 //!        with h the face dual lengths, L_n the edge length and dp, dq the unit offsets.

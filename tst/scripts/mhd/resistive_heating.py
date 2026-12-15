@@ -17,8 +17,13 @@
 # with B0 = 100 b1, so the internal energy gained in each cell is the Ohmic heating
 # eta J^2 only if the energy flux carries eta J x B; without it the gain is about 120
 # times larger and antisymmetric. Checks the heating profile against eta J^2 and that
-# the total energy is conserved, explicitly and implicitly. Only meaningful in a
-# UniformCartesian build; skipped otherwise.
+# the total energy is conserved, explicitly and implicitly. With ionization the heating
+# goes to the electrons: the electron energy gain is checked against eta J^2, and the ion
+# energy (internal less electron) is unchanged, to round-off in the implicit step, which
+# deposits the change of total less magnetic energy, and to truncation error explicitly.
+# A smoke test of the Spitzer model repeats the implicit ionized check in CGS units with
+# the diffusivity from the output.
+# Only meaningful in a UniformCartesian build; skipped otherwise.
 
 # Modules
 import logging
@@ -39,20 +44,34 @@ from resistive_heating import ohmic_heating
 logger = logging.getLogger("riot" + __name__[7:])  # set logger name
 
 nranks = 1
-ETA = 0.01
-B1 = 0.01
-# (problem_id, generator arguments, max |du - eta J^2 dt| / max eta J^2 dt). Measured
-# errors are 2.5e-3 (explicit) and 4.0e-3 (implicit, the first order time error of 100
-# backward Euler steps).
-RUNS = [
-    ("resistive_heating_explicit", [], 5.0e-3),
-    ("resistive_heating_implicit", ["--implicit", "--fixed_fluid"], 8.0e-3),
-]
+# Generator arguments, the diffusivity (None: the Spitzer value, read from the output),
+# b1, max |du - eta J^2 dt| / max eta J^2 dt, and with ionization max |du_ion| over the
+# same. Measured heating errors are 2.5e-3 (explicit), 1.6e-3 (explicit, ionized) and
+# 4.0e-3 (implicit, the first order time error of 100 backward Euler steps). The ion
+# energy changes by 9.5e-4 of the heating explicitly and by round-off implicitly. The
+# Spitzer run is in CGS units, fully ionized hydrogen at 1e7 K, where the heating is
+# 4e-8 of the thermal energy, so its round-off ion energy change is 3e-8 of the heating.
+IMPLICIT = ["--implicit", "--fixed_fluid"]
+SPITZER = ["--spitzer", "--eta", "1.0", "--rho", "1.0e-3", "--b0", "1.0e5"]
+SPITZER += ["--b1", "1.0e3", "--tlim", "1.0e-5"]
+RUNS = {
+    "resistive_heating_explicit": ([], 0.01, 0.01, 5.0e-3, None),
+    "resistive_heating_implicit": (IMPLICIT, 0.01, 0.01, 8.0e-3, None),
+    "resistive_heating_explicit_ion": (["--ionization"], 0.01, 0.01, 5.0e-3, 2.0e-3),
+    "resistive_heating_implicit_ion": (
+        IMPLICIT + ["--ionization"],
+        0.01,
+        0.01,
+        8.0e-3,
+        1.0e-9,
+    ),
+    "resistive_heating_spitzer": (IMPLICIT + SPITZER, None, 1.0e3, 8.0e-3, 1.0e-6),
+}
 
 
 # Run riot
 def run(**kwargs):
-    for problem_id, args, _ in RUNS:
+    for problem_id, (args, *_) in RUNS.items():
         logger.debug("Generating input " + __name__ + " " + problem_id)
         riot.generate("mhd/resistive_heating.py", args)
         # Parthenon appends to an existing history file, so remove one left by a
@@ -81,7 +100,7 @@ def along_x(data, var):
 def analyze():
     logger.debug("Analyzing test " + __name__)
     analyze_status = True
-    for problem_id, _, max_err in RUNS:
+    for problem_id, (_, eta, b1, max_err, max_ion) in RUNS.items():
         data0 = phdf("build/src/" + problem_id + ".out1.00000.phdf")
         if data0.Coordinates != "UniformCartesian":
             logger.warning(
@@ -93,16 +112,36 @@ def analyze():
         _, u1 = along_x(data, "c.c.bulk.internal_energy")
         _, e0 = along_x(data0, "c.c.bulk.total_material_energy")
         _, e1 = along_x(data, "c.c.bulk.total_material_energy")
-        heating = ohmic_heating(x, data.Time, ETA, B1)
+        if eta is None:
+            # Uniform, as the heating is negligible next to the thermal energy
+            _, deta = along_x(data, "c.c.bulk.Deta")
+            eta = deta.mean()
+            logger.debug("{0}: Spitzer diffusivity {1:g}".format(problem_id, eta))
+        heating = ohmic_heating(x, data.Time, eta, b1)
+        if max_ion is not None:
+            _, ue0 = along_x(data0, "c.c.bulk.electron_internal_energy")
+            _, ue1 = along_x(data, "c.c.bulk.electron_internal_energy")
+            dion = np.abs((u1 - ue1) - (u0 - ue0)).max() / heating.max()
+            logger.debug("{0}: ion energy change {1:g}".format(problem_id, dion))
+            if not dion <= max_ion:
+                logger.warning(
+                    "{0}: ion energy changed by {1:g} > {2:g}".format(
+                        problem_id, dion, max_ion
+                    )
+                )
+                analyze_status = False
+            u0, u1 = ue0, ue1
         err = np.abs(u1 - u0 - heating).max() / heating.max()
+        logger.debug("{0}: heating error {1:g}".format(problem_id, err))
         if not err <= max_err:
             logger.warning(
                 "{0}: heating error {1:g} > {2:g}".format(problem_id, err, max_err)
             )
             analyze_status = False
         # Uniform cells, so the total energy is the mean over the cells
-        de = abs(e1.mean() - e0.mean()) / heating.max()
-        if not de <= 1.0e-10:
+        de = abs(e1.mean() - e0.mean()) / e0.mean()
+        logger.debug("{0}: total energy change {1:g}".format(problem_id, de))
+        if not de <= 1.0e-14:
             logger.warning("{0}: total energy changed by {1:g}".format(problem_id, de))
             analyze_status = False
     return analyze_status

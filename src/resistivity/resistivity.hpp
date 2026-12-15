@@ -21,7 +21,7 @@
 // units is 4 pi D_eta / c^2 (s). The resistive EMF eta J lives on the cell edges, like
 // the ideal EMF, so the update keeps div B at round-off. The total energy, which includes
 // B^2/2, carries the resistive Poynting flux eta J x B, so the dissipated magnetic energy
-// is deposited as Ohmic heating eta J^2.
+// is deposited as Ohmic heating eta J^2, in the electron energy with ionization.
 //
 // The explicit mode adds eta J to the ideal EMF and eta J x B to the energy flux in the
 // hydro step (AddResistiveFluxes). The implicit mode is an operator split backward Euler
@@ -52,6 +52,7 @@ TaskStatus CopyBToResistiveSolve(MeshData<Real> *md_base, MeshData<Real> *md_u,
                                  MeshData<Real> *md_rhs);
 TaskStatus SetImplicitResistiveFluxes(MeshData<Real> *md_u, MeshData<Real> *md_base);
 TaskStatus UpdateResistiveEnergy(MeshData<Real> *md, const Real dt);
+TaskStatus AddOhmicHeating(MeshData<Real> *md, MeshData<Real> *dudt);
 } // namespace Resistivity
 
 #endif // RESISTIVITY_RESISTIVITY_HPP_
