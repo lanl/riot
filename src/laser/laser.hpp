@@ -30,6 +30,9 @@ using pc = parthenon::constants::PhysicalConstants<parthenon::constants::CGS>;
 
 namespace Laser {
 
+// The most passes of tracing and communicating rays that a sweep may take
+constexpr int kMaxSweepPasses = 100000;
+
 KOKKOS_FORCEINLINE_FUNCTION
 Real ne_crit(const Real lambda) {
   return M_PI * pc::me * pc::c * pc::c / (lambda * lambda * pc::qe * pc::qe);
