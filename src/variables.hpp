@@ -353,14 +353,9 @@ VARIABLE_SCALAR(ion, delta, false);
 VARIABLE_SCALAR(ion, temperature_old, false);
 VARIABLE_SCALAR(ion, temp_tstep_criterion, false);
 VARIABLE_SCALAR(ion, conduction_energy_star, false);
-VARIABLE_SCALAR(ion, conduction_complementary_energy_star, false);
 VARIABLE_SCALAR(ion, conduction_temperature_star, false);
 VARIABLE_SCALAR(ion, conduction_temperature_iterate, false);
 VARIABLE_SCALAR(ion, conduction_nonlinear_residual, false);
-VARIABLE_SCALAR(ion, conduction_residual_scale, false);
-VARIABLE_SCALAR(ion, conduction_energy_residual, false);
-VARIABLE_SCALAR(ion, conduction_eos_residual, false);
-VARIABLE_SCALAR(ion, conduction_flux_residual, false);
 } // namespace Ionization
 
 namespace Levelsets {

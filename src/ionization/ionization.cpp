@@ -131,13 +131,13 @@ constexpr Real kJacobianCheckWarnTolerance = 5.e-2;
 // Save the iterate and its residual, and form the direction v = w T with w a rough
 // (cell-to-cell varying) pattern in [-1, 1].
 template <TransportSpecies Species>
-TaskStatus PrepareJacobianCheck(MeshData<Real> *md_base, MeshData<Real> *md,
-                                MeshData<Real> *md_direction, MeshData<Real> *md_T0,
-                                MeshData<Real> *md_R0) {
+TaskStatus PrepareJacobianCheck(MeshData<Real> *md_base, MeshData<Real> *md_direction,
+                                MeshData<Real> *md_T0, MeshData<Real> *md_R0,
+                                MeshData<Real> *md_rhs) {
   using TE = parthenon::TopologicalElement;
   namespace ccbulk = cell_variables::cell_averaged::bulk;
   auto state = riot::MakePack<ccbulk::electron_temperature, ccbulk::temperature>(md_base);
-  auto residual = riot::MakePack<Ionization::conduction_energy_residual>(md);
+  auto residual = riot::MakePack<Ionization::delta>(md_rhs);
   auto direction = riot::MakePack<Ionization::delta>(md_direction);
   auto T0 = riot::MakePack<Ionization::delta>(md_T0);
   auto R0 = riot::MakePack<Ionization::delta>(md_R0);
@@ -150,8 +150,7 @@ TaskStatus PrepareJacobianCheck(MeshData<Real> *md_base, MeshData<Real> *md,
           const Real temperature = ConductionTemperature<Species>(state, b, k, j, i);
           const Real w = std::sin(1.7 * i + 2.3 * j + 0.9 * k + 0.3 * b);
           T0(b, Ionization::delta(), k, j, i) = temperature;
-          R0(b, Ionization::delta(), k, j, i) =
-              residual(b, Ionization::conduction_energy_residual(), k, j, i);
+          R0(b, Ionization::delta(), k, j, i) = residual(b, Ionization::delta(), k, j, i);
           direction(b, Ionization::delta(), k, j, i) = w * temperature;
         });
       });
@@ -187,11 +186,12 @@ TaskStatus SetJacobianCheckTemperature(MeshData<Real> *md_base,
 }
 
 // Replace the direction by (finite-difference product) - (analytic product).
-TaskStatus FormJacobianCheckDifference(MeshData<Real> *md, MeshData<Real> *md_direction,
+TaskStatus FormJacobianCheckDifference(MeshData<Real> *md_rhs,
+                                       MeshData<Real> *md_direction,
                                        MeshData<Real> *md_analytic,
                                        MeshData<Real> *md_R0) {
   using TE = parthenon::TopologicalElement;
-  auto residual = riot::MakePack<Ionization::conduction_energy_residual>(md);
+  auto residual = riot::MakePack<Ionization::delta>(md_rhs);
   auto direction = riot::MakePack<Ionization::delta>(md_direction);
   auto analytic = riot::MakePack<Ionization::delta>(md_analytic);
   auto R0 = riot::MakePack<Ionization::delta>(md_R0);
@@ -201,10 +201,9 @@ TaskStatus FormJacobianCheckDifference(MeshData<Real> *md, MeshData<Real> *md_di
   RiotLoop::outer(
       idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
         RiotLoop::inner(idx_range, [&](const int k, const int j, const int i) {
-          const Real finite_difference =
-              (residual(b, Ionization::conduction_energy_residual(), k, j, i) -
-               R0(b, Ionization::delta(), k, j, i)) /
-              kJacobianCheckEpsilon;
+          const Real finite_difference = (residual(b, Ionization::delta(), k, j, i) -
+                                          R0(b, Ionization::delta(), k, j, i)) /
+                                         kJacobianCheckEpsilon;
           direction(b, Ionization::delta(), k, j, i) =
               finite_difference - analytic(b, Ionization::delta(), k, j, i);
         });
@@ -562,14 +561,9 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
   physics->AddField<temperature_old>(m);
   physics->AddField<temp_tstep_criterion>(m);
   physics->AddField<conduction_energy_star>(m_no_ghost);
-  physics->AddField<conduction_complementary_energy_star>(m_no_ghost);
   physics->AddField<conduction_temperature_star>(m_no_ghost);
   physics->AddField<conduction_temperature_iterate>(m_no_ghost);
   physics->AddField<conduction_nonlinear_residual>(m_no_ghost);
-  physics->AddField<conduction_residual_scale>(m_no_ghost);
-  physics->AddField<conduction_energy_residual>(m_no_ghost);
-  physics->AddField<conduction_eos_residual>(m_no_ghost);
-  physics->AddField<conduction_flux_residual>(m_no_ghost);
 
   // JMM: Ionization state can be computed after comms
   physics->FillDerivedMesh = FillDerivedIonization;
@@ -1043,14 +1037,10 @@ EnforceConductionTemperatureFloor(MeshData<Real> *md_base,
 
 TaskStatus
 PrepareConductionLineSearch(std::shared_ptr<parthenon::AllReduce<Real>> residual_norm,
-                            std::shared_ptr<parthenon::AllReduce<Real>> eos_norm,
-                            std::shared_ptr<parthenon::AllReduce<Real>> flux_norm,
                             std::shared_ptr<ConductionNewtonControl> control,
                             std::shared_ptr<Real> linear_tolerance, Mesh *pmesh);
 TaskStatus
 EvaluateConductionLineSearch(std::shared_ptr<parthenon::AllReduce<Real>> physical_norm,
-                             std::shared_ptr<parthenon::AllReduce<Real>> eos_norm,
-                             std::shared_ptr<parthenon::AllReduce<Real>> flux_norm,
                              std::shared_ptr<ConductionNewtonControl> control,
                              Mesh *pmesh);
 TaskStatus
@@ -1109,11 +1099,8 @@ ConductionStepAttempt(Mesh *pmesh, parthenon::SimTime &tm, const Real dt,
   using solver_t = parthenon::solvers::BiCGSTABSolver<LinearizedDiffusionEquation<delta>>;
   using conduction_aux_vars_tl =
       parthenon::TypeList<D, Dresponse_low, Dresponse_high, diag_loc, delta,
-                          conduction_energy_star, conduction_complementary_energy_star,
-                          conduction_temperature_star, conduction_temperature_iterate,
-                          conduction_nonlinear_residual, conduction_residual_scale,
-                          conduction_energy_residual, conduction_eos_residual,
-                          conduction_flux_residual>;
+                          conduction_energy_star, conduction_temperature_star,
+                          conduction_temperature_iterate, conduction_nonlinear_residual>;
 
   using all_vars_tl = parthenon::concatenate_type_lists_t<
       parthenon::TypeList<ccbulk::electron_temperature, ccbulk::temperature>,
@@ -1133,8 +1120,6 @@ ConductionStepAttempt(Mesh *pmesh, parthenon::SimTime &tm, const Real dt,
   const int num_partitions = pmesh->DefaultNumPartitions();
   parthenon::TaskRegion &tr = tc.AddRegion(num_partitions);
   auto newton_residual_norm = std::make_shared<parthenon::AllReduce<Real>>();
-  auto newton_eos_norm = std::make_shared<parthenon::AllReduce<Real>>();
-  auto newton_flux_norm = std::make_shared<parthenon::AllReduce<Real>>();
   auto newton_positive_step = std::make_shared<parthenon::AllReduce<Real>>();
   auto newton_correction_norm = std::make_shared<parthenon::AllReduce<Real>>();
   auto newton_temperature_minimum = std::make_shared<parthenon::AllReduce<Real>>();
@@ -1278,7 +1263,7 @@ ConductionStepAttempt(Mesh *pmesh, parthenon::SimTime &tm, const Real dt,
 
       auto prepare =
           tl.AddTask(initial_residual, PrepareJacobianCheck<Species>, md_base.get(),
-                     md.get(), md_direction.get(), md_T0.get(), md_R0.get());
+                     md_direction.get(), md_T0.get(), md_R0.get(), md_rhs.get());
       auto exchange_direction =
           parthenon::AddBoundaryExchangeTasks<parthenon::BoundaryType::any>(
               prepare, tl, md_direction, multilevel);
@@ -1292,7 +1277,7 @@ ConductionStepAttempt(Mesh *pmesh, parthenon::SimTime &tm, const Real dt,
               perturb, tl, md_temperature, multilevel);
       auto perturbed_residual = evaluate_residual(exchange_perturbed);
       auto difference =
-          tl.AddTask(perturbed_residual, FormJacobianCheckDifference, md.get(),
+          tl.AddTask(perturbed_residual, FormJacobianCheckDifference, md_rhs.get(),
                      md_direction.get(), md_analytic.get(), md_R0.get());
       auto difference_dot =
           parthenon::solvers::utils::DotProduct<parthenon::TypeList<delta>>(
@@ -1315,20 +1300,13 @@ ConductionStepAttempt(Mesh *pmesh, parthenon::SimTime &tm, const Real dt,
     auto initial_residual_norm = parthenon::solvers::utils::DotProduct<
         parthenon::TypeList<conduction_nonlinear_residual>>(
         base_residual, tl, newton_residual_norm.get(), md, md);
-    auto initial_eos_norm = parthenon::solvers::utils::DotProduct<
-        parthenon::TypeList<conduction_eos_residual>>(base_residual, tl,
-                                                      newton_eos_norm.get(), md, md);
-    auto initial_flux_norm = parthenon::solvers::utils::DotProduct<
-        parthenon::TypeList<conduction_flux_residual>>(base_residual, tl,
-                                                       newton_flux_norm.get(), md, md);
 
     auto [itl, newton_solve] =
-        tl.AddSublist(initial_residual_norm | initial_eos_norm | initial_flux_norm,
-                      {1, max_newton_iterations});
+        tl.AddSublist(initial_residual_norm, {1, max_newton_iterations});
     auto prepare_line_search =
         itl.AddTask(TaskQualifier::once_per_region | TaskQualifier::local_sync, none,
-                    PrepareConductionLineSearch, newton_residual_norm, newton_eos_norm,
-                    newton_flux_norm, newton_control, linear_tolerance, pmesh);
+                    PrepareConductionLineSearch, newton_residual_norm, newton_control,
+                    linear_tolerance, pmesh);
 
     // Solve the conductivity-aware approximate Newton Jacobian against the true
     // nonlinear residual. The local EOS derivative and the temperature response of the
@@ -1407,17 +1385,10 @@ ConductionStepAttempt(Mesh *pmesh, parthenon::SimTime &tm, const Real dt,
     auto physical_residual_norm = parthenon::solvers::utils::DotProduct<
         parthenon::TypeList<conduction_nonlinear_residual>>(
         physical_residual, lsl, newton_residual_norm.get(), md, md);
-    auto eos_residual_norm = parthenon::solvers::utils::DotProduct<
-        parthenon::TypeList<conduction_eos_residual>>(physical_residual, lsl,
-                                                      newton_eos_norm.get(), md, md);
-    auto flux_residual_norm = parthenon::solvers::utils::DotProduct<
-        parthenon::TypeList<conduction_flux_residual>>(physical_residual, lsl,
-                                                       newton_flux_norm.get(), md, md);
     auto evaluate_line_search =
         lsl.AddTask(TaskQualifier::once_per_region | TaskQualifier::local_sync,
-                    physical_residual_norm | eos_residual_norm | flux_residual_norm,
-                    EvaluateConductionLineSearch, newton_residual_norm, newton_eos_norm,
-                    newton_flux_norm, newton_control, pmesh);
+                    physical_residual_norm, EvaluateConductionLineSearch,
+                    newton_residual_norm, newton_control, pmesh);
     lsl.AddTask(TaskQualifier::completion, evaluate_line_search,
                 ConductionLineSearchCompletion, newton_control);
 
@@ -2059,7 +2030,6 @@ TaskStatus SaveConductionNewtonState(MeshData<Real> *md_base, MeshData<Real> *md
                      ccbulk::temperature, ccbulk::electron_internal_energy,
                      ccbulk::internal_energy, ccbulk::total_material_energy>(md_base);
   auto newton = riot::MakePack<Ionization::conduction_energy_star,
-                               Ionization::conduction_complementary_energy_star,
                                Ionization::conduction_temperature_star,
                                Ionization::conduction_temperature_iterate>(md);
 
@@ -2074,8 +2044,6 @@ TaskStatus SaveConductionNewtonState(MeshData<Real> *md_base, MeshData<Real> *md
           newton(b, Ionization::conduction_temperature_star(), k, j, i) = temperature;
           newton(b, Ionization::conduction_temperature_iterate(), k, j, i) = temperature;
           newton(b, Ionization::conduction_energy_star(), k, j, i) = energy;
-          newton(b, Ionization::conduction_complementary_energy_star(), k, j, i) =
-              state(b, ccbulk::total_material_energy(), k, j, i) - energy;
         });
       });
 
@@ -2212,8 +2180,7 @@ TaskStatus ReplaceEnergyFromConductionFlux(MeshData<Real> *md_base, MeshData<Rea
   using TE = parthenon::TopologicalElement;
   namespace ccbulk = cell_variables::cell_averaged::bulk;
   auto flux_divergence = riot::MakePack<Ionization::delta>(md_flux_divergence);
-  auto newton = riot::MakePack<Ionization::conduction_energy_star,
-                               Ionization::conduction_complementary_energy_star>(md);
+  auto newton = riot::MakePack<Ionization::conduction_energy_star>(md);
   auto state =
       riot::MakePack<ccbulk::total_material_energy, ccbulk::electron_internal_energy>(
           md_base);
@@ -2223,21 +2190,16 @@ TaskStatus ReplaceEnergyFromConductionFlux(MeshData<Real> *md_base, MeshData<Rea
   RiotLoop::outer(
       idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
         RiotLoop::inner(idx_range, [&](const int k, const int j, const int i) {
-          const Real candidate_energy =
-              newton(b, Ionization::conduction_energy_star(), k, j, i) -
-              flux_divergence(b, Ionization::delta(), k, j, i);
+          const Real old_energy =
+              newton(b, Ionization::conduction_energy_star(), k, j, i);
+          const Real new_energy =
+              old_energy - flux_divergence(b, Ionization::delta(), k, j, i);
+          // The conserved energies are untouched during the solve, so the update is the
+          // change in the conducting species' energy.
           if constexpr (Species == TransportSpecies::Electron) {
-            const Real new_energy = candidate_energy;
             state(b, ccbulk::electron_internal_energy(), k, j, i) = new_energy;
-            state(b, ccbulk::total_material_energy(), k, j, i) =
-                newton(b, Ionization::conduction_complementary_energy_star(), k, j, i) +
-                new_energy;
-          } else {
-            const Real new_energy = candidate_energy;
-            state(b, ccbulk::total_material_energy(), k, j, i) =
-                newton(b, Ionization::conduction_complementary_energy_star(), k, j, i) +
-                new_energy;
           }
+          state(b, ccbulk::total_material_energy(), k, j, i) += new_energy - old_energy;
         });
       });
   return TaskStatus::complete;
@@ -2285,11 +2247,9 @@ TaskStatus AddConductionEnergyResidual(MeshData<Real> *md_base, MeshData<Real> *
   auto state = riot::MakePack<cm::lT_cache, cm::lr_cache, cm::rho, ccmat::rho,
                               ccmat::volume_fraction, ccbulk::electron_temperature,
                               ccbulk::temperature, cm::ionization_zbar>(md_base);
-  auto nonlinear = riot::MakePack<
-      Ionization::conduction_energy_star, Ionization::conduction_nonlinear_residual,
-      Ionization::conduction_residual_scale, Ionization::conduction_energy_residual,
-      Ionization::conduction_eos_residual, Ionization::conduction_flux_residual,
-      Ionization::diag_loc>(md);
+  auto nonlinear =
+      riot::MakePack<Ionization::conduction_energy_star,
+                     Ionization::conduction_nonlinear_residual, Ionization::diag_loc>(md);
   auto rhs = riot::MakePack<Ionization::delta>(md_rhs);
   using lt = RiotUtils::LoopType<>;
   auto idx_space =
@@ -2322,12 +2282,10 @@ TaskStatus AddConductionEnergyResidual(MeshData<Real> *md_base, MeshData<Real> *
             energy += volume_fraction * rho *
                       eos.InternalEnergyFromDensityTemperature(rho, temperature, lambda);
           }
-          const Real flux_residual = rhs(b, Ionization::delta(), k, j, i);
-          const Real eos_residual =
-              energy - nonlinear(b, Ionization::conduction_energy_star(), k, j, i);
-          const Real residual = flux_residual + eos_residual;
+          const Real residual =
+              rhs(b, Ionization::delta(), k, j, i) + energy -
+              nonlinear(b, Ionization::conduction_energy_star(), k, j, i);
           rhs(b, Ionization::delta(), k, j, i) = residual;
-          nonlinear(b, Ionization::conduction_energy_residual(), k, j, i) = residual;
           const Real scale = std::max(
               {std::abs(energy),
                std::abs(nonlinear(b, Ionization::conduction_energy_star(), k, j, i)),
@@ -2335,11 +2293,6 @@ TaskStatus AddConductionEnergyResidual(MeshData<Real> *md_base, MeshData<Real> *
                Real(1.e-100)});
           nonlinear(b, Ionization::conduction_nonlinear_residual(), k, j, i) =
               residual / scale;
-          nonlinear(b, Ionization::conduction_eos_residual(), k, j, i) =
-              eos_residual / scale;
-          nonlinear(b, Ionization::conduction_flux_residual(), k, j, i) =
-              flux_residual / scale;
-          nonlinear(b, Ionization::conduction_residual_scale(), k, j, i) = scale;
         });
       });
   return TaskStatus::complete;
@@ -2378,8 +2331,6 @@ SaveConductionNewtonIterate<TransportSpecies::Ion>(MeshData<Real> *md_base,
 
 TaskStatus
 PrepareConductionLineSearch(std::shared_ptr<parthenon::AllReduce<Real>> residual_norm,
-                            std::shared_ptr<parthenon::AllReduce<Real>> eos_norm,
-                            std::shared_ptr<parthenon::AllReduce<Real>> flux_norm,
                             std::shared_ptr<ConductionNewtonControl> control,
                             std::shared_ptr<Real> linear_tolerance, Mesh *pmesh) {
   const auto &pkg = pmesh->packages.Get("ionization");
@@ -2419,10 +2370,8 @@ PrepareConductionLineSearch(std::shared_ptr<parthenon::AllReduce<Real>> residual
     if (linear_tolerance) {
       printf("Conduction linear forcing eta = %e\n", control->linear_forcing);
     }
-    printf("Conduction Newton initial RMS residual = %e EOS = %e flux = %e",
-           control->baseline_residual_rms, std::sqrt(eos_norm->val / ncells),
-           std::sqrt(flux_norm->val / ncells));
-    printf("\n");
+    printf("Conduction Newton initial RMS residual = %e\n",
+           control->baseline_residual_rms);
   }
   return TaskStatus::complete;
 }
@@ -2449,8 +2398,6 @@ SetConductionPositiveStep(std::shared_ptr<parthenon::AllReduce<Real>> positive_s
 
 TaskStatus
 EvaluateConductionLineSearch(std::shared_ptr<parthenon::AllReduce<Real>> physical_norm,
-                             std::shared_ptr<parthenon::AllReduce<Real>> eos_norm,
-                             std::shared_ptr<parthenon::AllReduce<Real>> flux_norm,
                              std::shared_ptr<ConductionNewtonControl> control,
                              Mesh *pmesh) {
   const auto &pkg = pmesh->packages.Get("ionization");
@@ -2498,9 +2445,8 @@ EvaluateConductionLineSearch(std::shared_ptr<parthenon::AllReduce<Real>> physica
 
   if (pkg->Param<bool>("conduction_print_nonlinear") &&
       parthenon::Globals::my_rank == 0) {
-    printf("Conduction Newton line search step = %e RMS residual = %e EOS = %e flux = %e",
-           evaluated_step, trial_physical_rms, std::sqrt(eos_norm->val / ncells),
-           std::sqrt(flux_norm->val / ncells));
+    printf("Conduction Newton line search step = %e RMS residual = %e", evaluated_step,
+           trial_physical_rms);
     printf("%s\n", control->retry_line_search
                        ? " (retry)"
                        : (control->line_search_failed ? " (failed)" : ""));
