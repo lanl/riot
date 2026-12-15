@@ -24,6 +24,7 @@ RSHOW_CAPABILITIES = frozenset(
         "render_customizer_v1",
         "three_dimensional_scene_v1",
         "three_dimensional_slices_v1",
+        "qt_viewer_v1",
     }
 )
 
