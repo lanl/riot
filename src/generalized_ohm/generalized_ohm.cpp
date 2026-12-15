@@ -163,6 +163,19 @@ void InitializeResistivity(StateDescriptor *pkg, ParameterInput *pin) {
   // The cell current of the anisotropic correction is needed one cell into the ghosts
   PARTHENON_REQUIRE_THROWS(!anisotropic || parthenon::Globals::nghost > 1,
                            "The braginskii resistivity needs nghost >= 2");
+  // The thermoelectric coupling: the Seebeck EMF in the B solve and the Peltier flux in
+  // the electron conduction, with the beta of the braginskii model
+  const bool thermoelectric = pin->GetOrAddBoolean(
+      "generalized_ohm", "thermoelectric", false,
+      "Thermoelectric coupling of the braginskii model: the Seebeck EMF and Peltier "
+      "heat flux");
+  params.Add("thermoelectric", thermoelectric);
+  PARTHENON_REQUIRE_THROWS(
+      !thermoelectric ||
+          (anisotropic && implicit &&
+           pin->GetOrAddBoolean("generalized_ohm", "electron_conduction", false)),
+      "generalized_ohm/thermoelectric needs the braginskii model, mode = implicit and "
+      "electron_conduction = true");
   params.Add("power_law", PowerLaw{eta, rho0, alpha, eta_min, eta_max});
   params.Add("spitzer", Spitzer{eta, eta_min, eta_max});
 
@@ -203,6 +216,12 @@ void InitializeResistivity(StateDescriptor *pkg, ParameterInput *pin) {
     }
     pkg->AddField<ccbulk::Deta_aniso>(mw);
     pkg->AddField<ccbulk::aniso_resistive_emf>(Metadata(f, std::vector<int>{3}));
+    if (thermoelectric) {
+      // Also read by the electron conduction step
+      pkg->AddField<ccbulk::thermoelectric_perp>(Metadata(f));
+      pkg->AddField<ccbulk::thermoelectric_aniso>(Metadata(f, std::vector<int>{3}));
+      pkg->AddField<ccbulk::seebeck_emf>(Metadata(f, std::vector<int>{3}));
+    }
   }
 
   if constexpr (parthenon::IsCoord<parthenon::UniformCylindrical>()) {
@@ -265,6 +284,7 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
     InitializeResistivity(pkg.get(), pin);
   } else {
     params.Add("implicit", false);
+    params.Add("thermoelectric", false);
   }
   // The resistive EMF of the hydro step
   const bool explicit_resistivity = resistivity && !params.Get<bool>("implicit");
@@ -312,7 +332,9 @@ Real resistivity_iterations(MeshData<Real> *md) {
 //! \brief Operator split backward Euler step of Ohmic resistivity. Solve A B* = B^n (see
 //!        resistivity_equation.hpp), then set the edge EMF to eta curl B* and update B^n
 //!        with constrained transport, B^{n+1} = B^n - dt curl E. With ionization the
-//!        Ohmic heating goes to the electrons (UpdateResistiveEnergy).
+//!        Ohmic heating goes to the electrons (UpdateResistiveEnergy). With the
+//!        thermoelectric coupling, the Seebeck EMF E_s of T_e^n is added to E, and so
+//!        -dt curl E_s to the right hand side of the solve.
 parthenon::TaskCollection ResistiveStep(Mesh *pmesh, parthenon::SimTime &tm,
                                         const Real dt) {
   using parthenon::TaskID;
@@ -326,6 +348,7 @@ parthenon::TaskCollection ResistiveStep(Mesh *pmesh, parthenon::SimTime &tm,
   const bool multilevel = pmesh->multilevel;
   const bool heat_electrons = pkg->Param<bool>("heat_electrons");
   const bool anisotropic = pkg->Param<bool>("anisotropic");
+  const bool thermoelectric = pkg->Param<bool>("thermoelectric");
 
   const int num_partitions = pmesh->DefaultNumPartitions();
   parthenon::TaskRegion &tr = tc.AddRegion(num_partitions);
@@ -351,6 +374,15 @@ parthenon::TaskCollection ResistiveStep(Mesh *pmesh, parthenon::SimTime &tm,
     auto fill = tl.AddTask(none, FillResistivity, md_base.get());
     auto copy =
         tl.AddTask(fill, CopyBToResistiveSolve, md_base.get(), md_u.get(), md_rhs.get());
+    if (thermoelectric) {
+      // B^n - dt curl E_s on the right hand side, with the Seebeck EMF E_s of T_e^n
+      auto emf = tl.AddTask(copy, SetSeebeckEMF, md_base.get(), md_rhs.get());
+      auto start = tl.AddTask(copy, parthenon::StartReceiveFluxCorrections, md_rhs);
+      auto send = tl.AddTask(emf, parthenon::LoadAndSendFluxCorrections, md_rhs);
+      auto recv = tl.AddTask(start, parthenon::ReceiveFluxCorrections, md_rhs);
+      auto set = tl.AddTask(send | recv, parthenon::SetFluxCorrections, md_rhs);
+      copy = tl.AddTask(set, AddSeebeckRHS, md_rhs.get(), dt);
+    }
     auto setup = solver->AddSetupTasks(tl, copy, i, pmesh);
     // The ghosts of the restricted Deta_aniso on the multigrid levels
     if (anisotropic) {

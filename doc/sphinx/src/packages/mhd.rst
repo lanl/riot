@@ -392,6 +392,50 @@ solution. At about 450 explicit diffusion times per step the linearized step
 keeps it within a cell, in 16 to 35 iterations per step (5 to 11 with
 ``--newton``).
 
+Thermoelectric Coupling
+~~~~~~~~~~~~~~~~~~~~~~~
+
+``thermoelectric = true`` adds the thermal force of the electrons to Ohm's law
+and the matching Peltier heat flux to the electron conduction, with the
+coefficient :math:`\beta = \beta_\perp\mathsf{I} + (\beta_\parallel -
+\beta_\perp)\hat{b}\hat{b}` of Braginskii's Table 2 (interpolated in
+:math:`1/Z` like :math:`\kappa`; :math:`\beta_\parallel = 0.711` for
+:math:`Z = 1`) at the Hall parameter of each material, mixed by volume. In
+Riot units, with :math:`\chi = c/(\sqrt{4\pi}e)`, the Seebeck EMF and the
+Peltier flux are
+
+.. math::
+
+     \vec{\mathcal{E}}_s = -\chi k_B\,\beta\cdot\nabla T_e, \qquad
+     \vec{q}_\Pi = -\chi k_B\,T_e\,\beta\cdot\vec{J}.
+
+Their work on the electrons, :math:`\vec{J}\cdot\vec{\mathcal{E}}_s -
+\nabla\!\cdot\vec{q}_\Pi = \chi k_B T_e\nabla\!\cdot(\beta\vec{J})`, is the
+Thomson heat, which vanishes for uniform :math:`\beta`. The cross-field
+(Nernst and Ettingshausen) parts are left out. It needs the ``braginskii``
+resistivity with ``mode = implicit`` and ``electron_conduction = true``.
+
+The coupling is split between the two steps. :math:`\beta` is set with
+:math:`D_\eta` at the start of the resistive step, from :math:`\vec{B}^n` and
+:math:`T_e^n`, and stored as ``ccbulk::thermoelectric_perp`` :math:`= \chi
+k_B\beta_\perp` and ``ccbulk::thermoelectric_aniso`` :math:`= \vec{s} =
+\sqrt{\chi k_B(\beta_\parallel - \beta_\perp)}\,\hat{b}`. The cell EMF
+:math:`-(\chi k_B\beta_\perp\nabla T_e^n + \vec{s}(\vec{s}\cdot\nabla
+T_e^n))`, from centered cell gradients, is averaged to the edges like the
+anisotropic resistive EMF and enters the right-hand side of the field solve,
+:math:`\vec{B}^n - \Delta t\,\nabla\!\times\!\vec{\mathcal{E}}_s`, and the
+final EMF and Poynting flux, so its work goes to the electrons with the Ohmic
+heating and :math:`\nabla\!\cdot\!\vec{B}` stays at round-off. The
+conduction step then adds the Peltier flux of the new cell current
+:math:`\vec{J}^{n+1}` to its face fluxes, as the mean of
+:math:`T_e\chi k_B\beta\cdot\vec{J}` over the two cells, which is the adjoint
+of the centered gradient. It is evaluated at each iterate and lagged in the
+Jacobian. Both energies are updated by the flux divergences, so the total
+energy is conserved and the ion energy unchanged to round-off, and in space
+the discrete Seebeck work and Peltier heating cancel like the continuous ones.
+The split in time leaves a remainder of first order in :math:`\Delta t`, from
+the change of :math:`T_e` over the step.
+
 Initial Conditions
 ------------------
 
@@ -455,7 +499,11 @@ without a field. ``resistive_aniso.py`` decays a Fourier mode across or along a
 strong uniform field in hydrogen with the ``braginskii`` model, and ``--noise``
 adds a broad spectrum of modes. ``conduction_aniso.py`` decays an electron
 temperature mode with the ``braginskii`` conductivity in a uniform field along
-``--bdir``, across or along the wave vector, also with ``--noise``. Each deck takes ``--help``.
+``--bdir``, across or along the wave vector, also with ``--noise``.
+``thermoelectric.py`` generates a field from the Seebeck EMF of an electron
+temperature mode across a uniform field (``--case seebeck``), or balances the
+Seebeck work against the Peltier heating at a current (``--case peltier``).
+Each deck takes ``--help``.
 
 Input Parameters
 ----------------
@@ -561,6 +609,10 @@ Input Parameters
      - Real
      - ``0``
      - Heat flux limiter :math:`f`, bounding the flux by :math:`f n_e k_B T_e v_{te}`; 0 for none.
+   * - thermoelectric
+     - bool
+     - ``false``
+     - Seebeck EMF and Peltier heat flux (requires ``model = braginskii``, ``mode = implicit`` and ``electron_conduction``).
    * - fractional_change_scale
      - Real
      - ``0.1``
@@ -642,6 +694,14 @@ addition to those of Chapter :ref:`chap:hydro`. ``ffbulk`` is
      - :math:`\mathsf{W}\vec{J}`
      - 3
      - Cell, Derived, OneCopy; cell-centered anisotropic EMF of the ``braginskii`` model (scratch). Also OperatorSplit with implicit resistivity.
+   * - ccbulk::thermoelectric_perp, ccbulk::thermoelectric_aniso
+     - :math:`\chi k_B\beta_\perp`, :math:`\vec{s}`
+     - 1, 3
+     - Cell, Derived, OneCopy, OperatorSplit; thermoelectric coefficient :math:`\chi k_B\beta = \chi k_B\beta_\perp\mathsf{I} + \vec{s}\vec{s}^T`. ``thermoelectric`` only.
+   * - ccbulk::seebeck_emf
+     - :math:`\vec{\mathcal{E}}_s`
+     - 3
+     - Cell, Derived, OneCopy, OperatorSplit; cell-centered Seebeck EMF (scratch). ``thermoelectric`` only.
    * - gol::D, gol::Dcell, gol::dDcell_dT
      - :math:`\Delta t\,\kappa`
      - —, 1, 1
@@ -658,3 +718,7 @@ addition to those of Chapter :ref:`chap:hydro`. ``ffbulk`` is
      - :math:`\mathsf{W}`, :math:`\mathsf{W}\nabla T`
      - 6, 3
      - Cell, Derived, OneCopy, OperatorSplit; anisotropic correction :math:`\mathsf{W} = \Delta t\,(\kappa_\parallel - \kappa_\perp)\hat{b}\hat{b}` of the ``braginskii`` model (not the full tensor), in Voigt order (xx, yy, zz, yz, zx, xy), and its cell flux (scratch, Vector). ``Daniso`` is also GMGRestrict and FillGhost. ``braginskii`` only.
+   * - gol::peltier
+     - :math:`\chi k_B\beta\cdot\vec{J}`
+     - 3
+     - Cell, Derived, OneCopy, Vector, OperatorSplit; cell Peltier vector of the current, the Peltier flux over :math:`T_e`. ``thermoelectric`` only.

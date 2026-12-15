@@ -123,25 +123,35 @@ KOKKOS_INLINE_FUNCTION Gyrotropic DaviesResistivity(const Real z, const Real x) 
 }
 
 //----------------------------------------------------------------------------------------
+//! \brief Row r and weight w of the linear interpolation in 1 / Z between the rows Z = 1,
+//!        2, 3, 4 and infinity of Braginskii's Table 2, row r with weight 1 - w and row
+//!        r + 1 with weight w. Z < 1 takes the Z = 1 row.
+KOKKOS_INLINE_FUNCTION void BraginskiiTableWeights(const Real z, int &r, Real &w) {
+  // Rows in order of decreasing 1 / Z
+  const Real inv_z[5] = {1.0, 0.5, 1.0 / 3.0, 0.25, 0.0};
+  const Real s = 1.0 / std::max(z, 1.0);
+  r = 0;
+  while (r < 3 && s < inv_z[r + 1]) {
+    ++r;
+  }
+  w = (inv_z[r] - s) / (inv_z[r] - inv_z[r + 1]);
+}
+
+//----------------------------------------------------------------------------------------
 //! \brief Coefficients {gamma_1', gamma_0', delta_1, delta_0, gamma_1'', gamma_0''} of
 //!        Braginskii's electron thermal conductivity, Rev. Plasma Phys. 1, 205 (1965),
 //!        Table 2, interpolated linearly in 1 / Z between the rows Z = 1, 2, 3, 4 and
 //!        infinity. Z < 1 takes the Z = 1 row.
 KOKKOS_INLINE_FUNCTION void BraginskiiElectronConductivityCoefficients(const Real z,
                                                                        Real c[6]) {
-  // Rows in order of decreasing 1 / Z
-  const Real inv_z[5] = {1.0, 0.5, 1.0 / 3.0, 0.25, 0.0};
   const Real table[5][6] = {{4.664, 11.92, 14.79, 3.7703, 2.5, 21.67},
                             {3.957, 5.118, 10.80, 1.0465, 2.5, 15.37},
                             {3.721, 3.525, 9.618, 0.5814, 2.5, 13.53},
                             {3.604, 2.841, 9.055, 0.4106, 2.5, 12.65},
                             {3.25, 1.20, 7.482, 0.0961, 2.5, 10.23}};
-  const Real s = 1.0 / std::max(z, 1.0);
-  int r = 0;
-  while (r < 3 && s < inv_z[r + 1]) {
-    ++r;
-  }
-  const Real w = (inv_z[r] - s) / (inv_z[r] - inv_z[r + 1]);
+  int r;
+  Real w;
+  BraginskiiTableWeights(z, r, w);
   for (int n = 0; n < 6; ++n) {
     c[n] = (1.0 - w) * table[r][n] + w * table[r + 1][n];
   }
@@ -179,6 +189,53 @@ KOKKOS_INLINE_FUNCTION Real BraginskiiPerpendicularConductivitySlope(const Real 
   const Real num = c[0] * x2 + c[1];
   const Real delta = x2 * x2 + c[2] * x2 + c[3];
   return 2.0 * c[0] * x2 / num - (4.0 * x2 * x2 + 2.0 * c[2] * x2) / delta;
+}
+
+//----------------------------------------------------------------------------------------
+//! \brief Coefficients {beta_1', beta_0', delta_1, delta_0, beta_1'', beta_0''} of
+//!        Braginskii's thermal force (thermoelectric) coefficient, Table 2 of the
+//!        reference of BraginskiiElectronConductivityCoefficients, interpolated in the
+//!        same way, with delta_1 and delta_0 those of the conductivity
+KOKKOS_INLINE_FUNCTION void BraginskiiThermoelectricCoefficients(const Real z,
+                                                                 Real c[6]) {
+  const Real table[5][4] = {{5.101, 2.681, 1.5, 3.053},
+                            {4.450, 0.9473, 1.5, 1.784},
+                            {4.233, 0.5905, 1.5, 1.442},
+                            {4.124, 0.4478, 1.5, 1.285},
+                            {3.798, 0.1461, 1.5, 0.877}};
+  Real kappa[6];
+  BraginskiiElectronConductivityCoefficients(z, kappa);
+  int r;
+  Real w;
+  BraginskiiTableWeights(z, r, w);
+  c[0] = (1.0 - w) * table[r][0] + w * table[r + 1][0];
+  c[1] = (1.0 - w) * table[r][1] + w * table[r + 1][1];
+  c[2] = kappa[2];
+  c[3] = kappa[3];
+  c[4] = (1.0 - w) * table[r][2] + w * table[r + 1][2];
+  c[5] = (1.0 - w) * table[r][3] + w * table[r + 1][3];
+}
+
+//----------------------------------------------------------------------------------------
+//! \brief Dimensionless thermal force coefficient beta of Z >= 1 at Hall parameter x >=
+//!        0, from Braginskii's fits,
+//!          beta_perp = (beta_1' x^2 + beta_0') / Delta,
+//!          beta_wedge = x (beta_1'' x^2 + beta_0'') / Delta,
+//!        with Delta as in BraginskiiElectronConductivity and beta_par = beta_0' /
+//!        delta_0 (0.711 at Z = 1). The thermal force on the electrons is -n_e beta .
+//!        grad(k_B T_e), and the electron heat flux of the current carries -beta . J
+//!        k_B T_e / e. beta_perp is held at beta_par or below.
+KOKKOS_INLINE_FUNCTION Gyrotropic BraginskiiThermoelectric(const Real z, const Real x) {
+  Real c[6];
+  BraginskiiThermoelectricCoefficients(z, c);
+  const Real x2 = x * x;
+  const Real inv_delta = 1.0 / (x2 * x2 + c[2] * x2 + c[3]);
+  Gyrotropic beta;
+  // As the x = 0 limit of beta_perp, so that the two agree to the bit at x = 0
+  beta.par = c[1] * (1.0 / c[3]);
+  beta.perp = std::min((c[0] * x2 + c[1]) * inv_delta, beta.par);
+  beta.wedge = x * (c[4] * x2 + c[5]) * inv_delta;
+  return beta;
 }
 
 } // namespace Transport

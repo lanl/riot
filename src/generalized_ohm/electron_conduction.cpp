@@ -27,6 +27,7 @@
 #include <cmath>
 #include <limits>
 #include <memory>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -391,6 +392,50 @@ TaskStatus AddAnisoRHSFluxes(MeshData<Real> *md, MeshData<Real> *md_rhs,
 }
 
 //----------------------------------------------------------------------------------------
+//! \brief Add the Peltier heat flux of the thermoelectric coupling, dt q with q = -T_e p
+//!        and p = chi k_B beta . J (SetPeltierCellFlux), to the fluxes of delta of
+//!        md_rhs: -dt (V_L T_L p_L + V_R T_R p_R) / (2 A dx) on the face between cells L
+//!        and R, as the anisotropic correction (AnisoFaceFlux), whose divergence is the
+//!        adjoint of the cell gradient of the Seebeck EMF (SetSeebeckCellEMF). T_e is the
+//!        iterate, and J that of B^{n+1}. The flux is not in the Jacobian.
+TaskStatus AddPeltierFluxes(MeshData<Real> *md, MeshData<Real> *md_rhs, const Real dt) {
+  using TE = parthenon::TopologicalElement;
+  using parthenon::PDOpt;
+  using tele = ccbulk::electron_temperature;
+  const int ndim = md->GetMeshPointer()->ndim;
+  auto v = riot::MakePack<tele, cv::peltier>(md);
+  auto v_rhs = riot::MakePack<cv::delta>(md_rhs, std::vector<int>{},
+                                         std::set<PDOpt>{PDOpt::WithFluxes});
+  if (v.GetNBlocks() == 0) return TaskStatus::complete;
+  for (int dim = 0; dim < ndim; ++dim) {
+    const auto te = dim == 0 ? TE::F1 : (dim == 1 ? TE::F2 : TE::F3);
+    const int io = dim == 0;
+    const int jo = dim == 1;
+    const int ko = dim == 2;
+    using lt = RiotUtils::LoopType<LoopConstraint::NoGhost>;
+    auto idx_space =
+        lt::GetIndexSpace(IndexDomain::interior, 0, v_rhs.GetNBlocks(), md_rhs, te);
+    RiotLoop::outer(
+        idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
+          const auto &coords = v.GetCoordinates(b);
+          RiotLoop::inner(idx_range, [&](const int k, const int j, const int i) {
+            const Real area = coords.FaceArea(dim + 1, k, j, i);
+            const Real sum = coords.CellVolume(k, j, i) * v(b, tele(), k, j, i) *
+                                 v(b, cv::peltier(dim), k, j, i) +
+                             coords.CellVolume(k - ko, j - jo, i - io) *
+                                 v(b, tele(), k - ko, j - jo, i - io) *
+                                 v(b, cv::peltier(dim), k - ko, j - jo, i - io);
+            if (area > 0.0) {
+              v_rhs.flux(b, dim + 1, cv::delta(), k, j, i) -=
+                  dt * 0.5 * sum / (area * coords.Dxc(dim + 1, k, j, i));
+            }
+          });
+        });
+  }
+  return TaskStatus::complete;
+}
+
+//----------------------------------------------------------------------------------------
 //! \brief Store T_e^n in temperature_old, the start of the step
 TaskStatus StoreTemperature(MeshData<Real> *md) {
   auto v = riot::MakePack<ccbulk::electron_temperature, cv::temperature_old>(md);
@@ -680,6 +725,13 @@ bool InitializeElectronConduction(StateDescriptor *pkg, ParameterInput *pin) {
                             std::vector<int>{3});
     pkg->AddField<cv::aniso_flux>(m_aniso);
   }
+  // The Peltier flux of the thermoelectric coupling (InitializeResistivity checks the
+  // requirements)
+  if (params.Get<bool>("thermoelectric")) {
+    pkg->AddField<cv::peltier>(Metadata({Metadata::Derived, Metadata::OneCopy,
+                                         Metadata::Cell, Metadata::Vector, OperatorSplit},
+                                        std::vector<int>{3}));
+  }
 
   const std::string solver_params = "generalized_ohm/conduction_solver_params";
   auto make_solver =
@@ -774,6 +826,7 @@ parthenon::TaskCollection ElectronConductionStep(Mesh *pmesh, parthenon::SimTime
   const bool newton = pkg->Param<bool>("electron_conduction_newton");
   const bool anisotropic =
       pkg->Param<Conductivity>("electron_conductivity_model") == Conductivity::Braginskii;
+  const bool thermoelectric = pkg->Param<bool>("thermoelectric");
   auto l1 = pkg->Param<std::shared_ptr<reduce_t>>("conduction_l1");
   auto solver =
       pkg->Param<std::shared_ptr<parthenon::solvers::SolverBase>>("conduction_solver");
@@ -785,6 +838,7 @@ parthenon::TaskCollection ElectronConductionStep(Mesh *pmesh, parthenon::SimTime
   if (anisotropic) {
     solver_vars.insert(solver_vars.end(), {cv::Daniso::name(), cv::aniso_flux::name()});
   }
+  if (thermoelectric) solver_vars.push_back(cv::peltier::name());
 
   const int num_partitions = pmesh->DefaultNumPartitions();
   parthenon::TaskRegion &tr = tc.AddRegion(num_partitions);
@@ -799,6 +853,8 @@ parthenon::TaskCollection ElectronConductionStep(Mesh *pmesh, parthenon::SimTime
     RiotUtils::AddMultigridSolverContainers(pmesh, i, base_container, solver_vars);
 
     auto store = tl.AddTask(none, StoreTemperature, md_base.get());
+    // The Peltier flux of the current of B^{n+1}, from the resistive step
+    if (thermoelectric) store = tl.AddTask(store, SetPeltierCellFlux, md_base.get());
     auto [itl, iterate] = tl.AddSublist(store, {1, iterations});
     {
       auto passes = std::make_shared<int>(0);
@@ -817,6 +873,9 @@ parthenon::TaskCollection ElectronConductionStep(Mesh *pmesh, parthenon::SimTime
           md, md_rhs);
       if (anisotropic) {
         flux = itl.AddTask(flux, AddAnisoRHSFluxes, md.get(), md_rhs.get(), false);
+      }
+      if (thermoelectric) {
+        flux = itl.AddTask(flux, AddPeltierFluxes, md.get(), md_rhs.get(), dt);
       }
       auto rhs =
           Ionization::AddFluxContribution<cv::delta>(itl, flux | local, md, md_rhs);
@@ -865,6 +924,9 @@ parthenon::TaskCollection ElectronConductionStep(Mesh *pmesh, parthenon::SimTime
         md, md_rhs);
     if (anisotropic) {
       flux = tl.AddTask(flux, AddAnisoRHSFluxes, md.get(), md_rhs.get(), true);
+    }
+    if (thermoelectric) {
+      flux = tl.AddTask(flux, AddPeltierFluxes, md.get(), md_rhs.get(), dt);
     }
     auto zero = tl.AddTask(
         flux, parthenon::solvers::utils::SetToZero<parthenon::TypeList<cv::delta>>,

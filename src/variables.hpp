@@ -165,6 +165,12 @@ VARIABLE_SCALAR(c.c.bulk, divb, false);
 VARIABLE_SCALAR(c.c.bulk, Deta, false);
 VARIABLE_VECTOR(c.c.bulk, Deta_aniso, false, 6);
 VARIABLE_VECTOR(c.c.bulk, aniso_resistive_emf, false, 3);
+// Thermoelectric coupling of the braginskii model: chi k_B beta = thermoelectric_perp I +
+// s s^T, with s = thermoelectric_aniso = sqrt(chi k_B (beta_par - beta_perp)) bhat, and
+// the Seebeck EMF -chi k_B beta . grad T_e in the cells
+VARIABLE_SCALAR(c.c.bulk, thermoelectric_perp, false);
+VARIABLE_VECTOR(c.c.bulk, thermoelectric_aniso, false, 3);
+VARIABLE_VECTOR(c.c.bulk, seebeck_emf, false, 3);
 } // namespace bulk
 
 namespace mat {
@@ -365,6 +371,7 @@ VARIABLE_SCALAR(gol, temperature_old, false);
 VARIABLE_SCALAR(gol, temp_tstep_criterion, false);
 VARIABLE_VECTOR(gol, Daniso, false, 6);
 VARIABLE_VECTOR(gol, aniso_flux, false, 3);
+VARIABLE_VECTOR(gol, peltier, false, 3);
 } // namespace ConductionVars
 } // namespace GeneralizedOhm
 

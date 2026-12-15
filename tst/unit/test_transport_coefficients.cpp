@@ -16,8 +16,9 @@
 // src/generalized_ohm/transport_coefficients.hpp: the plasma parameters against the NRL
 // Plasma Formulary, the Davies et al. (2021) resistivity fits against values from
 // gol_anisotropy.py and their limits, the Braginskii (1965) conductivity fits against
-// the same script and their limits, and the diffusivity scale against the Spitzer model
-// of the generalized Ohm's law package.
+// the same script and their limits, the Braginskii thermoelectric coefficient against
+// his table and its limits, and the diffusivity scale against the Spitzer model of the
+// generalized Ohm's law package.
 
 #include <cmath>
 #include <vector>
@@ -200,6 +201,44 @@ TEST_CASE("Transport: Braginskii conductivity limits and slope", "[transport]") 
           (2.0 * h);
       CHECK(tc::BraginskiiPerpendicularConductivitySlope(z, x) ==
             Approx(fd).margin(1.0e-6));
+    }
+  }
+}
+
+TEST_CASE("Transport: Braginskii thermoelectric coefficient", "[transport]") {
+  // beta_0 of Braginskii's Table 2, the x = 0 limit beta_0' / delta_0
+  struct Ref {
+    Real z, par;
+  };
+  for (const auto &r : std::vector<Ref>{
+           {1.0, 0.7110}, {2.0, 0.9052}, {3.0, 1.016}, {4.0, 1.090}, {1.0e12, 1.521}}) {
+    INFO("Z = " << r.z);
+    CHECK(tc::BraginskiiThermoelectric(r.z, 1.0).par == Approx(r.par).epsilon(1.0e-3));
+  }
+  // Between the rows, linear in 1 / Z, and Z < 1 takes the Z = 1 row
+  CHECK(tc::BraginskiiThermoelectric(0.5, 1.0).perp ==
+        tc::BraginskiiThermoelectric(1.0, 1.0).perp);
+  for (const Real z : {1.0, 1.5, 2.0, 3.5, 13.0, 79.0, 1.0e3}) {
+    INFO("Z = " << z);
+    // Unmagnetized: isotropic
+    const auto beta0 = tc::BraginskiiThermoelectric(z, 0.0);
+    CHECK(beta0.perp == beta0.par);
+    CHECK(beta0.wedge == 0.0);
+    // Strongly magnetized: beta_perp -> beta_1' / x^2 and beta_wedge -> 3 / (2 x)
+    const Real xl = 1.0e4;
+    const auto beta_inf = tc::BraginskiiThermoelectric(z, xl);
+    CHECK(beta_inf.perp * xl * xl > 3.7);
+    CHECK(beta_inf.perp * xl * xl < 5.2);
+    CHECK(beta_inf.wedge * xl == Approx(1.5).epsilon(1.0e-6));
+    // On a grid in x: 0 < beta_perp <= beta_par, decreasing
+    Real last = beta0.perp;
+    for (Real lx = -3.0; lx <= 4.0; lx += 0.01) {
+      const auto beta = tc::BraginskiiThermoelectric(z, std::pow(10.0, lx));
+      CHECK(beta.par == beta0.par);
+      CHECK(beta.perp > 0.0);
+      CHECK(beta.perp <= last);
+      CHECK(beta.wedge >= 0.0);
+      last = beta.perp;
     }
   }
 }
