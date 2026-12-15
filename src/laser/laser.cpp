@@ -303,13 +303,24 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
                                refraction_density_fraction < 1.0,
                            "laser/refraction_density_fraction must be in [0, 1).");
   params.Add("refraction_density_fraction", refraction_density_fraction);
-  const Real min_energy_fraction = pin->GetOrAddReal("laser", "min_energy_fraction", 0.0);
+  // Absorption only ever multiplies the energy of a ray by a number below one, so a ray
+  // that is trapped in a region where it is absorbed slowly is traced for thousands of
+  // passes while its energy is far below anything that matters. This ends it.
+  const Real min_energy_fraction =
+      pin->GetOrAddReal("laser", "min_energy_fraction", 1.0e-10);
   PARTHENON_REQUIRE_THROWS(min_energy_fraction >= 0.0 && min_energy_fraction < 1.0,
                            "laser/min_energy_fraction must be in [0, 1).");
   params.Add("min_energy_fraction", min_energy_fraction);
   const Real min_energy = pin->GetOrAddReal("laser", "min_energy", 0.0);
   PARTHENON_REQUIRE_THROWS(min_energy >= 0.0, "laser/min_energy must not be negative.");
   params.Add("min_energy", min_energy);
+  // A ray is removed, with a message, when it has been through this many passes. That
+  // bounds the length of a sweep, so it has to be below the limit of the iteration.
+  const int max_ray_passes = pin->GetOrAddInteger("laser", "max_ray_passes", 2000);
+  PARTHENON_REQUIRE_THROWS(max_ray_passes >= 1 && max_ray_passes < kMaxSweepPasses,
+                           "laser/max_ray_passes must be at least 1 and less than the "
+                           "limit of passes of a sweep.");
+  params.Add("max_ray_passes", max_ray_passes);
 
   params.Add("laser_info", laser_info);
 
@@ -353,6 +364,7 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
   laser->AddSwarmValue<pl::t, pl::particles>(m_real);
   laser->AddSwarmValue<pl::energy, pl::particles>(m_real);
   laser->AddSwarmValue<pl::initial_energy, pl::particles>(m_real);
+  laser->AddSwarmValue<pl::passes, pl::particles>(m_real);
   laser->AddSwarmValue<particles::ray_tracer::vx, pl::particles>(m_real);
   laser->AddSwarmValue<particles::ray_tracer::vy, pl::particles>(m_real);
   laser->AddSwarmValue<particles::ray_tracer::vz, pl::particles>(m_real);
@@ -456,7 +468,7 @@ TaskCollection LaserUpdateTasks(Mesh *pm, const Real t0, const Real dt) {
                                      InitializeLaserSweep, md, md_dudt, t0, dt);
 
     // keep pushing particles until there are none left
-    auto [itl, push] = tl.AddSublist(init_particles, {1, 100000});
+    auto [itl, push] = tl.AddSublist(init_particles, {1, kMaxSweepPasses});
     auto reset_comms = itl.AddTask(none, parthenon::ResetSwarmsCommunicationMesh, md_sp);
     auto send = itl.AddTask(reset_comms, parthenon::SendSwarmsMesh, md_sp);
     auto recv = itl.AddTask(send | reset_comms, parthenon::ReceiveSwarmsMesh, md_sp);
@@ -732,6 +744,7 @@ TaskStatus InitializeLaserSweep(MeshData<Real> *md, MeshData<Real> *md_dudt,
     auto &vz = swarm->Get<Real>(particles::ray_tracer::vz::name()).Get();
     auto &energy = swarm->Get<Real>(PL::energy::name()).Get();
     auto &initial_energy = swarm->Get<Real>(PL::initial_energy::name()).Get();
+    auto &passes = swarm->Get<Real>(PL::passes::name()).Get();
     auto &lambda = swarm->Get<Real>(PL::wavelength::name()).Get();
     auto &deposit_next_cell = swarm->Get<Real>(PL::deposit_next_cell::name()).Get();
     auto &refraction_enabled = swarm->Get<Real>(PL::refraction_enabled::name()).Get();
@@ -772,6 +785,7 @@ TaskStatus InitializeLaserSweep(MeshData<Real> *md, MeshData<Real> *md_dudt,
 
           energy(pidx) = laser_pts(n, sample::wgt) * laser_energy(laser_id(n));
           initial_energy(pidx) = energy(pidx);
+          passes(pidx) = 0;
           deposit_next_cell(pidx) = 0;
 
           if constexpr (parthenon::IsCoord<parthenon::UniformCylindrical>()) {
@@ -818,14 +832,16 @@ class LaserIntegrator : public RayTrace::IntegratorBase<Pack> {
                   const Real dt, const Real tstop, const Real enable_deposition,
                   const Real collision_coeff, const Real refraction_temperature_cutoff,
                   const Real refraction_density_fraction, const Real min_energy_fraction,
-                  const Real min_energy)
+                  const Real min_energy, const int max_ray_passes)
       : Base(packs, swarm, block, particle, ndim, context), packs(packs), block(block),
         ndim(ndim), dt(dt), tstop(tstop), enable_deposition(enable_deposition),
         collision_coeff(collision_coeff),
         refraction_temperature_cutoff(refraction_temperature_cutoff),
         refraction_density_fraction(refraction_density_fraction),
         min_energy_fraction(min_energy_fraction), min_energy(min_energy),
+        max_ray_passes(max_ray_passes),
         initial_energy(swarm(block, particles::laser::initial_energy(), particle)),
+        passes(swarm(block, particles::laser::passes(), particle)),
         time(swarm(block, particles::laser::t(), particle)),
         energy(swarm(block, particles::laser::energy(), particle)),
         wavelength(swarm(block, particles::laser::wavelength(), particle)),
@@ -932,6 +948,11 @@ class LaserIntegrator : public RayTrace::IntegratorBase<Pack> {
     swarm(block, particles::laser::energy(), pidx) = energy;
     swarm(block, particles::laser::deposit_next_cell(), pidx) = deposit_next_cell;
     swarm(block, particles::laser::refraction_enabled(), pidx) = refraction_enabled;
+    swarm(block, particles::laser::passes(), pidx) = passes + 1.0;
+    if (!done && passes + 1.0 >= max_ray_passes) {
+      report_stuck("has been through the most passes it is allowed");
+      retire();
+    }
     if (done) {
       context.MarkParticleForRemoval(pidx);
     } else {
@@ -939,7 +960,26 @@ class LaserIntegrator : public RayTrace::IntegratorBase<Pack> {
     }
   }
 
+  // The ray took the most steps one pass allows, and is removed
+  KOKKOS_FUNCTION
+  void step_limit_reached() {
+    report_stuck("took too many steps in one pass");
+    retire();
+  }
+
  private:
+  // Say what a ray that is removed for being stuck looks like, which is what it takes to
+  // find out why it was
+  KOKKOS_FUNCTION
+  void report_stuck(const char *reason) const {
+    printf("Laser: ray %d on block %d %s, and is removed with %g of its initial energy "
+           "of %g erg. It is at x = (%g, %g, %g) with v = (%g, %g, %g), in the %s "
+           "mode, after %d passes, at time %g.\n",
+           pidx, block, reason, energy / initial_energy, initial_energy, x[0], x[1], x[2],
+           v[0], v[1], v[2], refraction_enabled ? "refracting" : "ballistic",
+           static_cast<int>(passes) + 1, time);
+  }
+
   // The ray has nothing left to deposit, and is removed when it is committed
   KOKKOS_FORCEINLINE_FUNCTION void retire() {
     energy = 0.0;
@@ -1112,7 +1152,9 @@ class LaserIntegrator : public RayTrace::IntegratorBase<Pack> {
   Pack &packs;
   const int block, ndim;
   const Real dt, tstop, enable_deposition, collision_coeff, refraction_temperature_cutoff,
-      refraction_density_fraction, min_energy_fraction, min_energy, initial_energy;
+      refraction_density_fraction, min_energy_fraction, min_energy;
+  const int max_ray_passes;
+  const Real initial_energy, passes;
   Real time, energy, wavelength;
   bool deposit_next_cell, refraction_enabled;
   bool done = false;
@@ -1137,7 +1179,7 @@ TaskStatus Update(MeshData<Real> *md, MeshData<Real> *md_dudt, const Real dt) {
   static auto desc_ps = parthenon::MakeSwarmPackDescriptor<
       swarm_position::x, swarm_position::y, swarm_position::z, PL::t,
       particles::ray_tracer::vx, particles::ray_tracer::vy, particles::ray_tracer::vz,
-      PL::energy, PL::initial_energy, PL::wavelength, PL::deposit_next_cell,
+      PL::energy, PL::initial_energy, PL::passes, PL::wavelength, PL::deposit_next_cell,
       PL::refraction_enabled>(PL::particles::name());
   auto ps = desc_ps.GetPack(md);
 
@@ -1150,6 +1192,7 @@ TaskStatus Update(MeshData<Real> *md, MeshData<Real> *md_dudt, const Real dt) {
   const auto min_energy_fraction =
       pm->packages.Get("laser")->Param<Real>("min_energy_fraction");
   const auto min_energy = pm->packages.Get("laser")->Param<Real>("min_energy");
+  const auto max_ray_passes = pm->packages.Get("laser")->Param<int>("max_ray_passes");
 
   auto clog = pm->packages.Get("laser")->Param<Real>("coulomb_log");
   Real ei_coll_coeff = (4.0 / 3.0) * std::sqrt(2.0 * M_PI / pc::me) *
@@ -1163,7 +1206,7 @@ TaskStatus Update(MeshData<Real> *md, MeshData<Real> *md_dudt, const Real dt) {
   const auto status = RayTrace::Trace<LaserIntegrator>(
       ps, packs, pm, dt, tstop, enable_laser_deposition, ei_coll_coeff,
       refraction_temperature_cutoff, refraction_density_fraction, min_energy_fraction,
-      min_energy);
+      min_energy, max_ray_passes);
 
   for (int b = 0; b < md->NumBlocks(); b++) {
     md->GetSwarmData(b)->Get(PL::particles::name())->RemoveMarkedParticles();

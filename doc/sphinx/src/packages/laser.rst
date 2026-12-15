@@ -156,10 +156,15 @@ single cycle, so there is no finite ray transit time.
 
 A ray is removed when it leaves the mesh, when it has deposited all of
 its energy at the critical surface, or when its energy falls to zero.
-It can also be removed earlier, without depositing what is left, when
-its energy drops below ``min_energy_fraction`` of its initial energy or
-below ``min_energy``, which keeps rays that are absorbed only slowly
-from being traced for a very long time.
+It is also removed, without depositing what is left, when its energy
+drops below ``min_energy_fraction`` of its initial energy or below
+``min_energy``. Absorption only ever scales the energy of a ray down, so
+without this a ray that is trapped, in a cavity for example, is traced
+for thousands of passes after its energy has become negligible. A ray that has been through
+``max_ray_passes`` passes, or that takes 100000 steps in one pass, is
+removed as well, with a message that gives its position, velocity, energy
+and transport mode. It is stuck, most likely in a region that it cannot
+get out of.
 
 After the trace, the package votes on the time step. The absorption of
 each ray already accounts for the heating of the electrons in the cell
@@ -221,10 +226,21 @@ defined in its own contiguous, zero-based ``<laser0>``, ``<laser1>``,
      - Safety factor on the laser-limited time step.
    * - min_energy_fraction
      - Real
-     - ``0.0``
+     - ``1e-10``
      - A ray whose energy falls below this fraction of its initial energy is no longer
        traced and is removed. Its remaining energy is not deposited. Must be in
-       :math:`[0, 1)`; the default removes a ray only when it has no energy left.
+       :math:`[0, 1)`; ``0`` removes a ray only when it has no energy left. Absorption
+       never brings a ray's energy to exactly zero, so a ray that is trapped, in a
+       cavity for example, is otherwise traced for thousands of passes after its
+       energy has become negligible.
+   * - max_ray_passes
+     - int
+     - ``2000``
+     - A ray that has been through this many passes (rounds of tracing and communicating
+       rays) is removed, with a message that gives its state. It bounds the length of a
+       sweep, so that a ray that cannot leave a region does not hold the run up. A sweep
+       of a healthy problem takes tens to a few hundred passes. Must be at least 1 and
+       less than 100000, the limit of the passes of a sweep.
    * - min_energy
      - Real
      - ``0.0``

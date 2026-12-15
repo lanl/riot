@@ -39,6 +39,10 @@ constexpr Real kFaceNudge = 20 * kFaceEps;
 //   kStepOvershoot - relative amount (times min cell size) a step is extended
 //                    past a face so the crossing is unambiguous.
 constexpr Real kStepOvershoot = 1.e-8;
+// The most steps that one ray may take in one call of Trace. A ray crosses a block in at
+// most a few hundred, so reaching it means the ray goes in circles without leaving the
+// block. The integrator is told (step_limit_reached) and the ray stops for this pass.
+constexpr int kMaxStepsPerPass = 100000;
 
 KOKKOS_FORCEINLINE_FUNCTION
 Real sign(const Real val) { return (val > 0) - (val < 0); };
@@ -247,6 +251,11 @@ class IntegratorBase : public CellInfo {
     return h2 == big ? h : std::min(h, 0.5 * (h1 + h2));
   }
 
+  // Called when the ray has taken kMaxStepsPerPass steps in one pass. The ray goes on in
+  // the next pass unless the integrator retires it.
+  KOKKOS_INLINE_FUNCTION
+  void step_limit_reached() {}
+
   KOKKOS_INLINE_FUNCTION
   bool is_active() const { return context.IsActive(pidx); }
 
@@ -439,7 +448,12 @@ TaskStatus Trace(SwarmPack_t &ps, VarPack_t &v, Mesh *pm, Args &&...args) {
         if (context.IsActive(n)) {
           Integrator integrator = MakeIntegrator<Integrator>(
               targs, std::index_sequence_for<Args...>{}, v, ps, b, n, ndim, context);
+          int steps = 0;
           while (!integrator.stop()) {
+            if (steps++ == kMaxStepsPerPass) {
+              integrator.step_limit_reached();
+              break;
+            }
             integrator.set_cell();
             integrator.advance();
           }
