@@ -27,13 +27,13 @@
 #include <parthenon/driver.hpp>
 #include <parthenon/package.hpp>
 
-#include "resistivity.hpp"
+#include "generalized_ohm.hpp"
 #include "resistivity_equation.hpp"
 #include "riot_utils/discrete_operators.hpp"
 #include "riot_utils/riot_loops.hpp"
 #include "variables.hpp"
 
-namespace Resistivity {
+namespace GeneralizedOhm {
 
 namespace {
 namespace DiscreteOperators = RiotUtils::DiscreteOperators;
@@ -368,7 +368,7 @@ void AddAnisoPoyntingFlux(MeshData<Real> *md_in, MeshData<Real> *md_out) {
 //! model. Its cell EMF reads two ghost layers of faces, which blocks of a single cell
 //! cannot fill, so the coarsest multigrid levels keep the isotropic operator.
 bool AnisotropicGrid(MeshData<Real> *md_mat) {
-  auto &pkg = md_mat->GetMeshPointer()->packages.Get("resistivity");
+  auto &pkg = md_mat->GetMeshPointer()->packages.Get("generalized_ohm");
   if (!pkg->Param<bool>("anisotropic")) return false;
   for (const auto &ib : {md_mat->GetBoundsI(IndexDomain::interior),
                          md_mat->GetBoundsJ(IndexDomain::interior),
@@ -421,7 +421,7 @@ KOKKOS_FORCEINLINE_FUNCTION Real EdgeOhmicHeating(const Coords_t &coords, const 
 } // namespace
 
 //----------------------------------------------------------------------------------------
-//! \fn  TaskStatus Resistivity::AddResistiveFluxes
+//! \fn  TaskStatus GeneralizedOhm::AddResistiveFluxes
 //! \brief Add the explicit resistive EMF eta J to the edge fluxes of bfield, after
 //!        CalculateCornerEMF has filled them with the ideal EMF, and the Poynting flux
 //!        eta J x B to the energy fluxes, with the anisotropic correction of the
@@ -431,7 +431,7 @@ TaskStatus AddResistiveFluxes(MeshData<Real> *md) {
   FillResistivity(md);
   SetResistiveEMF<true, ffbulk::bfield, ffbulk::bfield>(md, md, md);
   SetPoyntingFlux<true, ffbulk::bfield>(md, md);
-  if (md->GetMeshPointer()->packages.Get("resistivity")->Param<bool>("anisotropic")) {
+  if (md->GetMeshPointer()->packages.Get("generalized_ohm")->Param<bool>("anisotropic")) {
     SetAnisoCellEMF<ffbulk::bfield>(md, md);
     AddAnisoEMF<ffbulk::bfield>(md, md);
     AddAnisoPoyntingFlux<ffbulk::bfield>(md, md);
@@ -440,14 +440,16 @@ TaskStatus AddResistiveFluxes(MeshData<Real> *md) {
 }
 
 //----------------------------------------------------------------------------------------
-//! \fn  TaskStatus Resistivity::SetImplicitResistiveFluxes
+//! \fn  TaskStatus GeneralizedOhm::SetImplicitResistiveFluxes
 //! \brief Set the bfield edge fluxes to the resistive EMF of the solution B* of the
 //!        implicit solve, and the energy fluxes to its Poynting flux, with the
 //!        anisotropic correction of the braginskii model
 TaskStatus SetImplicitResistiveFluxes(MeshData<Real> *md_u, MeshData<Real> *md_base) {
   SetResistiveEMF<false, rbfield, ffbulk::bfield>(md_u, md_base, md_base);
   SetPoyntingFlux<false, rbfield>(md_u, md_base);
-  if (md_u->GetMeshPointer()->packages.Get("resistivity")->Param<bool>("anisotropic")) {
+  if (md_u->GetMeshPointer()
+          ->packages.Get("generalized_ohm")
+          ->Param<bool>("anisotropic")) {
     SetAnisoCellEMF<rbfield>(md_u, md_base);
     AddAnisoEMF<ffbulk::bfield>(md_base, md_base);
     AddAnisoPoyntingFlux<rbfield>(md_u, md_base);
@@ -514,11 +516,11 @@ void UpdateResistiveEnergyImpl(MeshData<Real> *md, const Real dt) {
 } // namespace
 
 //----------------------------------------------------------------------------------------
-//! \fn  TaskStatus Resistivity::UpdateResistiveEnergy
+//! \fn  TaskStatus GeneralizedOhm::UpdateResistiveEnergy
 //! \brief Update the total energy with the divergence of the implicit Poynting flux, and
 //!        with ionization deposit the Ohmic heating in the electrons
 TaskStatus UpdateResistiveEnergy(MeshData<Real> *md, const Real dt) {
-  auto &pkg = md->GetMeshPointer()->packages.Get("resistivity");
+  auto &pkg = md->GetMeshPointer()->packages.Get("generalized_ohm");
   if (pkg->Param<bool>("heat_electrons")) {
     UpdateResistiveEnergyImpl<true>(md, dt);
   } else {
@@ -566,7 +568,7 @@ void AddAnisoOhmicHeating(MeshData<Real> *md, MeshData<Real> *dudt) {
 } // namespace
 
 //----------------------------------------------------------------------------------------
-//! \fn  TaskStatus Resistivity::AddOhmicHeating
+//! \fn  TaskStatus GeneralizedOhm::AddOhmicHeating
 //! \brief The Ohmic heating of the explicit EMF as an electron energy source in dudt,
 //!        sum_n 1/4 sum_e eta_e J_e^2 over the four E_n edges of each cell. Summed with
 //!        the cell volumes, this is sum_e V_e J_e E_e over the edges, the loss of the
@@ -597,7 +599,7 @@ TaskStatus AddOhmicHeating(MeshData<Real> *md, MeshData<Real> *dudt) {
                   EdgeOhmicHeating<2, bf>(coords, cc, pv, c, d1, d2);
         });
       });
-  if (md->GetMeshPointer()->packages.Get("resistivity")->Param<bool>("anisotropic")) {
+  if (md->GetMeshPointer()->packages.Get("generalized_ohm")->Param<bool>("anisotropic")) {
     AddAnisoOhmicHeating(md, dudt);
   }
   return TaskStatus::complete;
@@ -655,7 +657,8 @@ TaskStatus ApplyResistive(std::shared_ptr<MeshData<Real>> &md_mat,
                                       std::set<PDOpt>{PDOpt::WithFluxes});
   auto veta = riot::MakePack<ffbulk::Deta>(md_mat.get());
   if (vin.GetNBlocks() == 0) return TaskStatus::complete;
-  const Real dt = md->GetMeshPointer()->packages.Get("resistivity")->Param<Real>("dt");
+  const Real dt =
+      md->GetMeshPointer()->packages.Get("generalized_ohm")->Param<Real>("dt");
   ApplyResistiveDir<0>(md, vin, vout, veta, dt);
   ApplyResistiveDir<1>(md, vin, vout, veta, dt);
   ApplyResistiveDir<2>(md, vin, vout, veta, dt);
@@ -799,7 +802,7 @@ void CopyFaceFieldDir(MeshData<Real> *md, const PackFrom_t &vfrom, const PackTo_
 } // namespace
 
 //----------------------------------------------------------------------------------------
-//! \fn  TaskStatus Resistivity::CopyBToResistiveSolve
+//! \fn  TaskStatus GeneralizedOhm::CopyBToResistiveSolve
 //! \brief Set the initial guess and right hand side of the resistive solve to B^n
 TaskStatus CopyBToResistiveSolve(MeshData<Real> *md_base, MeshData<Real> *md_u,
                                  MeshData<Real> *md_rhs) {
@@ -815,7 +818,7 @@ TaskStatus CopyBToResistiveSolve(MeshData<Real> *md_base, MeshData<Real> *md_u,
 }
 
 //----------------------------------------------------------------------------------------
-//! \fn  TaskID Resistivity::ResistiveEquation::Ax
+//! \fn  TaskID GeneralizedOhm::ResistiveEquation::Ax
 //! \brief The edge EMF eta curl md_in, corrected at fine-coarse boundaries on leaf
 //!        grids (including the base_block_coarsenings multigrid levels), then the face
 //!        update. Two-level composite multigrid levels skip the flux correction, as in
@@ -836,14 +839,15 @@ parthenon::TaskID ResistiveEquation::Ax(parthenon::TaskList &tl,
 }
 
 //----------------------------------------------------------------------------------------
-//! \fn  TaskStatus Resistivity::ResistiveEquation::SetDiagonal
+//! \fn  TaskStatus GeneralizedOhm::ResistiveEquation::SetDiagonal
 TaskStatus ResistiveEquation::SetDiagonal(std::shared_ptr<MeshData<Real>> &md_mat,
                                           std::shared_ptr<MeshData<Real>> &md_diag) {
   auto *md = md_diag.get();
   auto v = riot::MakePack<rbfield>(md);
   auto veta = riot::MakePack<eebulk::Deta, ffbulk::Deta>(md_mat.get());
   if (v.GetNBlocks() == 0) return TaskStatus::complete;
-  const Real dt = md->GetMeshPointer()->packages.Get("resistivity")->Param<Real>("dt");
+  const Real dt =
+      md->GetMeshPointer()->packages.Get("generalized_ohm")->Param<Real>("dt");
   SetResistiveDiagonalDir<0>(md, v, veta, dt);
   SetResistiveDiagonalDir<1>(md, v, veta, dt);
   SetResistiveDiagonalDir<2>(md, v, veta, dt);
@@ -856,4 +860,4 @@ TaskStatus ResistiveEquation::SetDiagonal(std::shared_ptr<MeshData<Real>> &md_ma
   return TaskStatus::complete;
 }
 
-} // namespace Resistivity
+} // namespace GeneralizedOhm

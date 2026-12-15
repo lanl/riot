@@ -107,9 +107,9 @@ def analyze():
     analyze_status = True
 
     for problem_id, contrast, _, max_err, max_iters in IMPLICIT_RUNS:
-        # time, dt, cycle, nbtotal, ME, max_divB_dx, resistivity_iterations
-        hst = np.loadtxt("build/src/" + problem_id + ".out0.hst", ndmin=2)
-        ncycles = len(hst) - 1
+        hst = riot.history(problem_id)
+        divb, iters = hst["max_divB_dx"], hst["resistivity_iterations"]
+        ncycles = len(divb) - 1
 
         # NSTEPS steps of tlim / NSTEPS, and possibly a round-off sized last step (the
         # history times have too few digits to give the steps)
@@ -119,7 +119,8 @@ def analyze():
                 dts = np.append(dts, tlim - dts.sum())
             return np.prod(1.0 / (1.0 + lam * dts))
 
-        if np.isnan(hst).any() or not NSTEPS <= ncycles <= NSTEPS + 1:
+        nan = any(np.isnan(c).any() for c in hst.values())
+        if nan or not NSTEPS <= ncycles <= NSTEPS + 1:
             logger.warning("{0}: NaN or {1:d} cycles".format(problem_id, ncycles))
             analyze_status = False
             continue
@@ -129,27 +130,27 @@ def analyze():
                 "{0}: field error {1:g} > {2:g}".format(problem_id, err, max_err)
             )
             analyze_status = False
-        if hst[:, 5].max() > 1.0e-12:
+        if divb.max() > 1.0e-12:
             logger.warning(
-                "{0}: max div B dx too large: {1:g}".format(problem_id, hst[:, 5].max())
+                "{0}: max div B dx too large: {1:g}".format(problem_id, divb.max())
             )
             analyze_status = False
-        if hst[1:, 6].max() > max_iters:
+        if iters[1:].max() > max_iters:
             logger.warning(
                 "{0}: {1:g} solver iterations > {2:d}".format(
-                    problem_id, hst[1:, 6].max(), max_iters
+                    problem_id, iters[1:].max(), max_iters
                 )
             )
             analyze_status = False
 
     problem_id, contrast, _, max_err = EXPLICIT
-    hst = np.loadtxt("build/src/" + problem_id + ".out0.hst", ndmin=2)
-    dts = np.diff(hst[:, 0])
+    hst = riot.history(problem_id)
+    dts = np.diff(hst["time"])
 
     def rk2(lam, tlim):
         return np.prod(1.0 - lam * dts + 0.5 * (lam * dts) ** 2)
 
-    if np.isnan(hst).any():
+    if any(np.isnan(c).any() for c in hst.values()):
         logger.warning(problem_id + ": NaN encountered")
         return False
     err, _ = field_error(problem_id, 64, contrast, rk2)
@@ -158,9 +159,11 @@ def analyze():
             "{0}: field error {1:g} > {2:g}".format(problem_id, err, max_err)
         )
         analyze_status = False
-    if hst[:, 5].max() > 1.0e-12:
+    if hst["max_divB_dx"].max() > 1.0e-12:
         logger.warning(
-            "{0}: max div B dx too large: {1:g}".format(problem_id, hst[:, 5].max())
+            "{0}: max div B dx too large: {1:g}".format(
+                problem_id, hst["max_divB_dx"].max()
+            )
         )
         analyze_status = False
     return analyze_status

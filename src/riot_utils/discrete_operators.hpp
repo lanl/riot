@@ -13,11 +13,12 @@
 // This file was made in part with generative AI.
 //
 // Discrete operators on the staggered mesh, used by the constrained-transport kernels
-// (hydro/ct.cpp) and resistivity (resistivity/). Directions d, n, p, q are 0-based; for
-// an edge or face along n, p = (n+1)%3 and q = (n+2)%3 are the transverse directions. The
-// unit offsets dp, dq, ... come from IndexSpace::GetDelta and are zero along collapsed
-// directions, so differences along those directions vanish without any dimensionality
-// branching. The same offsets shift the cell indices used for the geometry.
+// (hydro/ct.cpp) and resistivity (generalized_ohm/). Directions d, n, p, q are 0-based;
+// for an edge or face along n, p = (n+1)%3 and q = (n+2)%3 are the transverse directions.
+// The unit offsets dp, dq, ... come from IndexSpace::GetDelta and are zero along
+// collapsed directions, so differences along those directions vanish without any
+// dimensionality branching. The same offsets shift the cell indices used for the
+// geometry.
 //
 // Curl maps edge EMFs to faces by Stokes. Its adjoint, DualCurl, is
 // J = V_e^-1 C^T V_f B, the circulation of B around the dual face of an edge (the loop

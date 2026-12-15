@@ -22,8 +22,8 @@
 // They are given here in Braginskii's dimensionless form; the resistive ones scale the
 // magnetic diffusivity DiffusivityScale = (c^2 / 4 pi) m_e / (n_e e^2 tau_e).
 
-#ifndef RESISTIVITY_TRANSPORT_COEFFICIENTS_HPP_
-#define RESISTIVITY_TRANSPORT_COEFFICIENTS_HPP_
+#ifndef GENERALIZED_OHM_TRANSPORT_COEFFICIENTS_HPP_
+#define GENERALIZED_OHM_TRANSPORT_COEFFICIENTS_HPP_
 
 #include <algorithm>
 #include <cmath>
@@ -33,7 +33,7 @@
 
 #include "ionization/ionization.hpp"
 
-namespace Resistivity {
+namespace GeneralizedOhm {
 namespace Transport {
 using parthenon::Real;
 
@@ -123,6 +123,6 @@ KOKKOS_INLINE_FUNCTION Gyrotropic DaviesResistivity(const Real z, const Real x) 
 }
 
 } // namespace Transport
-} // namespace Resistivity
+} // namespace GeneralizedOhm
 
-#endif // RESISTIVITY_TRANSPORT_COEFFICIENTS_HPP_
+#endif // GENERALIZED_OHM_TRANSPORT_COEFFICIENTS_HPP_

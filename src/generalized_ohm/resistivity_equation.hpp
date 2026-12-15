@@ -31,7 +31,7 @@
 
 #include "variables.hpp"
 
-namespace Resistivity {
+namespace GeneralizedOhm {
 
 class ResistiveEquation {
  public:
@@ -57,6 +57,6 @@ using ResistiveSolver = parthenon::solvers::BiCGSTABSolver<
                                  parthenon::solvers::ProlongationBlockInteriorDefault,
                                  parthenon::solvers::RestrictionFullWeighting>>;
 
-} // namespace Resistivity
+} // namespace GeneralizedOhm
 
 #endif // RESISTIVITY_RESISTIVITY_EQUATION_HPP_

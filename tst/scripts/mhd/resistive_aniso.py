@@ -192,14 +192,13 @@ def analyze():
         base = "build/src/" + problem_id + ".out1."
         data0 = phdf(base + "00000.phdf")
         data = phdf(base + "final.phdf")
-        # time, dt, cycle, nbtotal, ME, max_divB_dx[, resistivity_iterations]
-        hst = np.loadtxt("build/src/" + problem_id + ".out0.hst", ndmin=2)
-        if np.isnan(hst).any():
+        hst = riot.history(problem_id)
+        if any(np.isnan(c).any() for c in hst.values()):
             logger.warning(problem_id + ": NaN encountered")
             analyze_status = False
             continue
         b0 = float(args[args.index("--b0") + 1]) if "--b0" in args else 3.3e4
-        divb = hst[:, 5].max() / max(b0, 1.0)
+        divb = hst["max_divB_dx"].max() / max(b0, 1.0)
         logger.debug("{0}: max div B dx / B0 {1:g}".format(problem_id, divb))
         if not divb <= 1.0e-13:
             logger.warning("{0}: max div B dx / B0 {1:g}".format(problem_id, divb))
@@ -231,7 +230,7 @@ def analyze():
             analyze_status = False
 
         if problem_id in MAX_ITERS:
-            iters = hst[1:, 6].max()
+            iters = hst["resistivity_iterations"][1:].max()
             logger.debug("{0}: max solver iterations {1:g}".format(problem_id, iters))
             if iters > MAX_ITERS[problem_id]:
                 logger.warning(
@@ -255,7 +254,7 @@ def analyze():
         lam = 2.0 * (np.sin(np.pi * dx) / (0.5 * dx)) ** 2
         weight = 0.0 if f == "par" else np.cos(np.pi * dx) ** f
         rate = (d_par + weight * d_aniso) * lam
-        dt = np.diff(hst[:, 0])
+        dt = np.diff(hst["time"])
         err = abs(ratio / np.prod(1.0 / (1.0 + rate * dt)) - 1.0)
         logger.debug(
             "{0}: D_par {1:g}, D_perp / D_par {2:g}, decay error {3:g}".format(

@@ -10,12 +10,13 @@
 // license in this material to reproduce, prepare derivative works, distribute copies to
 // the public, perform publicly and display publicly, and to permit others to do so.
 //========================================================================================
-#ifndef RESISTIVITY_RESISTIVITY_HPP_
-#define RESISTIVITY_RESISTIVITY_HPP_
+#ifndef GENERALIZED_OHM_GENERALIZED_OHM_HPP_
+#define GENERALIZED_OHM_GENERALIZED_OHM_HPP_
 // This file was made in part with generative AI.
 //
-// Ohmic resistivity for CT MHD, dB/dt = -curl(eta J) with J = curl B, for B in
-// Heaviside-Lorentz units and the factors of c absorbed into J and the EMF
+// Generalized Ohm's law package, so far Ohmic resistivity for CT MHD, dB/dt =
+// -curl(eta J) with J = curl B, for B in Heaviside-Lorentz units and the factors of c
+// absorbed into J and the EMF
 // (J = J_HL / c, EMF = c E_HL). Throughout the package eta (and the Deta fields) is the
 // magnetic diffusivity D_eta in length^2/time, not the resistivity, which in Gaussian
 // units is 4 pi D_eta / c^2 (s). The resistive EMF eta J lives on the cell edges, like
@@ -32,10 +33,10 @@
 #include <parthenon/driver.hpp>
 #include <parthenon/package.hpp>
 
-namespace Resistivity {
+namespace GeneralizedOhm {
 using namespace parthenon::package::prelude;
 
-// resistivity.cpp
+// generalized_ohm.cpp
 std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin);
 Real EstimateTimestepMesh(MeshData<Real> *md);
 Real resistivity_iterations(MeshData<Real> *md);
@@ -53,6 +54,6 @@ TaskStatus CopyBToResistiveSolve(MeshData<Real> *md_base, MeshData<Real> *md_u,
 TaskStatus SetImplicitResistiveFluxes(MeshData<Real> *md_u, MeshData<Real> *md_base);
 TaskStatus UpdateResistiveEnergy(MeshData<Real> *md, const Real dt);
 TaskStatus AddOhmicHeating(MeshData<Real> *md, MeshData<Real> *dudt);
-} // namespace Resistivity
+} // namespace GeneralizedOhm
 
-#endif // RESISTIVITY_RESISTIVITY_HPP_
+#endif // GENERALIZED_OHM_GENERALIZED_OHM_HPP_

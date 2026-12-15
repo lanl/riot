@@ -24,9 +24,9 @@
 #include <kokkos_abstraction.hpp>
 #include <parthenon/package.hpp>
 
+#include "generalized_ohm.hpp"
 #include "ionization/ionization.hpp"
 #include "microphysics/eos_riot.hpp"
-#include "resistivity.hpp"
 #include "resistivity_model.hpp"
 #include "riot_limits.hpp"
 #include "riot_utils/discrete_operators.hpp"
@@ -34,7 +34,7 @@
 #include "transport_coefficients.hpp"
 #include "variables.hpp"
 
-namespace Resistivity {
+namespace GeneralizedOhm {
 
 namespace {
 namespace DiscreteOperators = RiotUtils::DiscreteOperators;
@@ -120,7 +120,7 @@ void FillPlasmaResistivity(MeshData<Real> *md, const IndexDomain domain) {
   using lt = RiotUtils::LoopType<>;
   using w = ccbulk::Deta_aniso;
   auto pm = md->GetMeshPointer();
-  auto &pkg = pm->packages.Get("resistivity");
+  auto &pkg = pm->packages.Get("generalized_ohm");
   auto v = riot::MakePack<ccmat::rho, cm::rho, ccmat::volume_fraction,
                           cm::ionization_zbar, ccbulk::electron_temperature,
                           ccbulk::temperature, ccbulk::Deta, ccbulk::bfield, w>(md);
@@ -218,11 +218,11 @@ void FillPlasmaResistivity(MeshData<Real> *md, const IndexDomain domain) {
 } // namespace
 
 //----------------------------------------------------------------------------------------
-//! \fn  void Resistivity::FillCellResistivity
+//! \fn  void GeneralizedOhm::FillCellResistivity
 //! \brief Set eta in the cells of domain from the state
 void FillCellResistivity(MeshData<Real> *md, const IndexDomain domain) {
   auto pm = md->GetMeshPointer();
-  auto &pkg = pm->packages.Get("resistivity");
+  auto &pkg = pm->packages.Get("generalized_ohm");
   using lt = RiotUtils::LoopType<>;
 
   if (!pkg->Param<bool>("plasma")) {
@@ -247,7 +247,7 @@ void FillCellResistivity(MeshData<Real> *md, const IndexDomain domain) {
 }
 
 //----------------------------------------------------------------------------------------
-//! \fn  TaskStatus Resistivity::FillResistivity
+//! \fn  TaskStatus GeneralizedOhm::FillResistivity
 //! \brief Set eta in the cells from the state (ghosts included), then on the interior
 //!        edges and faces
 TaskStatus FillResistivity(MeshData<Real> *md) {
@@ -263,4 +263,4 @@ TaskStatus FillResistivity(MeshData<Real> *md) {
   return TaskStatus::complete;
 }
 
-} // namespace Resistivity
+} // namespace GeneralizedOhm

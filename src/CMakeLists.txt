@@ -27,6 +27,13 @@ set (SRC_LIST
   diagnostics/riot_viz.hpp
   diagnostics/stb_impl.c
 
+  generalized_ohm/generalized_ohm.cpp
+  generalized_ohm/generalized_ohm.hpp
+  generalized_ohm/resistive_operator.cpp
+  generalized_ohm/resistivity_equation.hpp
+  generalized_ohm/resistivity_eta.cpp
+  generalized_ohm/resistivity_model.hpp
+
   gravity/gravity.cpp
   gravity/gravity.hpp
 
@@ -93,13 +100,6 @@ set (SRC_LIST
   radiation_transport/angular_grids/latlon_grid.cpp
   radiation_transport/angular_grids/latlon_grid.hpp
   radiation_transport/transport_utils/transport_utils.hpp
-
-  resistivity/resistive_operator.cpp
-  resistivity/resistivity.cpp
-  resistivity/resistivity.hpp
-  resistivity/resistivity_equation.hpp
-  resistivity/resistivity_eta.cpp
-  resistivity/resistivity_model.hpp
 
   riot_pgen/conduction_analytic.cpp
   riot_pgen/conduction_analytic.hpp

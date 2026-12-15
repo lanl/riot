@@ -126,19 +126,19 @@ def make_input():
         "physics",
         hydro=True,
         mhd=True,
-        resistivity=True,
+        generalized_ohm=True,
         ionization=True,
         fixed_fluid=not args.explicit,
     )
 
     riot.input("hydro", recon="plm", cfl=0.4)
     riot.input(
-        "resistivity",
+        "generalized_ohm",
         eta=args.eta,
         mode="explicit" if args.explicit else "implicit",
         model=args.model,
     )
-    riot.input("resistivity/solver_params", residual_tolerance=1.0e-12)
+    riot.input("generalized_ohm/solver_params", residual_tolerance=1.0e-12)
 
     riot.input("regions", file=__file__, name="resistive_aniso")
     riot.input(

@@ -14,6 +14,7 @@
 
 // Local Includes
 #include "diagnostics/diagnostics.hpp"
+#include "generalized_ohm/generalized_ohm.hpp"
 #include "gravity/gravity.hpp"
 #include "hydro/hydro.hpp"
 #include "ionization/ionization.hpp"
@@ -27,7 +28,6 @@
 #include "radiation_diffusion/multigroup_diffusion.hpp"
 #include "radiation_transport/algorithms/explicit.hpp"
 #include "radiation_transport/algorithms/jacobi.hpp"
-#include "resistivity/resistivity.hpp"
 #include "riot_driver.hpp"
 #include "riot_pgen/pgen.hpp"
 #include "riot_pgen/regions.hpp"
@@ -107,8 +107,9 @@ Packages_t RiotDriver::ProcessPackages(std::unique_ptr<ParameterInput> &pin) {
                            "Enable prescribed sources as a function of time");
   const bool do_tracers =
       pin->GetOrAddBoolean("physics", "tracers", false, "Enable tracer particles");
-  const bool do_resistivity = pin->GetOrAddBoolean(
-      "physics", "resistivity", false, "Enable Ohmic resistivity (requires MHD)");
+  const bool do_generalized_ohm =
+      pin->GetOrAddBoolean("physics", "generalized_ohm", false,
+                           "Enable the generalized Ohm's law (requires MHD)");
 
   // check for compatibility
   if (do_thinc) PARTHENON_REQUIRE(do_hydro, "THINC requires hydro.");
@@ -142,7 +143,8 @@ Packages_t RiotDriver::ProcessPackages(std::unique_ptr<ParameterInput> &pin) {
     PARTHENON_REQUIRE(do_hydro, "MHD requires hydro.");
     PARTHENON_REQUIRE(!do_mix, "MHD with the BHR mix model is not yet supported.");
   }
-  if (do_resistivity) PARTHENON_REQUIRE(do_mhd, "Resistivity requires MHD.");
+  if (do_generalized_ohm)
+    PARTHENON_REQUIRE(do_mhd, "The generalized Ohm's law requires MHD.");
 
   // add options to params
   riot->AddParam("do_hydro", do_hydro);
@@ -163,7 +165,7 @@ Packages_t RiotDriver::ProcessPackages(std::unique_ptr<ParameterInput> &pin) {
   riot->AddParam("do_ionization", do_ionization);
   riot->AddParam("do_prescribed_sources", do_prescribed_sources);
   riot->AddParam("do_tracers", do_tracers);
-  riot->AddParam("do_resistivity", do_resistivity);
+  riot->AddParam("do_generalized_ohm", do_generalized_ohm);
 
   // determine riot verbosity
   const bool verbose = pin->GetOrAddBoolean("riot", "verbose", true);
@@ -205,11 +207,11 @@ Packages_t RiotDriver::ProcessPackages(std::unique_ptr<ParameterInput> &pin) {
     auto hydro_pkg = Hydro::Initialize(pin.get(), mat_pkg.get());
     packages.Add(hydro_pkg);
   }
-  if (do_resistivity) {
-    auto resistivity_pkg = Resistivity::Initialize(pin.get());
-    packages.Add(resistivity_pkg);
-    if (resistivity_pkg->Param<bool>("implicit")) {
-      OperatorSplitTasks.push_back(Resistivity::ResistiveStep);
+  if (do_generalized_ohm) {
+    auto gol_pkg = GeneralizedOhm::Initialize(pin.get());
+    packages.Add(gol_pkg);
+    if (gol_pkg->Param<bool>("implicit")) {
+      OperatorSplitTasks.push_back(GeneralizedOhm::ResistiveStep);
     }
   }
   if (do_strength)

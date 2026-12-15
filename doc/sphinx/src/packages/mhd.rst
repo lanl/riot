@@ -85,13 +85,13 @@ includes :math:`B^2/2`, so they need no MHD-specific coupling. With ionization t
 hydro; conduction stays isotropic (it does not follow :math:`\vec{B}`). Sparse physics is turned off
 automatically when MHD is enabled.
 
-Resistivity
------------
+Generalized Ohm's law
+---------------------
 
-``physics/resistivity = true`` (with ``physics/mhd = true``) enables the
-resistivity package, which adds Ohmic resistivity through the magnetic
+``physics/generalized_ohm = true`` (with ``physics/mhd = true``) enables the
+generalized Ohm's law package, which adds Ohmic resistivity through the magnetic
 diffusivity :math:`D_\eta > 0` (length\ :sup:`2`/time) set by ``eta`` of the
-``<resistivity>`` block. It is built from the Gaussian resistivity
+``<generalized_ohm>`` block. It is built from the Gaussian resistivity
 :math:`\eta` (s) as :math:`D_\eta = c^2\eta/4\pi`. Ohm's law
 :math:`\vec{E}_\mathrm{HL} = (\eta/4\pi)\vec{J}_\mathrm{HL}` becomes
 :math:`\vec{\mathcal{E}} = D_\eta\vec{J}` with the factors of :math:`c` in
@@ -120,7 +120,7 @@ internal energy. ``mode`` chooses the time integration:
 - ``explicit`` (default) adds :math:`D_\eta\vec{J}` to the edge EMFs in each
   stage of the integrator. The time step is limited to
   :math:`\mathrm{cfl}/\sum_d 2D_\eta/\Delta x_d^2` in each cell, with the cell
-  :math:`D_\eta` and the hydro ``cfl`` (the resistivity package's time step
+  :math:`D_\eta` and the hydro ``cfl`` (the package's time step
   estimate), as well as by the fast speed. The Poynting flux is added to the
   hydro energy fluxes in the same stage.
 - ``implicit`` takes an operator-split backward Euler step after each
@@ -144,7 +144,7 @@ internal energy. ``mode`` chooses the time integration:
   whatever the solver tolerance. The solver is BiCGSTAB preconditioned by
   geometric multigrid, so ``parthenon/mesh/multigrid = true`` is required. Its
   options (``max_iterations``, ``residual_tolerance``, the multigrid
-  smoother, ...) go in the ``<resistivity/solver_params>`` block. With
+  smoother, ...) go in the ``<generalized_ohm/solver_params>`` block. With
   mesh refinement, ``parthenon/mesh/base_block_coarsenings = 1`` lets
   multigrid coarsen below the root grid and reduces the iteration count.
 
@@ -153,7 +153,7 @@ zero area and are left unchanged. The solve uses the mesh boundary conditions
 of ``ffbulk::bfield``. A zero-gradient copy of :math:`B_\phi` at a radial
 boundary would leave the current :math:`J_z = B_\phi/r` on the boundary
 edges, which drives a Poynting flux into the domain and makes round-off
-:math:`B_\phi` grow when :math:`D_\eta` is large there. The resistivity package
+:math:`B_\phi` grow when :math:`D_\eta` is large there. The package
 therefore holds :math:`rB_\phi` constant in the ghosts of a cylindrical
 ``outflow`` boundary in :math:`r` (current-free outflow).
 
@@ -316,12 +316,12 @@ Input Parameters
      - bool
      - ``false``
      - Evolve the ideal MHD equations with constrained transport.
-   * - resistivity
+   * - generalized_ohm
      - bool
      - ``false``
-     - Enable the resistivity package (requires ``mhd``).
+     - Enable the generalized Ohm's law package (requires ``mhd``).
 
-.. list-table:: Parameters of the ``<resistivity>`` block (with ``physics/resistivity = true``).
+.. list-table:: Parameters of the ``<generalized_ohm>`` block (with ``physics/generalized_ohm = true``).
    :class: wraptable
    :header-rows: 1
    :widths: 25 12 18 45
@@ -402,7 +402,7 @@ addition to those of Chapter :ref:`chap:hydro`. ``ffbulk`` is
      - 1, 1, 2
      - Face, Derived, OneCopy, CellMemAligned; Riemann-solve scratch: a cell-aligned copy of the face-normal field, the upwind mass flux proxy and the two transverse face EMFs.
 
-.. list-table:: Fields registered by the resistivity package.
+.. list-table:: Fields registered by the generalized Ohm's law package.
    :class: wraptable
    :header-rows: 1
    :widths: 30 14 16 40
@@ -418,7 +418,7 @@ addition to those of Chapter :ref:`chap:hydro`. ``ffbulk`` is
    * - ccbulk::Deta
      - :math:`D_\eta`
      - 1
-     - Cell, Derived, OneCopy; magnetic diffusivity from ``resistivity/model``.
+     - Cell, Derived, OneCopy; magnetic diffusivity from ``generalized_ohm/model``.
    * - eebulk::Deta
      - :math:`D_{\eta,e}`
      - —

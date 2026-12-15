@@ -13,10 +13,10 @@
 // This file was made in part with generative AI.
 
 // Unit tests for the electron transport coefficients in
-// src/resistivity/transport_coefficients.hpp: the plasma parameters against the NRL
+// src/generalized_ohm/transport_coefficients.hpp: the plasma parameters against the NRL
 // Plasma Formulary, the Davies et al. (2021) resistivity fits against values from
 // gol_anisotropy.py and their limits, and the diffusivity scale against the Spitzer
-// model of the resistivity package.
+// model of the generalized Ohm's law package.
 
 #include <cmath>
 #include <vector>
@@ -26,12 +26,12 @@
 
 #include <parthenon/package.hpp>
 
-#include "resistivity/resistivity_model.hpp"
-#include "resistivity/transport_coefficients.hpp"
+#include "generalized_ohm/resistivity_model.hpp"
+#include "generalized_ohm/transport_coefficients.hpp"
 
 using Catch::Approx;
 using parthenon::Real;
-namespace tc = Resistivity::Transport;
+namespace tc = GeneralizedOhm::Transport;
 
 namespace {
 constexpr Real kelvin_per_ev = 11604.5;
@@ -66,7 +66,7 @@ TEST_CASE("Transport: diffusivity scale is the inverse Spitzer diffusivity",
       const Real clog = 7.0;
       const Real tau = tc::ElectronCollisionTime(ne, tele, zbar, clog);
       const Real d = tc::DiffusivityScale(ne, tau);
-      CHECK(d * Resistivity::SpitzerInverseDiffusivity(tele, zbar, clog) ==
+      CHECK(d * GeneralizedOhm::SpitzerInverseDiffusivity(tele, zbar, clog) ==
             Approx(1.0).epsilon(1.0e-12));
     }
   }

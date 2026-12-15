@@ -22,15 +22,15 @@
 #include <parthenon/driver.hpp>
 #include <parthenon/package.hpp>
 
+#include "generalized_ohm.hpp"
 #include "hydro/hydro.hpp"
-#include "resistivity.hpp"
 #include "resistivity_equation.hpp"
 #include "resistivity_model.hpp"
 #include "riot_utils/riot_loops.hpp"
 #include "riot_utils/riot_utils.hpp"
 #include "variables.hpp"
 
-namespace Resistivity {
+namespace GeneralizedOhm {
 namespace ccbulk = cell_variables::cell_averaged::bulk;
 namespace eebulk = edge_variables::edge_averaged::bulk;
 namespace ffbulk = face_variables::face_averaged::bulk;
@@ -104,21 +104,22 @@ Real ResistiveTimestep(MeshData<Real> *md) {
 } // namespace
 
 //----------------------------------------------------------------------------------------
-//! \fn  std::shared_ptr<StateDescriptor> Resistivity::Initialize
-//! \brief Parameters and fields of the resistivity package
+//! \fn  std::shared_ptr<StateDescriptor> GeneralizedOhm::Initialize
+//! \brief Parameters and fields of the generalized Ohm's law package
 std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
-  auto pkg = std::make_shared<StateDescriptor>("resistivity");
+  auto pkg = std::make_shared<StateDescriptor>("generalized_ohm");
   Params &params = pkg->AllParams();
 
   const bool do_ionization = pin->GetOrAddBoolean("physics", "ionization", false);
 
   const Real eta = pin->GetReal(
-      "resistivity", "eta",
+      "generalized_ohm", "eta",
       "Magnetic diffusivity D_eta (not the resistivity), in length^2/time; "
       "D_eta0 of the power law, and a multiplier of the Spitzer diffusivity");
-  PARTHENON_REQUIRE_THROWS(eta > 0.0, "resistivity/eta must be > 0");
+  PARTHENON_REQUIRE_THROWS(eta > 0.0, "generalized_ohm/eta must be > 0");
   const std::string mode = pin->GetOrAddString(
-      "resistivity", "mode", "explicit", std::vector<std::string>{"explicit", "implicit"},
+      "generalized_ohm", "mode", "explicit",
+      std::vector<std::string>{"explicit", "implicit"},
       "Time integration of the resistive term: explicit EMF, or an operator split "
       "backward Euler step");
   const bool implicit = (mode == "implicit");
@@ -129,7 +130,7 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
   // The power law diffusivity eta (rho / rho0)^-alpha (the constant model is alpha = 0),
   // or eta times the Spitzer diffusivity. Both are clamped to [eta_min, eta_max].
   const std::string model = pin->GetOrAddString(
-      "resistivity", "model", "constant",
+      "generalized_ohm", "model", "constant",
       std::vector<std::string>{"constant", "power_law", "spitzer", "braginskii"},
       "Diffusivity model: constant, the power law eta (rho/rho0)^-exponent, the "
       "magnetic diffusivity of the Spitzer resistivity, or the tensor diffusivity of "
@@ -142,21 +143,22 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
   const bool plasma = (model == "spitzer" || anisotropic);
   params.Add("plasma", plasma);
   const bool power_law = (model == "power_law");
-  const Real rho0 = power_law ? pin->GetReal("resistivity", "rho0",
+  const Real rho0 = power_law ? pin->GetReal("generalized_ohm", "rho0",
                                              "Reference density of the power law")
                               : 1.0;
   const Real alpha =
-      power_law ? pin->GetReal("resistivity", "exponent",
+      power_law ? pin->GetReal("generalized_ohm", "exponent",
                                "Exponent alpha of the power law, eta ~ rho^-alpha")
                 : 0.0;
-  const Real eta_min = pin->GetOrAddReal("resistivity", "eta_min", 0.0,
+  const Real eta_min = pin->GetOrAddReal("generalized_ohm", "eta_min", 0.0,
                                          "Lower bound of the magnetic diffusivity");
   const Real eta_max =
-      pin->GetOrAddReal("resistivity", "eta_max", std::numeric_limits<Real>::max(),
+      pin->GetOrAddReal("generalized_ohm", "eta_max", std::numeric_limits<Real>::max(),
                         "Upper bound of the magnetic diffusivity, e.g. its vacuum value");
-  PARTHENON_REQUIRE_THROWS(rho0 > 0.0, "resistivity/rho0 must be > 0");
-  PARTHENON_REQUIRE_THROWS(0.0 <= eta_min && eta_min <= eta_max,
-                           "Need 0 <= resistivity/eta_min <= resistivity/eta_max");
+  PARTHENON_REQUIRE_THROWS(rho0 > 0.0, "generalized_ohm/rho0 must be > 0");
+  PARTHENON_REQUIRE_THROWS(
+      0.0 <= eta_min && eta_min <= eta_max,
+      "Need 0 <= generalized_ohm/eta_min <= generalized_ohm/eta_max");
   PARTHENON_REQUIRE_THROWS(!plasma || do_ionization,
                            "The " + model +
                                " resistivity needs physics/ionization = true");
@@ -237,7 +239,7 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
     params.Add("iterations", 0, Params::Mutability::Mutable);
     params.Add("solver", std::make_shared<ResistiveSolver>(
                              "resistivity_base", "resistivity_u", "resistivity_rhs", pin,
-                             "resistivity/solver_params", ResistiveEquation()));
+                             "generalized_ohm/solver_params", ResistiveEquation()));
 
     parthenon::HstVar_list scalar_histories{};
     scalar_histories.emplace_back(parthenon::UserHistoryOperation::max,
@@ -256,7 +258,7 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
 }
 
 //----------------------------------------------------------------------------------------
-//! \fn  Real Resistivity::EstimateTimestepMesh
+//! \fn  Real GeneralizedOhm::EstimateTimestepMesh
 //! \brief The explicit resistive limit, cfl / sum_d 2 eta / dx_d^2 with the hydro cfl and
 //!        eta in the cells from the current state. With the braginskii model eta is the
 //!        largest eigenvalue D_perp of the tensor, D_par plus half the trace of its
@@ -264,7 +266,7 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
 Real EstimateTimestepMesh(MeshData<Real> *md) {
   auto pm = md->GetParentPointer();
   FillCellResistivity(md, IndexDomain::interior);
-  const Real min_dt = pm->packages.Get("resistivity")->Param<bool>("anisotropic")
+  const Real min_dt = pm->packages.Get("generalized_ohm")->Param<bool>("anisotropic")
                           ? ResistiveTimestep<true>(md)
                           : ResistiveTimestep<false>(md);
   const Real cfl = pm->packages.Get("hydro")->Param<Real>("cfl");
@@ -272,14 +274,14 @@ Real EstimateTimestepMesh(MeshData<Real> *md) {
 }
 
 //----------------------------------------------------------------------------------------
-//! \fn  Real Resistivity::resistivity_iterations
+//! \fn  Real GeneralizedOhm::resistivity_iterations
 //! \brief Iterations of the most recent implicit resistive solve (history output)
 Real resistivity_iterations(MeshData<Real> *md) {
-  return md->GetMeshPointer()->packages.Get("resistivity")->Param<int>("iterations");
+  return md->GetMeshPointer()->packages.Get("generalized_ohm")->Param<int>("iterations");
 }
 
 //----------------------------------------------------------------------------------------
-//! \fn  TaskCollection Resistivity::ResistiveStep
+//! \fn  TaskCollection GeneralizedOhm::ResistiveStep
 //! \brief Operator split backward Euler step of Ohmic resistivity. Solve A B* = B^n (see
 //!        resistivity_equation.hpp), then set the edge EMF to eta curl B* and update B^n
 //!        with constrained transport, B^{n+1} = B^n - dt curl E. With ionization the
@@ -291,7 +293,7 @@ parthenon::TaskCollection ResistiveStep(Mesh *pmesh, parthenon::SimTime &tm,
   parthenon::TaskCollection tc;
   TaskID none(0);
 
-  auto &pkg = pmesh->packages.Get("resistivity");
+  auto &pkg = pmesh->packages.Get("generalized_ohm");
   pkg->UpdateParam("dt", dt);
   auto solver = pkg->Param<std::shared_ptr<ResistiveSolver>>("solver");
   const bool multilevel = pmesh->multilevel;
@@ -369,4 +371,4 @@ parthenon::TaskCollection ResistiveStep(Mesh *pmesh, parthenon::SimTime &tm,
   return tc;
 }
 
-} // namespace Resistivity
+} // namespace GeneralizedOhm
