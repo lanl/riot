@@ -431,7 +431,7 @@ void BlockInitData::init_magnetic_field(MeshBlock *pmb, MeshBlockData<Real> *rc,
   auto bh = bvar->data.GetHostMirror();
   for (int d = 0; d < 3; d++) {
     element_loop(faces[d], [&](const int k, const int j, const int i) {
-      bh(d, 0, 0, k, j, i) = 0.0;
+      bh(d, 0, 0, 0, k, j, i) = 0.0;
     });
   }
 
@@ -472,7 +472,7 @@ void BlockInitData::init_magnetic_field(MeshBlock *pmb, MeshBlockData<Real> *rc,
       std::array<bool, 3> off{d == 0, d == 1, d == 2};
       sample("f_b_bfield", faces[d], off, d,
              [&](const int k, const int j, const int i, const Real b) {
-               bh(d, 0, 0, k, j, i) = b;
+               bh(d, 0, 0, 0, k, j, i) = b;
              });
     }
     // CT preserves div B but cannot remove it, so reject a sampled field that is not
@@ -490,10 +490,10 @@ void BlockInitData::init_magnetic_field(MeshBlock *pmb, MeshBlockData<Real> *rc,
           Real dxmin = dx[0];
           for (int d = 0; d < ndim; d++) {
             const int kd = k + (d == 2), jd = j + (d == 1), id = i + (d == 0);
-            flux += measure(faces[d], kd, jd, id) * bh(d, 0, 0, kd, jd, id) -
-                    measure(faces[d], k, j, i) * bh(d, 0, 0, k, j, i);
+            flux += measure(faces[d], kd, jd, id) * bh(d, 0, 0, 0, kd, jd, id) -
+                    measure(faces[d], k, j, i) * bh(d, 0, 0, 0, k, j, i);
             dxmin = std::min(dxmin, dx[d]);
-            max_b = std::max(max_b, std::abs(bh(d, 0, 0, k, j, i)));
+            max_b = std::max(max_b, std::abs(bh(d, 0, 0, 0, k, j, i)));
           }
           max_divb =
               std::max(max_divb, std::abs(flux) / measure(TE::CC, k, j, i) * dxmin);
@@ -548,7 +548,7 @@ void BlockInitData::init_magnetic_field(MeshBlock *pmb, MeshBlockData<Real> *rc,
         }
         // radial faces on the axis have zero area (and circulation)
         const Real area = measure(faces[d], k, j, i);
-        bh(d, 0, 0, k, j, i) = (area > 0.0) ? circ / area : 0.0;
+        bh(d, 0, 0, 0, k, j, i) = (area > 0.0) ? circ / area : 0.0;
       });
     }
   }
@@ -560,9 +560,9 @@ void BlockInitData::init_magnetic_field(MeshBlock *pmb, MeshBlockData<Real> *rc,
   block_loop<state>([&](const int k, const int j, const int i) {
     Real b2 = 0.0;
     for (int d = 0; d < 3; d++) {
-      const Real blo = bh(d, 0, 0, k, j, i);
+      const Real blo = bh(d, 0, 0, 0, k, j, i);
       const Real bhi =
-          (d < ndim) ? bh(d, 0, 0, k + (d == 2), j + (d == 1), i + (d == 0)) : blo;
+          (d < ndim) ? bh(d, 0, 0, 0, k + (d == 2), j + (d == 1), i + (d == 0)) : blo;
       Real whi = 0.5;
       if (d == 0 && curvilinear) {
         const Real xlo = coords->Xf<X1DIR>(i);

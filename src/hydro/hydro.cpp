@@ -272,7 +272,6 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin,
                              "MHD is only implemented for uniform Cartesian and "
                              "cylindrical coordinates");
     PARTHENON_REQUIRE_THROWS(!do_strength, "MHD is incompatible with material strength");
-    PARTHENON_REQUIRE_THROWS(!do_ionization, "MHD is incompatible with ionization");
 
     // Face-centered magnetic field, evolved with constrained transport. The edge fluxes
     // automatically allocated by WithFluxes hold the EMFs. Node memory layout is
