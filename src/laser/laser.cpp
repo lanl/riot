@@ -353,9 +353,6 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
   laser->AddField<ccbulk::ionization_zbar>(m);
   m = Metadata(
       {Metadata::Node, Metadata::Derived, Metadata::OneCopy, Metadata::FillGhost});
-  m.RegisterRefinementOps<parthenon::refinement_ops::ProlongateSharedMinMod,
-                          parthenon::refinement_ops::RestrictAverage,
-                          parthenon::refinement_ops::ProlongateInternalAverage>();
   laser->AddField<nv::electron_number_density>(m);
 
   Metadata mswarm({Metadata::Provides, Metadata::None});
