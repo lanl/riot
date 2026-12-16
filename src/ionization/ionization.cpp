@@ -121,6 +121,44 @@ using RiotLimits::MAX_MATERIALS;
 
 namespace {
 
+//----------------------------------------------------------------------------------------
+//! \struct Ionization::ConductionReductions
+//! \brief Global reductions used by the nonlinear conduction solve.
+//!
+//! Each AllReduce owns a duplicated MPI communicator, which is expensive to create, so
+//! they are built once in Initialize and shared by every conduction solve (the electron
+//! and ion steps and all retry attempts run one at a time, and every solve sets the
+//! reduction value before use).
+struct ConductionReductions {
+  std::shared_ptr<parthenon::AllReduce<Real>> residual_norm =
+      std::make_shared<parthenon::AllReduce<Real>>();
+  std::shared_ptr<parthenon::AllReduce<Real>> positive_step =
+      std::make_shared<parthenon::AllReduce<Real>>();
+  std::shared_ptr<parthenon::AllReduce<Real>> correction_norm =
+      std::make_shared<parthenon::AllReduce<Real>>();
+  std::shared_ptr<parthenon::AllReduce<Real>> temperature_minimum =
+      std::make_shared<parthenon::AllReduce<Real>>();
+#ifndef NDEBUG
+  std::shared_ptr<parthenon::AllReduce<Real>> jacobian_check_difference_norm =
+      std::make_shared<parthenon::AllReduce<Real>>();
+  std::shared_ptr<parthenon::AllReduce<Real>> jacobian_check_analytic_norm =
+      std::make_shared<parthenon::AllReduce<Real>>();
+#endif
+
+  // A reduction left in flight by an aborted solve would make the next StartReduce a
+  // no-op; start every solve from a clean state.
+  void Reset() {
+    residual_norm->active = false;
+    positive_step->active = false;
+    correction_norm->active = false;
+    temperature_minimum->active = false;
+#ifndef NDEBUG
+    jacobian_check_difference_norm->active = false;
+    jacobian_check_analytic_norm->active = false;
+#endif
+  }
+};
+
 #ifndef NDEBUG
 // Debug-build check of the analytic conduction Jacobian. A perturbation v of the iterate
 // is applied to the analytic operator and compared with the finite-difference
@@ -481,6 +519,10 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
       conduction_base_container, conduction_u_container, conduction_rhs_container, pin,
       "ionization/linear_solver_params");
   physics->AddParam<>("MGBiCGSTABsolver", bicg_solver);
+  if (electron_thermal_conduction || ion_thermal_conduction) {
+    physics->AddParam<>("conduction_reductions",
+                        std::make_shared<ConductionReductions>());
+  }
 
   // Store the previous timestep, since for 'relative' timestep control,
   // the updated timestep change is based on the size of the previous timestep.
@@ -1119,10 +1161,13 @@ ConductionStepAttempt(Mesh *pmesh, parthenon::SimTime &tm, const Real dt,
 
   const int num_partitions = pmesh->DefaultNumPartitions();
   parthenon::TaskRegion &tr = tc.AddRegion(num_partitions);
-  auto newton_residual_norm = std::make_shared<parthenon::AllReduce<Real>>();
-  auto newton_positive_step = std::make_shared<parthenon::AllReduce<Real>>();
-  auto newton_correction_norm = std::make_shared<parthenon::AllReduce<Real>>();
-  auto newton_temperature_minimum = std::make_shared<parthenon::AllReduce<Real>>();
+  auto reductions =
+      pkg->Param<std::shared_ptr<ConductionReductions>>("conduction_reductions");
+  reductions->Reset();
+  auto newton_residual_norm = reductions->residual_norm;
+  auto newton_positive_step = reductions->positive_step;
+  auto newton_correction_norm = reductions->correction_norm;
+  auto newton_temperature_minimum = reductions->temperature_minimum;
   auto newton_control = std::make_shared<ConductionNewtonControl>();
   attempt_control = newton_control;
   const int max_newton_iterations =
@@ -1234,8 +1279,8 @@ ConductionStepAttempt(Mesh *pmesh, parthenon::SimTime &tm, const Real dt,
           pmesh->mesh_data.Add("conduction_check_analytic", md, {delta::name()});
       auto &md_T0 = pmesh->mesh_data.Add("conduction_check_T0", md, {delta::name()});
       auto &md_R0 = pmesh->mesh_data.Add("conduction_check_R0", md, {delta::name()});
-      auto difference_norm = std::make_shared<parthenon::AllReduce<Real>>();
-      auto analytic_norm = std::make_shared<parthenon::AllReduce<Real>>();
+      auto difference_norm = reductions->jacobian_check_difference_norm;
+      auto analytic_norm = reductions->jacobian_check_analytic_norm;
 
       // conductivity, local EOS terms, fluxes, and residual at the current temperature
       auto evaluate_residual = [&](parthenon::TaskID dependency) {
