@@ -192,8 +192,16 @@ void RiotDriver::SelectStageFields() {
     for (auto uid : pkg->GetAllMeshDataSubsets().at("dudt").GetUids()) {
       const auto &id = fields.GetFieldVarID(uid);
       // Burn and laser use the bulk field as a temporary deposition rate.
-      // Only the resulting material increments enter the energy update.
-      if (id.base_name == ccbulk::total_material_energy::name()) continue;
+      // Only the resulting material increments enter the energy update. The bulk
+      // energy is derived from the E_m, so any other bulk energy source would be lost.
+      if (id.base_name == ccbulk::total_material_energy::name()) {
+        PARTHENON_REQUIRE_THROWS(label == "TNBurn" || label == "laser",
+                                 "Package " + label +
+                                     " sources the bulk energy, which is derived from "
+                                     "the material energies; source "
+                                     "c.c.mat.total_material_energy instead");
+        continue;
+      }
       if (id.base_name == ccmat::total_material_energy::name()) {
         energy_ids.push_back(uid);
       } else if (parthenon::MetadataUtils::MatchFlags(sources,

@@ -968,8 +968,10 @@ AdvancedMaterialTemperatures(const bool &verbose, const Real &tflr,
     if constexpr (jacobi) {
       ubase[s] = vu(b, ccmat::internal_energy(m), k, j, i);
     } else {
-      auto &eosm = eos(map(vu(b, ccmat::rho(m)).sparse_id));
-      ubase[s] = rhob[s] * eosm.InternalEnergyFromDensityTemperature(rho[s], temp[s]);
+      RiotEOS::LambdaIndexerSingleCoord lambda(vu, b, m, k, j, i);
+      auto &eosm = eos(map(vu(b, ccmat::rho(m)).sparse_id) + vu(b, ccmat::rho(m)).v);
+      ubase[s] =
+          rhob[s] * eosm.InternalEnergyFromDensityTemperature(rho[s], temp[s], lambda);
     }
   }
 
@@ -1028,10 +1030,13 @@ AdvancedMaterialTemperatures(const bool &verbose, const Real &tflr,
 
     // Energy change
     for (int s = 0; s < n; ++s) {
-      auto &eosm = eos(map(vu(b, ccmat::rho(mat[s])).sparse_id));
+      // The same EOS (phase) and lambda as InternalEnergy and Closure::Apply
+      RiotEOS::LambdaIndexerSingleCoord lambda(vu, b, mat[s], k, j, i);
+      auto &eosm =
+          eos(map(vu(b, ccmat::rho(mat[s])).sparse_id) + vu(b, ccmat::rho(mat[s])).v);
       const Real cc =
-          rhob[s] * eosm.InternalEnergyFromDensityTemperature(rho[s], temp[s]);
-      const Real cv = eosm.SpecificHeatFromDensityTemperature(rho[s], temp[s]);
+          rhob[s] * eosm.InternalEnergyFromDensityTemperature(rho[s], temp[s], lambda);
+      const Real cv = eosm.SpecificHeatFromDensityTemperature(rho[s], temp[s], lambda);
       res[s] += ubase[s] - cc;
       scale[s] += std::abs(ubase[s]) + std::abs(cc);
       diag[s] += rhob[s] * cv;

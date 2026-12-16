@@ -385,6 +385,8 @@ TaskStatus CalculateTNBurnSource(MeshData<Real> *state, MeshData<Real> *src,
   auto product_masses_per_mat_reaction =
       tnburn->Param<ParArray3D<Real>>("product_masses_per_mat_reaction");
   auto num_iso_per_mat = materials->Param<ParArray1D<int>>("num_iso_per_mat");
+  // With ionization the product energy heats the cell's electrons (doc sec:tn)
+  const bool electrons = pmb->packages.Get("riot")->Param<bool>("do_ionization");
 
   // RHS variables; the inputs.  The reaction rates do not depend on much!
   auto v = riot::MakePack<ccbulk::temperature, ccmat::iso, ccmat::volume_fraction,
@@ -396,7 +398,8 @@ TaskStatus CalculateTNBurnSource(MeshData<Real> *state, MeshData<Real> *src,
   // Variables for which this package produces source terms
   auto dv = riot::MakePack<ccbulk::total_material_energy, ccmat::iso,
                            ccmat::tn_reaction_density, ccmat::rho,
-                           ccmat::total_material_energy>(src);
+                           ccmat::total_material_energy,
+                           ccbulk::electron_internal_energy>(src);
 
   using lt = RiotUtils::LoopType<>;
   auto idx_space = lt::GetIndexSpace(IndexDomain::interior, 0, nblocks, state,
@@ -513,8 +516,13 @@ TaskStatus CalculateTNBurnSource(MeshData<Real> *state, MeshData<Real> *src,
               const Real &atomic_mass_product_p =
                   product_masses_per_mat_reaction(globalmatid, r, p);
               RiotLoop::inner(idx_range, [&](const auto kji) {
-                int_eng(kji) +=
+                const Real product_eng =
                     rate(kji) * rd.EnergyOut[eid].interpToReal(logt(kji)) * mult;
+                int_eng(kji) += product_eng;
+                if (electrons) {
+                  const auto [k, j, i] = idx_range.GetKJI(kji);
+                  dv(b, ccbulk::electron_internal_energy(), k, j, i) += product_eng;
+                }
                 const Real drhop = rate(kji) * atomic_mass_product_p * mult;
                 drho(kji) += drhop;
                 dproduct(kji) += drhop;

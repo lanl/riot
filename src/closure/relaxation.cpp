@@ -1786,34 +1786,32 @@ TaskStatus Relax(MeshData<Real> *md, const Stage stage) {
               accepted = finite && (!cold || repaired);
             }
 
-            if (accepted) {
-              if (repaired) {
-                auto &stored = de_s;
-                auto &minimum = T_s;
-                for (int s = 0; s < n; ++s) {
-                  const int m = slice[s];
-                  const Real rb = rhobar_s[s], ee = electrons ? share[m] : 0.0;
-                  minimum[s] = Fallback::StoredFloor(C_s[s], rb, ke, ee);
-                  stored[s] = std::max(rb * (sie_s[s] + ke) + ee, minimum[s]);
-                }
-                auto original = [&](const int s) { return S(slice[s], comp::energy); };
-                PARTHENON_REQUIRE(!conservative ||
-                                      Fallback::BalanceStoredRepair(
-                                          n, original, minimum.data(), stored.data()),
-                                  "closure: could not conserve material energy at the "
-                                  "representable floor");
-                for (int s = 0; s < n; ++s) {
-                  const int m = slice[s];
-                  const Real rb = rhobar_s[s], ee = electrons ? share[m] : 0.0;
-                  const Real sie = stored[s] / rb - ke - ee / rb;
-                  const Real T = eos_c[s].TemperatureFromDensityInternalEnergy(
-                      rb / alpha_s[s], sie, lambda_c[s]);
-                  PARTHENON_REQUIRE(
-                      Fallback::MeetsTemperatureFloor(T, tfloor, sie, C_s[s]),
-                      "closure: stored material energy cannot represent the repaired "
-                      "floor");
-                }
+            // A repair that the stored energies cannot represent, or not conservatively,
+            // is rejected like any other unusable state: the next rung removes a
+            // material.
+            if (accepted && repaired) {
+              auto &stored = de_s;
+              auto &minimum = T_s;
+              for (int s = 0; s < n; ++s) {
+                const int m = slice[s];
+                const Real rb = rhobar_s[s], ee = electrons ? share[m] : 0.0;
+                minimum[s] = Fallback::StoredFloor(C_s[s], rb, ke, ee);
+                stored[s] = std::max(rb * (sie_s[s] + ke) + ee, minimum[s]);
               }
+              auto original = [&](const int s) { return S(slice[s], comp::energy); };
+              accepted = !conservative || Fallback::BalanceStoredRepair(
+                                              n, original, minimum.data(), stored.data());
+              for (int s = 0; s < n && accepted; ++s) {
+                const int m = slice[s];
+                const Real rb = rhobar_s[s], ee = electrons ? share[m] : 0.0;
+                const Real sie = stored[s] / rb - ke - ee / rb;
+                const Real T = eos_c[s].TemperatureFromDensityInternalEnergy(
+                    rb / alpha_s[s], sie, lambda_c[s]);
+                accepted = Fallback::MeetsTemperatureFloor(T, tfloor, sie, C_s[s]);
+              }
+            }
+
+            if (accepted) {
               for (int s = 0; s < n; s++) {
                 const int m = slice[s];
                 S(m, comp::alpha) = alpha_s[s];

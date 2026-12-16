@@ -1391,8 +1391,12 @@ TaskStatus JacobiFeedback(MeshData<Real> *rbase, MeshData<Real> *riter,
     electron_eos = materials->Param<RiotEOS::EOS_Array_t>("d.d.electron_EOS");
     eos_map = materials->Param<parthenon::ParArray1D<int>>("d.EOS_from_matid");
   }
-  const bool common_temperature =
-      !CoupledFields<temperature>::electrons && !Materials::SeparateTemperatures(pm);
+  // In relaxation mode the radiation temperature is the advanced cell (or electron)
+  // temperature. PTE recovers it in the closure from the old value, as on main.
+  const bool relaxation = Closure::RelaxationMode(pm);
+  const bool common_temperature = relaxation &&
+                                  !CoupledFields<temperature>::electrons &&
+                                  !Materials::SeparateTemperatures(pm);
   // Compute feedback
   auto idx_space =
       RiotFlatLoop::GetIndexSpace(IndexDomain::interior, vo.GetNBlocks(), rbase);
@@ -1492,7 +1496,7 @@ TaskStatus JacobiFeedback(MeshData<Real> *rbase, MeshData<Real> *riter,
         [[maybe_unused]] auto &electron_eos_ = electron_eos;
         [[maybe_unused]] auto &eos_map_ = eos_map;
         if constexpr (CoupledFields<temperature>::electrons) {
-          vu(b, temperature(), k, j, i) = vg(b, ccr::temperature(), k, j, i);
+          if (relaxation) vu(b, temperature(), k, j, i) = vg(b, ccr::temperature(), k, j, i);
           RadiationShared::ShareElectronFeedback(electron_eos_, eos_map_,
                                                  eint - eint_before, vu, b, k, j, i);
         }

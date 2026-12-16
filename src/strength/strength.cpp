@@ -47,6 +47,75 @@ std::shared_ptr<StateDescriptor> Initialize() {
 }
 
 //----------------------------------------------------------------------------------------
+//! \fn  void Strength::MaterialWorkSource
+//! \brief Write the E_m dudt of every material, which is zero where no strength
+//! material is present.  It runs even then, so that no stale value is left in the dudt.
+static void MaterialWorkSource(MeshData<Real> *state, MeshData<Real> *src,
+                               const std::vector<int> &strength_mats) {
+  namespace ccbulk = cell_variables::cell_averaged::bulk;
+  namespace ccmat = cell_variables::cell_averaged::mat;
+  namespace cm = cell_variables::material_averaged;
+  using lt = RiotUtils::LoopType<>;
+  const int nblocks = state->NumBlocks();
+  // An empty id list would pack every material
+  const bool has_strength = !strength_mats.empty();
+  // The energy split of the fluxes gives material m the mass share y_m
+  // of the deviatoric work S:e', with S = sum_n alpha_n S_n.  Its own work is alpha_m
+  // S_m:e' (doc eq. str-e), and the difference (alpha_m S_m - y_m S):e' (doc eq.
+  // str-corr), which sums to zero, goes to E_m through Closure::AddMaterialEnergySources.
+  auto vs = riot::MakePack<ccmat::rho, ccbulk::strain_rate>(state);
+  auto vss =
+      riot::MakePack<ccmat::volume_fraction, cm::deviatoric_stress>(state, strength_mats);
+  auto dvs = riot::MakePack<ccmat::total_material_energy>(src);
+  auto dvss = riot::MakePack<ccmat::total_material_energy>(src, strength_mats);
+  auto idx_s = lt::GetIndexSpace(IndexDomain::interior, 0, nblocks, state,
+                                 parthenon::TopologicalElement::CC);
+  RiotLoop::outer(
+      idx_s, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
+        auto pvs = RiotLoop::make_pack_view(idx_range, vs);
+        const int nmat = vs.GetSize(b, ccmat::rho());
+        const int nstr = has_strength ? vss.GetSize(b, ccmat::volume_fraction()) : 0;
+
+        // alpha_m S_m:e' of a strength material
+        auto work = [&](const int s, const auto kji) {
+          const auto [k, j, i] = idx_range.GetKJI(kji);
+          const Real sxx = vss(b, cm::deviatoric_stress(5 * s + 0), k, j, i);
+          const Real sxy = vss(b, cm::deviatoric_stress(5 * s + 1), k, j, i);
+          const Real sxz = vss(b, cm::deviatoric_stress(5 * s + 2), k, j, i);
+          const Real syy = vss(b, cm::deviatoric_stress(5 * s + 3), k, j, i);
+          const Real syz = vss(b, cm::deviatoric_stress(5 * s + 4), k, j, i);
+          const Real sde = sxx * pvs(ccbulk::strain_rate(0), kji) +
+                           syy * pvs(ccbulk::strain_rate(3), kji) -
+                           (sxx + syy) * pvs(ccbulk::strain_rate(5), kji) +
+                           2.0 * (sxy * pvs(ccbulk::strain_rate(1), kji) +
+                                  sxz * pvs(ccbulk::strain_rate(2), kji) +
+                                  syz * pvs(ccbulk::strain_rate(4), kji));
+          return vss(b, ccmat::volume_fraction(s), k, j, i) * sde;
+        };
+
+        // S:e' and the mixture density
+        RiotLoop::inner(idx_range, [&](const auto kji) {
+          const auto [k, j, i] = idx_range.GetKJI(kji);
+          Real swork = 0.0;
+          Real rsum = 0.0;
+          for (int s = 0; s < nstr; s++) {
+            swork += work(s, kji);
+          }
+          for (int m = 0; m < nmat; m++) {
+            rsum += vs(b, ccmat::rho(m), k, j, i);
+          }
+          for (int m = 0; m < nmat; m++) {
+            dvs(b, ccmat::total_material_energy(m), k, j, i) =
+                -vs(b, ccmat::rho(m), k, j, i) / rsum * swork;
+          }
+          for (int s = 0; s < nstr; s++) {
+            dvss(b, ccmat::total_material_energy(s), k, j, i) += work(s, kji);
+          }
+        });
+      });
+}
+
+//----------------------------------------------------------------------------------------
 //! \fn  TaskStatus Strength::CalculateStrengthSource
 //! \brief
 TaskStatus CalculateStrengthSource(MeshData<Real> *state, MeshData<Real> *src) {
@@ -71,7 +140,9 @@ TaskStatus CalculateStrengthSource(MeshData<Real> *state, MeshData<Real> *src) {
 
   // don't launch kernel if there are no blocks or strength materials
   const int nblocks = vb.GetNBlocks();
-  if (nblocks == 0 || dv.GetMaxNumberOfVars() == 0) return TaskStatus::complete;
+  if (nblocks == 0) return TaskStatus::complete;
+  MaterialWorkSource(state, src, strength_mats);
+  if (dv.GetMaxNumberOfVars() == 0) return TaskStatus::complete;
 
   const int ndim = pm->ndim;
   const int dj = (ndim > 1);
@@ -161,60 +232,6 @@ TaskStatus CalculateStrengthSource(MeshData<Real> *state, MeshData<Real> *src) {
         }
       });
 
-  // The energy split of the fluxes gives material m the mass share y_m
-  // of the deviatoric work S:e', with S = sum_n alpha_n S_n.  Its own work is alpha_m
-  // S_m:e' (doc eq. str-e), and the difference (alpha_m S_m - y_m S):e' (doc eq.
-  // str-corr), which sums to zero, goes to E_m through Closure::AddMaterialEnergySources.
-  auto vs = riot::MakePack<ccmat::rho, ccbulk::strain_rate>(state);
-  auto vss =
-      riot::MakePack<ccmat::volume_fraction, cm::deviatoric_stress>(state, strength_mats);
-  auto dvs = riot::MakePack<ccmat::total_material_energy>(src);
-  auto dvss = riot::MakePack<ccmat::total_material_energy>(src, strength_mats);
-  auto idx_s = lt::GetIndexSpace(IndexDomain::interior, 0, nblocks, state,
-                                 parthenon::TopologicalElement::CC);
-  RiotLoop::outer(
-      idx_s, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
-        auto pvs = RiotLoop::make_pack_view(idx_range, vs);
-        const int nmat = vs.GetSize(b, ccmat::rho());
-        const int nstr = vss.GetSize(b, ccmat::volume_fraction());
-
-        // alpha_m S_m:e' of a strength material
-        auto work = [&](const int s, const auto kji) {
-          const auto [k, j, i] = idx_range.GetKJI(kji);
-          const Real sxx = vss(b, cm::deviatoric_stress(5 * s + 0), k, j, i);
-          const Real sxy = vss(b, cm::deviatoric_stress(5 * s + 1), k, j, i);
-          const Real sxz = vss(b, cm::deviatoric_stress(5 * s + 2), k, j, i);
-          const Real syy = vss(b, cm::deviatoric_stress(5 * s + 3), k, j, i);
-          const Real syz = vss(b, cm::deviatoric_stress(5 * s + 4), k, j, i);
-          const Real sde = sxx * pvs(ccbulk::strain_rate(0), kji) +
-                           syy * pvs(ccbulk::strain_rate(3), kji) -
-                           (sxx + syy) * pvs(ccbulk::strain_rate(5), kji) +
-                           2.0 * (sxy * pvs(ccbulk::strain_rate(1), kji) +
-                                  sxz * pvs(ccbulk::strain_rate(2), kji) +
-                                  syz * pvs(ccbulk::strain_rate(4), kji));
-          return vss(b, ccmat::volume_fraction(s), k, j, i) * sde;
-        };
-
-        // S:e' and the mixture density
-        RiotLoop::inner(idx_range, [&](const auto kji) {
-          const auto [k, j, i] = idx_range.GetKJI(kji);
-          Real swork = 0.0;
-          Real rsum = 0.0;
-          for (int s = 0; s < nstr; s++) {
-            swork += work(s, kji);
-          }
-          for (int m = 0; m < nmat; m++) {
-            rsum += vs(b, ccmat::rho(m), k, j, i);
-          }
-          for (int m = 0; m < nmat; m++) {
-            dvs(b, ccmat::total_material_energy(m), k, j, i) =
-                -vs(b, ccmat::rho(m), k, j, i) / rsum * swork;
-          }
-          for (int s = 0; s < nstr; s++) {
-            dvss(b, ccmat::total_material_energy(s), k, j, i) += work(s, kji);
-          }
-        });
-      });
   return TaskStatus::complete;
 }
 

@@ -542,13 +542,28 @@ KOKKOS_INLINE_FUNCTION static Real BulkKineticEnergy(const View &pv, Index kji) 
 //! \brief Add kinetic energy and distribute the product energy after the mass update.
 //! The material dudt already accounts for reactant losses. Subtract those and the
 //! kinetic term from the reaction total to obtain the product energy. Weight by
-//! updated mass times initial specific heat, falling back to mass weights.
+//! updated mass times initial specific heat, falling back to mass weights. With
+//! ionization the products heat the electrons: UpdateToNextStage has added the dudt
+//! u_e, and the E_m share that energy by electron heat capacity.
 TaskStatus AddReactionEnergy(MeshData<Real> *umd, MeshData<Real> *src,
                              const Real beta_dt) {
+  auto pm = umd->GetParentPointer();
+  const bool electrons = pm->packages.Get("riot")->Param<bool>("do_ionization");
+  auto &materials = pm->packages.Get("materials");
+  RiotEOS::EOS_Array_t electron_eos;
+  parthenon::ParArray1D<int> eos_from_matid, nphase;
+  if (electrons) {
+    electron_eos = materials->Param<RiotEOS::EOS_Array_t>("d.d.electron_EOS");
+    eos_from_matid = materials->Param<parthenon::ParArray1D<int>>("d.EOS_from_matid");
+    nphase = materials->Param<parthenon::ParArray1D<int>>("d.nphase");
+  }
+
   auto v = riot::MakePack<ccmat::rho, ccmat::total_material_energy, cm::specific_heat,
-                          ccbulk::velocity>(umd);
+                          ccbulk::velocity, cm::rho, cm::lr_cache, cm::lT_cache,
+                          cm::ionization_zbar, ccbulk::electron_temperature>(umd);
   auto vs = riot::MakePack<ccmat::rho, ccmat::total_material_energy,
-                           ccbulk::total_material_energy>(src);
+                           ccbulk::total_material_energy,
+                           ccbulk::electron_internal_energy>(src);
   const int nblocks = v.GetNBlocks();
   if (nblocks == 0) return TaskStatus::complete;
 
@@ -560,8 +575,26 @@ TaskStatus AddReactionEnergy(MeshData<Real> *umd, MeshData<Real> *src,
         const int nmat = v.GetSize(b, ccmat::rho());
         auto pv = RiotLoop::make_pack_view(idx_range, v);
         auto pvs = RiotLoop::make_pack_view(idx_range, vs);
+        std::array<int, MAX_MATERIALS> eos_map;
+        if (electrons) {
+          RiotEOS::FillEosMap<ccmat::rho>(v, b, nmat, eos_from_matid, nphase, eos_map);
+        }
         RiotLoop::inner(idx_range, [&](const auto kji) {
           const auto [k, j, i] = idx_range.GetKJI(kji);
+          const Real ke = BulkKineticEnergy(pv, kji);
+          if (electrons) {
+            // The kinetic energy of the mass source, then the products by c_v,e,m
+            for (int m = 0; m < nmat; m++) {
+              v(b, ccmat::total_material_energy(m), k, j, i) +=
+                  beta_dt * ke * vs(b, ccmat::rho(m), k, j, i);
+            }
+            RiotEOS::LambdaIndexerMulti<decltype(v)> lambda(v, b, k, j, i);
+            Ionization::SplitEnergyToMaterials(
+                electron_eos, eos_map, lambda,
+                beta_dt * pvs(ccbulk::electron_internal_energy(), kji), 0.0, v, b, k, j,
+                i);
+            return;
+          }
           // Use the updated mass. Keep all four source sums local to the cell.
           auto rhobar = [&](const int m) { return v(b, ccmat::rho(m), k, j, i); };
           auto c = [&](const int m) {
@@ -570,7 +603,6 @@ TaskStatus AddReactionEnergy(MeshData<Real> *umd, MeshData<Real> *src,
           auto react = [&](const int m) {
             return vs(b, ccmat::total_material_energy(m), k, j, i);
           };
-          const Real ke = BulkKineticEnergy(pv, kji);
           Real gsum = 0.0, rsum = 0.0, csum = 0.0, msum = 0.0;
           for (int m = 0; m < nmat; m++) {
             gsum += vs(b, ccmat::rho(m), k, j, i);
