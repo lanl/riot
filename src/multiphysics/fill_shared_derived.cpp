@@ -37,10 +37,10 @@ using parthenon::IndexSplit;
 
 namespace Multiphysics {
 
-enum class StateSource { bulk, materials };
+// Problem generators supply bulk energy. Subsequent PTE solves use the sum of
+// material energies. Relaxation recovers thermodynamics after communication.
+enum class StateSource { initial, pte, relaxation };
 
-// Both representations communicate mixture velocity and mean ionization. Only the
-// bulk representation needs mixture internal energy for the subsequent PTE solve.
 template <StateSource source>
 void FillInteriorFields(MeshData<Real> *md) {
   namespace ccbulk = cell_variables::cell_averaged::bulk;
@@ -52,14 +52,11 @@ void FillInteriorFields(MeshData<Real> *md) {
   const bool do_ionization = riot->Param<bool>("do_ionization");
   const bool do_mhd =
       riot->Param<bool>("do_hydro") && pm->packages.Get("hydro")->Param<bool>("do_mhd");
-  const bool has_material_momenta =
-      source == StateSource::materials && Closure::MaterialVelocities(pm);
 
   // ccbulk::bfield is only registered with MHD; it is only accessed when do_mhd
-  // (ccmat::momentum only with a velocity not in equilibrium)
   auto v =
-      riot::MakePack<ccmat::rho, ccmat::momentum, ccbulk::rho, ccbulk::momentum,
-                     ccbulk::velocity, ccbulk::total_material_energy,
+      riot::MakePack<ccmat::rho, ccmat::total_material_energy, ccbulk::rho,
+                     ccbulk::momentum, ccbulk::velocity, ccbulk::total_material_energy,
                      ccbulk::internal_energy, ccbulk::electron_internal_energy,
                      ccbulk::pressure, ccbulk::electron_pressure, ccmat::ionization_zbar,
                      cm::ionization_zbar, ccbulk::bfield>(md);
@@ -78,8 +75,7 @@ void FillInteriorFields(MeshData<Real> *md) {
         auto pv = RiotLoop::make_pack_view(idx_range, v);
         const int nummat = v.GetSize(b, ccmat::rho());
 
-        // Compute bulk density (flooring material densities), and the bulk momentum as
-        // the sum of the material momenta when the velocity is not in equilibrium
+        // Sum the nonnegative partial densities and, for PTE, the material energies.
         for (int m = 0; m < nummat; ++m) {
           auto pv_sp = RiotLoop::make_sparse_pack_view(idx_range, v, m);
           RiotLoop::inner(idx_range, [&](const auto kji) {
@@ -87,13 +83,9 @@ void FillInteriorFields(MeshData<Real> *md) {
                 (m == 0)
                     ? std::max(pv_sp(ccmat::rho(), kji), 0.0)
                     : pv(ccbulk::rho(), kji) + std::max(pv_sp(ccmat::rho(), kji), 0.0);
-            if (has_material_momenta) {
-              for (int d = 0; d < 3; d++) {
-                pv(ccbulk::momentum(d), kji) =
-                    (m == 0)
-                        ? pv_sp(ccmat::momentum(d), kji)
-                        : pv(ccbulk::momentum(d), kji) + pv_sp(ccmat::momentum(d), kji);
-              }
+            if constexpr (source == StateSource::pte) {
+              Real &E = pv(ccbulk::total_material_energy(), kji);
+              E = (m == 0 ? Real(0) : E) + pv_sp(ccmat::total_material_energy(), kji);
             }
           });
           idx_range.TeamBarrier();
@@ -105,7 +97,7 @@ void FillInteriorFields(MeshData<Real> *md) {
           pv(ccbulk::velocity(0), kji) = pv(ccbulk::momentum(0), kji) * irho;
           pv(ccbulk::velocity(1), kji) = pv(ccbulk::momentum(1), kji) * irho;
           pv(ccbulk::velocity(2), kji) = pv(ccbulk::momentum(2), kji) * irho;
-          if constexpr (source == StateSource::bulk) {
+          if constexpr (source != StateSource::relaxation) {
             const Real velocity_sq_x = Kokkos::fma(
                 pv(ccbulk::velocity(0), kji), pv(ccbulk::velocity(0), kji), Real(0.0));
             const Real velocity_sq_y = Kokkos::fma(
@@ -117,10 +109,15 @@ void FillInteriorFields(MeshData<Real> *md) {
                 pv(ccbulk::total_material_energy(), kji) -
                 0.5 * pv(ccbulk::rho(), kji) * velocity_sq;
             if (do_mhd_) {
-              pv(ccbulk::internal_energy(), kji) -=
-                  0.5 *
-                  (SQR(pv(ccbulk::bfield(0), kji)) + SQR(pv(ccbulk::bfield(1), kji)) +
-                   SQR(pv(ccbulk::bfield(2), kji)));
+              const Real magnetic = 0.5 * (SQR(pv(ccbulk::bfield(0), kji)) +
+                                           SQR(pv(ccbulk::bfield(1), kji)) +
+                                           SQR(pv(ccbulk::bfield(2), kji)));
+              // Only the initial bulk state already includes the field energy.
+              if constexpr (source == StateSource::initial) {
+                pv(ccbulk::internal_energy(), kji) -= magnetic;
+              } else {
+                pv(ccbulk::total_material_energy(), kji) += magnetic;
+              }
             }
           }
         });
@@ -128,7 +125,7 @@ void FillInteriorFields(MeshData<Real> *md) {
         if (do_ionization) {
           idx_range.TeamBarrier();
           // Need to use ion energy and pressure for PTE
-          if constexpr (source == StateSource::bulk) {
+          if constexpr (source != StateSource::relaxation) {
             Ionization::ConvertEnergyPressureBulkIon<Ionization::ToIon>(idx_range, v, b);
           }
           for (int m = 0; m < nummat; m++) {
@@ -144,19 +141,15 @@ void FillInteriorFields(MeshData<Real> *md) {
 }
 
 void FillInteriorDerivedFromBulk(MeshData<Real> *md) {
-  FillInteriorFields<StateSource::bulk>(md);
-}
-
-static void FillInteriorDerivedFromMaterials(MeshData<Real> *md) {
-  FillInteriorFields<StateSource::materials>(md);
+  FillInteriorFields<StateSource::initial>(md);
 }
 
 // Fill the interior fields needed for communication after a stage or remesh.
 void FillInteriorDerived(MeshData<Real> *md) {
   if (Closure::RelaxationMode(md->GetParentPointer())) {
-    FillInteriorDerivedFromMaterials(md);
+    FillInteriorFields<StateSource::relaxation>(md);
   } else {
-    FillInteriorDerivedFromBulk(md);
+    FillInteriorFields<StateSource::pte>(md);
     Closure::ApplyPTE(md, IndexDomain::interior);
   }
 }
@@ -228,17 +221,19 @@ void PostCommsFillDerivedBulk(MeshData<Real> *md) {
   // Cell-centered magnetic field over the entire domain from the communicated face field
   if (do_mhd) Hydro::FaceToCellB(md, IndexDomain::entire);
 
-  auto v = riot::MakePack<
-      ccmat::rho, ccmat::volume_fraction, ccmat::internal_energy,
-      ccmat::electron_internal_energy, cm::ionization_zbar, cm::rho, cm::sie,
-      cm::internal_energy, cm::temperature, cm::pressure, cm::bulk_modulus,
-      cm::specific_heat, cm::electron_sie, cm::electron_internal_energy, cm::lT_cache,
-      cm::lr_cache, ccbulk::rho, ccbulk::momentum, ccbulk::total_material_energy,
-      ccbulk::velocity, ccbulk::internal_energy, ccbulk::pressure, ccbulk::bulk_modulus,
-      ccbulk::temperature, ccbulk::electron_internal_energy, ccbulk::electron_temperature,
-      ccbulk::electron_pressure, ccbulk::electron_number_density,
-      ccbulk::electron_bulk_modulus, ccbulk::electron_gruneisen_parameter,
-      ccbulk::bfield>(md);
+  auto v =
+      riot::MakePack<ccmat::rho, ccmat::volume_fraction, ccmat::internal_energy,
+                     ccmat::total_material_energy, ccmat::electron_internal_energy,
+                     cm::ionization_zbar, cm::rho, cm::sie, cm::internal_energy,
+                     cm::temperature, cm::pressure, cm::bulk_modulus, cm::specific_heat,
+                     cm::electron_sie, cm::electron_internal_energy, cm::lT_cache,
+                     cm::lr_cache, ccbulk::rho, ccbulk::momentum,
+                     ccbulk::total_material_energy, ccbulk::velocity,
+                     ccbulk::internal_energy, ccbulk::pressure, ccbulk::bulk_modulus,
+                     ccbulk::temperature, ccbulk::electron_internal_energy,
+                     ccbulk::electron_temperature, ccbulk::electron_pressure,
+                     ccbulk::electron_number_density, ccbulk::electron_bulk_modulus,
+                     ccbulk::electron_gruneisen_parameter, ccbulk::bfield>(md);
 
   using lt = RiotUtils::LoopType<>;
   auto idx_space = lt::GetIndexSpace(IndexDomain::entire, 0, v.GetNBlocks(), md,
@@ -350,6 +345,13 @@ void PostCommsFillDerivedBulk(MeshData<Real> *md) {
           const Real velocity_sq_z = Kokkos::fma(pv(ccbulk::velocity(2), kji),
                                                  pv(ccbulk::velocity(2), kji), Real(0.0));
           const Real velocity_sq = velocity_sq_x + velocity_sq_y + velocity_sq_z;
+          // Project the equilibrium state back onto the surviving materials.
+          const auto [k, j, i] = idx_range.GetKJI(kji);
+          for (int m = 0; m < nmat; ++m) {
+            v(b, ccmat::total_material_energy(m), k, j, i) =
+                v(b, ccmat::internal_energy(m), k, j, i) +
+                0.5 * v(b, ccmat::rho(m), k, j, i) * velocity_sq;
+          }
           pv(ccbulk::total_material_energy(), kji) =
               pv(ccbulk::internal_energy(), kji) + 0.5 * rho_val * velocity_sq;
           if (do_mhd) {

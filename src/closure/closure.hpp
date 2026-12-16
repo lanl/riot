@@ -17,6 +17,7 @@
 #include <array>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <Kokkos_Core.hpp>
@@ -32,13 +33,10 @@ namespace Closure {
 using namespace parthenon::package::prelude;
 using MaterialArray = std::array<Real, RiotLimits::MAX_MATERIALS>;
 
-//! \brief Each relaxation (velocity, pressure, thermal) is at equilibrium (tau = 0), at a
-//! finite rate, or frozen (tau = infinity).
+//! \brief Pressure and thermal relaxation can be instantaneous, finite-rate or frozen.
 enum class Relaxation { equilibrium, rate, frozen };
 
-//! \brief pte: pressure-temperature equilibrium, one total energy per cell.
-//! relaxation: any other choice, with the material equations (alpha_m, rhobar_m, E_m)
-//! evolved and relaxed toward p* and T*.
+//! \brief Direct PTE applies when pressure and temperature both equilibrate instantly.
 enum class Mode { pte, relaxation };
 
 //! \brief Models of the pressure relaxation time tau_p: a constant, that of Pandare et
@@ -55,30 +53,15 @@ namespace comp {
 enum : int { alpha, rhobar, energy, size };
 }
 
-std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin,
-                                            StateDescriptor *mat_pkg);
+//! \brief Read the pressure and thermal models once during package initialization.
+struct Model {
+  explicit Model(ParameterInput *pin);
+  Relaxation pressure, thermal;
+  bool SeparateTemperatures() const { return thermal != Relaxation::equilibrium; }
+};
 
-//----------------------------------------------------------------------------------------
-//! \fn  Relaxation Closure::GetRelaxation
-//! \brief Read the configured relaxation for velocity, pressure, or temperature.
-inline Relaxation GetRelaxation(ParameterInput *pin, const std::string &name) {
-  const std::vector<std::string> relaxation_names = {"equilibrium", "rate", "frozen"};
-  const std::string choice =
-      pin->GetOrAddString("closure", name, "equilibrium", relaxation_names,
-                          "Relaxation of " + name + " between materials");
-  if (choice == "rate") return Relaxation::rate;
-  if (choice == "frozen") return Relaxation::frozen;
-  return Relaxation::equilibrium;
-}
-
-//----------------------------------------------------------------------------------------
-//! \fn  bool Closure::RelaxationMode(ParameterInput *pin)
-//! \brief Check whether the input settings use the material relaxation equations.
-inline bool RelaxationMode(ParameterInput *pin) {
-  return !(GetRelaxation(pin, "velocity") == Relaxation::equilibrium &&
-           GetRelaxation(pin, "pressure") == Relaxation::equilibrium &&
-           GetRelaxation(pin, "thermal") == Relaxation::equilibrium);
-}
+std::shared_ptr<StateDescriptor>
+Initialize(ParameterInput *pin, const StateDescriptor &materials, const Model &model);
 
 //----------------------------------------------------------------------------------------
 //! \fn  bool Closure::RelaxationMode(Mesh *pm)
@@ -87,23 +70,6 @@ inline bool RelaxationMode(Mesh *pm) {
   return pm->packages.Get("closure")->Param<Mode>("mode") == Mode::relaxation;
 }
 
-//----------------------------------------------------------------------------------------
-//! \fn  bool Closure::MaterialVelocities(ParameterInput *pin)
-//! \brief Check whether the input settings use separate material velocities.
-//! Separate material velocities currently require fixed_fluid.
-inline bool MaterialVelocities(ParameterInput *pin) {
-  return GetRelaxation(pin, "velocity") != Relaxation::equilibrium;
-}
-
-//----------------------------------------------------------------------------------------
-//! \fn  bool Closure::MaterialVelocities(Mesh *pm)
-//! \brief Check whether the mesh configuration uses separate material velocities.
-inline bool MaterialVelocities(Mesh *pm) {
-  return pm->packages.Get("closure")->Param<Relaxation>("velocity") !=
-         Relaxation::equilibrium;
-}
-
-//----------------------------------------------------------------------------------------
 //! \fn  Real Closure::ElectronShares
 //! \brief Solve for the common electron temperature and return it or T_fail.
 //! Share the energy residual by heat capacity so the shares sum to u_e.
@@ -163,7 +129,7 @@ Stage MakeStage(const parthenon::LowStorageIntegrator &integrator, int stage);
 
 //----------------------------------------------------------------------------------------
 //! \fn  Real Closure::StageWeight
-//! \brief Exponential weight for finite-rate velocity and thermal relaxation. For linear
+//! \brief Exponential weight for finite-rate thermal relaxation. For linear
 //! decay toward a fixed target, let r(c) = exp(-c * dt / tau) be the fraction remaining.
 //! The RK stage combines the prior stage and the start of the step. Choose w so that
 //! (1 - w) * (gam0 * r(c_start) + gam1 * r(0)) = r(c_end), clamping w to [0, 1] if
@@ -188,20 +154,25 @@ FixedFluidRelaxationTasks(Mesh *pm, Real dt,
 
 TaskStatus Relax(MeshData<Real> *md, const Stage stage);
 
-// Use the stage densities before UpdateToNextStage advances them. Only the
-// explicit resistive correction also delays the face-field update.
+//! \brief Check the split update and enforce any instantaneous constraint.
+parthenon::TaskID AddPostSplitTask(parthenon::TaskList &tl, parthenon::TaskID dep,
+                                   MeshData<Real> *md);
+
+//! \brief Advance material volumes and energies before the stage densities change.
 parthenon::TaskID AddMaterialUpdateTasks(parthenon::TaskList &tl,
                                          parthenon::TaskID before_update,
-                                         parthenon::TaskID &field_deps,
                                          MeshData<Real> *umd, MeshData<Real> *u0md,
-                                         Real gam0, Real gam1, Real beta_dt,
-                                         bool do_explicit_resistivity);
+                                         Real gam0, Real gam1, Real beta_dt);
+
+//! \brief A package and the material energies selected by its dudt subset.
+using EnergySource =
+    std::pair<parthenon::StateDescriptor *, parthenon::SparsePack<>::Descriptor>;
 
 parthenon::TaskID AddMaterialSourceTasks(parthenon::TaskList &tl,
-                                         parthenon::TaskID update,
-                                         parthenon::TaskID update_b, MeshData<Real> *umd,
+                                         parthenon::TaskID update, MeshData<Real> *umd,
                                          MeshData<Real> *u0md, int partition,
-                                         Real beta_dt);
+                                         Real beta_dt,
+                                         const std::vector<EnergySource> &energy_sources);
 
 // Seeds E_m of a block from the problem generator's material
 // fields, after the PTE closure unless <regions>/apply_closure = false

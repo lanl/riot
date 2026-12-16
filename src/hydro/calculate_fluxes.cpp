@@ -24,7 +24,6 @@
 #include <pack/sparse_pack/sparse_pack.hpp>
 #include <parthenon/package.hpp>
 
-#include "closure/closure.hpp"
 #include "hydro.hpp"
 #include "material_fluxes.hpp"
 #include "materials/materials.hpp"
@@ -604,8 +603,7 @@ void CalculateFluxesImpl(MeshData<Real> *md, const Pack_t &v, const StrPack_t &v
                          const RiotReconstruction::Type vfrac_recon_tag,
                          const SlopeLimits slope_limits, const RiemannSolver rsolver_tag,
                          const bool store_vf, const StrengthArr &mat_strength,
-                         const bool do_viscosity, const bool do_electrons,
-                         const bool relaxation_mode) {
+                         const bool do_viscosity, const bool do_electrons) {
   namespace ccbulk = cell_variables::cell_averaged::bulk;
   namespace ccmat = cell_variables::cell_averaged::mat;
   namespace cm = cell_variables::material_averaged;
@@ -887,10 +885,8 @@ void CalculateFluxesImpl(MeshData<Real> *md, const Pack_t &v, const StrPack_t &v
           });
         }
 
-        if (relaxation_mode) {
-          SetMaterialFluxes<DIR>(v, idx_range, delta, nmat, mat_minus, mat_plus,
-                                 set_bulk_minus, set_bulk_plus, face_vel, riemann_vel);
-        }
+        SetMaterialFluxes<DIR>(v, idx_range, delta, nmat, mat_minus, mat_plus,
+                               set_bulk_minus, set_bulk_plus, face_vel, riemann_vel);
 
         // Electron internal energy flux, carried by the bulk Riemann velocity
         if (do_electrons) {
@@ -947,7 +943,6 @@ TaskStatus CalculateFluxes(MeshData<Real> *md) {
   const auto vfrac_recon_tag = options->Param<RiotReconstruction::Type>("vfrac_recon");
   const auto slope_limits = options->Param<SlopeLimits>("plm_slope_limits");
   auto rsolver_tag = options->Param<RiemannSolver>("riemann_solver");
-  const bool relaxation_mode = Closure::RelaxationMode(pm);
   const bool do_thinc = pm->packages.Get("riot")->Param<bool>("do_thinc");
   const bool do_strength = pm->packages.Get("riot")->Param<bool>("do_strength");
   if (do_strength) rsolver_tag = RiemannSolver::strong;
@@ -1003,15 +998,15 @@ TaskStatus CalculateFluxes(MeshData<Real> *md) {
 
   CalculateFluxesDir<X1DIR>(do_thinc, md, v, vstr, vth, adv, recon_tag, vfrac_recon_tag,
                             slope_limits, rsolver_tag, store_vf, mat_strength,
-                            do_viscosity, do_ionization, relaxation_mode);
+                            do_viscosity, do_ionization);
   if (ndim > 1)
     CalculateFluxesDir<X2DIR>(do_thinc, md, v, vstr, vth, adv, recon_tag, vfrac_recon_tag,
                               slope_limits, rsolver_tag, store_vf, mat_strength,
-                              do_viscosity, do_ionization, relaxation_mode);
+                              do_viscosity, do_ionization);
   if (ndim > 2)
     CalculateFluxesDir<X3DIR>(do_thinc, md, v, vstr, vth, adv, recon_tag, vfrac_recon_tag,
                               slope_limits, rsolver_tag, store_vf, mat_strength,
-                              do_viscosity, do_ionization, relaxation_mode);
+                              do_viscosity, do_ionization);
 
   return TaskStatus::complete;
 }

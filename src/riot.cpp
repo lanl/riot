@@ -145,6 +145,19 @@ Packages_t RiotDriver::ProcessPackages(std::unique_ptr<ParameterInput> &pin) {
   }
   if (do_resistivity) PARTHENON_REQUIRE(do_mhd, "Resistivity requires MHD.");
 
+  // Select RK fields once. Kinematic tests transport tracers without stage sources.
+  const auto closure_update = Metadata::GetOrAddFlag(metadata::ClosureUpdate);
+  Metadata::FlagCollection fluxes(Metadata::Cell, Metadata::WithFluxes);
+  fluxes.Exclude(Metadata::Flux, closure_update);
+  Metadata::FlagCollection sources;
+  if (kinematic_advection) {
+    fluxes.TakeIntersection(MetadataKinematicAdvected);
+  } else {
+    sources.Exclude(closure_update);
+  }
+  riot->AddParam("stage_fluxes", fluxes);
+  riot->AddParam("stage_sources", sources);
+
   // add options to params
   riot->AddParam("do_hydro", do_hydro);
   riot->AddParam("do_thinc", do_thinc);
@@ -158,7 +171,6 @@ Packages_t RiotDriver::ProcessPackages(std::unique_ptr<ParameterInput> &pin) {
   riot->AddParam("curvilinear", parthenon::IsCoord<parthenon::UniformSpherical>() ||
                                     parthenon::IsCoord<parthenon::UniformCylindrical>());
   riot->AddParam("fixed_fluid", fixed_fluid);
-  riot->AddParam("kinematic_advection", kinematic_advection);
   riot->AddParam("do_multigroup_diffusion", do_multigroup_diffusion);
   riot->AddParam("do_radiation_transport", do_radiation_transport);
   riot->AddParam("do_ionization", do_ionization);
@@ -200,12 +212,16 @@ Packages_t RiotDriver::ProcessPackages(std::unique_ptr<ParameterInput> &pin) {
 
   // call package initializers here and enroll operator split tasks
   if (do_hydro) {
-    auto mat_pkg = Materials::Initialize(pin.get());
+    const Closure::Model model(pin.get());
+    auto mat_pkg = Materials::Initialize(pin.get(), model.SeparateTemperatures());
     packages.Add(mat_pkg);
-    packages.Add(Closure::Initialize(pin.get(), mat_pkg.get()));
+    auto closure = Closure::Initialize(pin.get(), *mat_pkg, model);
+    const auto mode = closure->Param<Closure::Mode>("mode");
+    PARTHENON_REQUIRE_THROWS(!kinematic_advection || mode == Closure::Mode::pte,
+                             "Kinematic advection requires the PTE closure.");
+    packages.Add(closure);
     if (do_thinc) packages.Add(THINC::Initialize(pin.get()));
-    auto hydro_pkg = Hydro::Initialize(pin.get(), mat_pkg.get());
-    packages.Add(hydro_pkg);
+    packages.Add(Hydro::Initialize(pin.get()));
   }
   if (do_resistivity) {
     auto resistivity_pkg = Resistivity::Initialize(pin.get());

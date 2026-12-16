@@ -31,10 +31,13 @@ are absorbed into the electric field and the current: the EMF
 package, :math:`\vec{J} = \nabla\!\times\!\vec{B} = \vec{J}_\mathrm{HL}/c`,
 where :math:`\vec{E}_\mathrm{HL}` and :math:`\vec{J}_\mathrm{HL}` are the
 Heaviside–Lorentz fields (so :math:`\nabla\!\times\!\vec{B} =
-\vec{J}_\mathrm{HL}/c` without displacement current). The bulk internal energy
-passed to the PTE closure is recovered by subtracting both the kinetic
-and the magnetic energy. The material densities, volume fractions and
-the PTE closure are handled exactly as in the hydro case.
+\vec{J}_\mathrm{HL}/c` without displacement current).
+
+Each ``ccmat::total_material_energy`` contains internal energy and the
+material's share of kinetic energy. RIOT derives ``ccbulk::total_material_energy``
+by summing those energies and adding the cell's magnetic energy once.
+PTE recovers the thermal energy directly from the material sum minus the
+bulk kinetic energy.
 
 Constrained Transport
 ---------------------
@@ -51,6 +54,21 @@ direction at each face is chosen from the mass flux with the continuous
 weight of Athena++. The EMFs are stored as the edge fluxes of
 ``ffbulk::bfield``, so Parthenon's flux correction keeps them consistent
 across fine/coarse boundaries.
+
+At each Runge--Kutta stage RIOT corrects both the face fluxes and the
+edge EMFs before advancing the face field. Let :math:`M = B^2/2` at the
+cell center. The change due to the stage is
+
+.. math::
+
+   \Delta M = M^{s+1} - \gamma_0 M^s - \gamma_1 M^n .
+
+RIOT subtracts :math:`\Delta M` and the advected material energy increments
+from the conservative bulk energy increment. It shares the remaining work
+using the incoming mass fractions :math:`\bar\rho_m^s/\rho^s` and applies
+the material pressure work corrections. Using the same fractions throughout
+avoids transferring energy between materials when composition and field
+strength change in the same stage.
 
 Riemann Solver and Reconstruction
 ---------------------------------
@@ -114,7 +132,7 @@ magnetic energy and the net Poynting flux into the cell. On each face the
 flux is built from the mean resistive EMF of the edges bounding the face and
 the mean cell-centered field of the two cells, as in Athena++.
 
-In relaxation mode the Spitzer model gives each material the same resistive
+The Spitzer model gives each material the same resistive
 electric field :math:`\vec{E}'`. Its Joule power per unit mixture volume is
 :math:`f_m\sigma_m |\vec{E}'|^2`, where :math:`\sigma_m\propto 1/D_{\eta,m}`.
 The material's share of the heat is therefore :math:`f_m\sigma_m / \sum_n f_n\sigma_n`.
@@ -130,10 +148,12 @@ coupling step can subsequently exchange it with the electrons.
   :math:`\mathrm{cfl}/\sum_d 2D_\eta/\Delta x_d^2` in each cell, with the cell
   :math:`D_\eta` and the hydro ``cfl`` (the resistivity package's time step
   estimate), as well as by the fast speed. The Poynting flux is added to the
-  hydro energy fluxes in the same stage. In a mixed relaxation cell the
+  hydro energy fluxes in the same stage. In a mixed cell the
   material update already carries magnetic work by mass. Each stage
   redistributes its Joule power from those mass fractions to the shares above,
-  using the mean squared edge EMF in each cell divided by its diffusivity.
+  using the cell average of the edge values of :math:`D_\eta J^2`.
+  This local redistribution sums to zero. The corrected Poynting flux and
+  the field update determine the net energy change.
 - ``implicit`` takes an operator-split backward Euler step after each
   hydro step, with no resistive time step limit. It solves
 
@@ -233,10 +253,12 @@ an :math:`(N,3)` output array in place:
   discrete curl, so the initial :math:`\nabla\!\cdot\!\vec{B}` is zero to
   round-off. This is the preferred method.
 - ``f_b_bfield(self, pos, b)`` returns :math:`\vec{B}` at the face
-  centers; each face keeps its normal component. Initialization stops
-  with an error unless the resulting discrete
-  :math:`\nabla\!\cdot\!\vec{B}` vanishes to round-off. This suits fields
-  that are uniform, or vary only along the face directions.
+  centers. Each face keeps its normal component. Initialization checks
+  the discrete divergence within each block. On a refined mesh the
+  magnetic flux through each coarse face must also equal the sum over
+  the fine faces covering it. Point samples of a varying field can
+  violate this condition even when every block passes the check.
+  Use ``f_b_vector_potential`` for such fields.
 
 Without either method :math:`\vec{B} = 0`. Positions and vector
 components follow the same Cartesian convention as the other state

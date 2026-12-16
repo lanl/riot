@@ -27,6 +27,7 @@
 #include <parthenon/driver.hpp>
 #include <parthenon/package.hpp>
 
+#include "closure/closure.hpp"
 #include "riot_utils.hpp"
 #include "variables.hpp"
 
@@ -35,6 +36,21 @@ using parthenon::MakeVarLabel;
 using parthenon::MetadataFlag;
 
 namespace RiotUtils {
+
+namespace {
+parthenon::TaskID AddDerivedTasks(parthenon::TaskList &tl, parthenon::TaskID dependency,
+                                  std::shared_ptr<MeshData<Real>> &md_derived,
+                                  std::shared_ptr<MeshData<Real>> &md_comm) {
+  using parthenon::Update::FillDerived;
+  using parthenon::Update::PreCommFillDerived;
+  auto *pmesh = md_derived->GetMeshPointer();
+  auto int_derived =
+      tl.AddTask(dependency, PreCommFillDerived<MeshData<Real>>, md_derived.get());
+  auto set_bc = parthenon::AddBoundaryExchangeTasks<parthenon::BoundaryType::any>(
+      int_derived, tl, md_comm, pmesh->multilevel);
+  return tl.AddTask(set_bc, FillDerived<MeshData<Real>>, md_derived.get());
+}
+} // namespace
 
 parthenon::TaskCollection FixedFluidTasks(Mesh *pm, const std::string &state, Real dt,
                                           FixedFluidTask update,
@@ -50,7 +66,8 @@ parthenon::TaskCollection FixedFluidTasks(Mesh *pm, const std::string &state, Re
       ready = tl.AddTask(ready, source, md.get(), dt);
     }
     auto updated = tl.AddTask(ready, update, md.get(), dt);
-    AddOperatorSplitFinalizeTasks(tl, updated, md, md);
+    // The fixed-fluid stage has already applied its closure.
+    AddDerivedTasks(tl, updated, md, md);
   }
   return tc;
 }
@@ -153,14 +170,8 @@ parthenon::TaskID
 AddOperatorSplitFinalizeTasks(parthenon::TaskList &tl, parthenon::TaskID dependency,
                               std::shared_ptr<MeshData<Real>> &md_derived,
                               std::shared_ptr<MeshData<Real>> &md_comm) {
-  using parthenon::Update::FillDerived;
-  using parthenon::Update::PreCommFillDerived;
-  auto *pmesh = md_derived->GetMeshPointer();
-  auto int_derived =
-      tl.AddTask(dependency, PreCommFillDerived<MeshData<Real>>, md_derived.get());
-  auto set_bc = parthenon::AddBoundaryExchangeTasks<parthenon::BoundaryType::any>(
-      int_derived, tl, md_comm, pmesh->multilevel);
-  return tl.AddTask(set_bc, FillDerived<MeshData<Real>>, md_derived.get());
+  auto ready = Closure::AddPostSplitTask(tl, dependency, md_derived.get());
+  return AddDerivedTasks(tl, ready, md_derived, md_comm);
 }
 
 parthenon::TaskID

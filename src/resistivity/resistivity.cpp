@@ -22,7 +22,6 @@
 #include <parthenon/driver.hpp>
 #include <parthenon/package.hpp>
 
-#include "closure/closure.hpp"
 #include "hydro/hydro.hpp"
 #include "resistivity.hpp"
 #include "resistivity_equation.hpp"
@@ -186,6 +185,9 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
                                   resistivity_iterations, "resistivity_iterations");
     pkg->AddParam<>(parthenon::hist_param_key, scalar_histories, true);
   } else {
+    using cell_variables::cell_averaged::mat::total_material_energy;
+    pkg->RegisterMeshDataSubset(
+        "dudt", RiotUtils::MakePackageDudtRequirements({total_material_energy::name()}));
     pkg->EstimateTimestepMesh = EstimateTimestepMesh;
   }
 
@@ -247,7 +249,6 @@ parthenon::TaskCollection ResistiveStep(Mesh *pmesh, parthenon::SimTime &tm,
   pkg->UpdateParam("dt", dt);
   auto solver = pkg->Param<std::shared_ptr<ResistiveSolver>>("solver");
   const bool multilevel = pmesh->multilevel;
-  const bool relaxation_mode = Closure::RelaxationMode(pmesh);
 
   const int num_partitions = pmesh->DefaultNumPartitions();
   parthenon::TaskRegion &tr = tc.AddRegion(num_partitions);
@@ -290,9 +291,7 @@ parthenon::TaskCollection ResistiveStep(Mesh *pmesh, parthenon::SimTime &tm,
     auto update_b = tl.AddTask(set, Hydro::UpdateFaceFields, md_base.get(), md_base.get(),
                                1.0, 0.0, dt);
     auto update = tl.AddTask(update_b, UpdateResistiveEnergy, md_base.get(), dt);
-    if (relaxation_mode) {
-      update = tl.AddTask(update, AddImplicitMaterialHeating, md_base.get());
-    }
+    update = tl.AddTask(update, AddImplicitMaterialHeating, md_base.get());
     RiotUtils::AddOperatorSplitFinalizeTasks(tl, update, md_base);
   }
   return tc;

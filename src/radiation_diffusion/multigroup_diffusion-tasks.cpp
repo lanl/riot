@@ -23,6 +23,7 @@
 #include "diffusion_equation.hpp"
 #include "ionization/ionization.hpp"
 #include "material_helpers.hpp"
+#include "materials/materials.hpp"
 #include "microphysics/eos_riot.hpp"
 #include "microphysics/opacity_models.hpp"
 #include "microphysics/pte_closure.hpp"
@@ -472,10 +473,9 @@ parthenon::TaskStatus MultiGroupTasks<temperature>::CorrectTotalEnergy(
   MaterialHelpers mat_helpers(md_base->GetMeshPointer(), "multigroup_diffusion_package",
                               temperature());
 
-  // relaxation mode with ionization: the change of u_e goes to the E_m, shared by the
-  // electron heat capacities at the new T_e (Ionization::SplitEnergyToMaterials)
-  // (the electron EOS exists only with ionization)
-  const bool split_electrons = pkg->Param<bool>("split_electrons");
+  // Electron heat is shared by heat capacity. For PTE only the total heat matters.
+  const bool split_electrons = std::is_same_v<temperature, ccbulk::electron_temperature>;
+  const bool split_heat = !split_electrons && !Closure::RelaxationMode(pmesh);
   RiotEOS::EOS_Array_t electron_eos;
   parthenon::ParArray1D<int> eos_from_matid, nphase;
   if (split_electrons) {
@@ -489,7 +489,7 @@ parthenon::TaskStatus MultiGroupTasks<temperature>::CorrectTotalEnergy(
       ccmat::rho, ccmat::total_material_energy, ccbulk::electron_temperature>(
       md_base.get());
   decltype(desc_split.GetPack(md_base.get())) pack_split;
-  if (split_electrons) pack_split = desc_split.GetPack(md_base.get());
+  if (split_electrons || split_heat) pack_split = desc_split.GetPack(md_base.get());
 
   // Interior plus one ghost layer, matching the old RawMemoryIndexer halo of 1.
   using lt = RiotUtils::LoopType<>;
@@ -522,10 +522,21 @@ parthenon::TaskStatus MultiGroupTasks<temperature>::CorrectTotalEnergy(
                                                eint_new(k, j, i) - eint, 0.0, pack_split,
                                                b, k, j, i);
           }
+          if (split_heat) {
+            // Only the sum enters the ensuing PTE projection.
+            const Real rho = pack_base(b, ccbulk::rho(), k, j, i);
+            const Real de = rho > 0 ? (eint_new(k, j, i) - eint) / rho : 0;
+            for (int m = 0; m < pack_split.GetSize(b, ccmat::rho()); ++m)
+              pack_split(b, ccmat::total_material_energy(m), k, j, i) +=
+                  pack_split(b, ccmat::rho(m), k, j, i) * de;
+          }
           eint = eint_new(k, j, i);
         });
       });
 
+  if (!split_electrons && Closure::RelaxationMode(pmesh))
+    Closure::Apply<MultiGroupVars::material_temperature>(md_base.get(),
+                                                         IndexDomain::interior);
   return TaskStatus::complete;
 }
 

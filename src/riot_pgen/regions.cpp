@@ -95,20 +95,6 @@ Region::Region(ParameterInput *pin, const std::string &block, const int id,
 
   set_bulk_init_funcs<ccbulk::velocity>(bulk_state, pin, block, py, default_py);
 
-  // relaxation mode with material velocities: the velocity of each material, by default
-  // the bulk velocity.  Velocities that differ are a state out of equilibrium, which the
-  // closure of the initial state would not keep.
-  for (auto mid : matid) {
-    auto func = set_init_func(safe_name<cm::velocity>({mid}), pin, block, py, default_py);
-    if (!func) continue;
-    PARTHENON_REQUIRE_THROWS(Closure::MaterialVelocities(pin) &&
-                                 !pin->GetOrAddBoolean("regions", "apply_closure", true),
-                             safe_name<cm::velocity>({mid}) +
-                                 " needs closure/velocity other than equilibrium and "
-                                 "regions/apply_closure = false");
-    mat_velocity[mid] = func;
-  }
-
   // and set the init_type using the map
   for (auto mid : matid) {
     try {
@@ -297,7 +283,7 @@ void BlockInitData::InitBlock(MeshBlock *pmb, ParameterInput *pin) {
   // the regions set are evolved as given, and the regions set E_m too
   // (Closure::SeedState)
   const bool apply_closure = pin->GetOrAddBoolean("regions", "apply_closure", true);
-  PARTHENON_REQUIRE_THROWS(apply_closure || Closure::RelaxationMode(pin),
+  PARTHENON_REQUIRE_THROWS(apply_closure || Closure::RelaxationMode(pmesh),
                            "regions/apply_closure = false needs closure relaxation mode");
   seed_material_energy = !apply_closure;
 
@@ -314,8 +300,7 @@ void BlockInitData::InitBlock(MeshBlock *pmb, ParameterInput *pin) {
 
     if (independent_init_vars.count(var->base_name()) ||
         (seed_material_energy &&
-         var->base_name() == ccmat::total_material_energy::name()) ||
-        var->base_name() == ccmat::momentum::name()) {
+         var->base_name() == ccmat::total_material_energy::name())) {
       var_map[var->label()] = rc->GetVarPtr(var->label());
       // only get host mirrors of non-sparse fields since we'll deallocate all of them
       if (!var->IsSparse()) {

@@ -22,12 +22,18 @@
 #include <vector>
 
 // Parthenon headers
+#include <bvals/comms/bvals_in_one.hpp>
+#include <interface/update.hpp>
+#include <parthenon/package.hpp>
+
+// Riot headers
 #include "closure/closure.hpp"
 #include "ionization/ionization.hpp"
+#include "materials/materials.hpp"
 #include "radiation_transport/angular_grids/geodesic_grid.hpp"
 #include "radiation_transport/angular_grids/latlon_grid.hpp"
 #include "radiation_transport/transport_utils/transport_utils.hpp"
-#include <parthenon/package.hpp>
+#include "riot_utils/riot_utils.hpp"
 
 using namespace parthenon::package::prelude;
 
@@ -53,6 +59,31 @@ ShareElectronFeedback(const RiotEOS::EOS_Array_t &eos,
   }
   RiotEOS::LambdaIndexerMulti<Pack> lambda(v, b, k, j, i);
   Ionization::SplitEnergyToMaterials(eos, map, lambda, delta, 0.0, v, b, k, j, i);
+}
+
+//----------------------------------------------------------------------------------------
+//! \brief Finish a radiation update before the next operator or subcycle.
+//! Electron feedback already updated the material energies. Otherwise Apply uses
+//! the updated bulk internal energy directly for PTE or deposits it into E_m.
+template <class temperature>
+void AddFluidFeedbackTasks(parthenon::TaskList &tl, parthenon::TaskID feedback,
+                           std::shared_ptr<MeshData<Real>> &md) {
+  if constexpr (CoupledFields<temperature>::electrons) {
+    RiotUtils::AddOperatorSplitFinalizeTasks(tl, feedback, md, md);
+  } else {
+    auto applied = tl.AddTask(
+        feedback,
+        [](MeshData<Real> *state) {
+          Closure::Apply<cell_variables::cell_averaged::rad::material_temperature>(
+              state, IndexDomain::interior);
+          return TaskStatus::complete;
+        },
+        md.get());
+    auto ready = Closure::AddPostSplitTask(tl, applied, md.get());
+    auto bc = parthenon::AddBoundaryExchangeTasks<parthenon::BoundaryType::any>(
+        ready, tl, md, md->GetMeshPointer()->multilevel);
+    tl.AddTask(bc, parthenon::Update::FillDerived<MeshData<Real>>, md.get());
+  }
 }
 
 //----------------------------------------------------------------------------------------
@@ -333,17 +364,17 @@ inline SharedParams AddSharedParams(ParameterInput *pin, StateDescriptor *materi
 
 //----------------------------------------------------------------------------------------
 //! \fn void AddMaterialFields
-//! \brief relaxation mode (see Closure::RelaxationMode): every material absorbs and emits
+//! \brief With separate temperatures every material absorbs and emits
 //! at its own temperature.  Registers the part of the cell absorption opacity from each
 //! material, ccrad::rad_absorption, and the material temperatures of the local solve,
 //! ccrad::material_temperature.
-inline void AddMaterialFields(ParameterInput *pin, StateDescriptor *materials,
-                              StateDescriptor *pkg, const int ngroups) {
+inline void AddMaterialFields(StateDescriptor *materials, StateDescriptor *pkg,
+                              const int ngroups) {
   namespace ccmat = cell_variables::cell_averaged::mat;
   namespace ccrad = cell_variables::cell_averaged::rad;
   using parthenon::SparsePool;
   Params &params = pkg->AllParams();
-  if (!Closure::RelaxationMode(pin)) return;
+  if (!Materials::SeparateTemperatures(*materials)) return;
 
   // The material opacities are evaluated, so they cannot be fixed by the pgen
   PARTHENON_REQUIRE_THROWS(!params.Get<bool>("fixed_pgen_opac"),

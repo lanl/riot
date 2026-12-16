@@ -3,12 +3,17 @@
 Materials and Equations of State
 ================================
 
-The ``materials`` package defines the materials present in a simulation and assigns each one an equation of state (EOS). It registers the per-material fields used by the multi-material hydrodynamics of Chapter :ref:`chap:hydro` (per-material densities, volume fractions, internal energies, and the material-averaged thermodynamic state) and configures the pressure–temperature equilibrium (PTE) solver used to close mixed cells. It also owns the optional per-material data consumed by other packages: strength models, opacities, ionization electron states, and burn isotopes.
+The ``materials`` package assigns each material an equation of state (EOS)
+and registers its sparse hydrodynamic fields. The ``closure`` package
+determines how material pressures and temperatures equilibrate.
+The ``hydro`` package registers the bulk state and computes
+the transport fluxes (Chapter :ref:`chap:hydro`). Materials also provides
+strength models, opacities, electron states and burn isotopes.
 
 Governing Equations
 -------------------
 
-The materials package does not itself advance a transport equation; it supplies the thermodynamic closure for the conservation laws solved elsewhere. Each material :math:`m` carries an equation of state that provides the pressure and specific internal energy as functions of the material-averaged density :math:`\rho_m` and temperature :math:`T`,
+Each material :math:`m` carries an equation of state that provides the pressure and specific internal energy as functions of the material-averaged density :math:`\rho_m` and temperature :math:`T`,
 
 .. math::
 
@@ -35,12 +40,9 @@ The multi-material design of RIOT rests on a consistent distinction between thre
 
 ``ccbulk::`` (``cell_variables::cell_averaged::bulk``)
   Cell-averaged *bulk* quantities: a single value per cell that describes the
-  cell as a whole. The materials in a cell share one common velocity
-  ``ccbulk::velocity``; the other bulk fields are aggregates that every material
-  contributes to. For example, the bulk density ``ccbulk::rho`` is the sum of the
-  per-material ``ccmat::rho``, and the bulk momentum ``ccbulk::momentum`` is that
-  bulk density times the common velocity. RIOT evolves the bulk momentum and
-  total energy (``ccbulk::total_material_energy``) directly.
+  cell as a whole. The bulk density ``ccbulk::rho`` is the sum of the
+  per-material ``ccmat::rho``. RIOT evolves one bulk momentum per cell
+  and all materials in that cell share the same velocity.
 
 ``ccmat::`` (``cell_variables::cell_averaged::mat``)
   Cell-averaged *per-material* quantities. These are averaged over the whole
@@ -65,7 +67,10 @@ The two are related through the volume fraction,
 
 so ``ccmat::rho`` is always :math:`\le` ``cm::rho``, with equality only when the material fills the cell (:math:`f_m = 1`). The material-averaged pressure, temperature, specific internal energy, bulk modulus, and so on (:math:`p_m`, :math:`T_m`, :math:`e_m`, :math:`B_m`, …) are likewise ``cm::`` quantities, evaluated from the equation of state at the physical density :math:`\rho_m`.
 
-RIOT integrates conservation laws for the cell-volume-averaged material densities :math:`\bar\rho_m` (``ccmat::rho``, one per material) together with the bulk momentum and total energy (``ccbulk::``); a single velocity :math:`\vec{v}` is common to all materials in a cell. After each update, the bulk quantities are reconstructed from the per-material states. The aggregation rules actually used (in ``multiphysics/fill_shared_derived.cpp``) fall into two kinds:
+Hydro transports the partial densities, volume fractions and total
+energies of the materials. MHD also advances the combined energy
+for the magnetic work correction. The bulk
+quantities follow from the material states as follows.
 
 - **Direct sums.** Because ``ccmat::`` densities are already per-unit-cell-volume,
   the bulk density and bulk volumetric internal energy :math:`u` (internal energy
@@ -76,10 +81,11 @@ RIOT integrates conservation laws for the cell-volume-averaged material densitie
      \rho & = \sum_m \bar\rho_m \\
      u & = \sum_m \bar\rho_m\,e_m
 
-- **Equilibrium closure.** The bulk pressure :math:`p` and temperature :math:`T`
-  are *not* averages: they are the common values returned by the
-  pressure–temperature-equilibrium (PTE) solve, :math:`p_m(\rho_m,T)=p` and
-  :math:`T_m=T` for all :math:`m` (Chapter :ref:`chap:hydro`).
+- **Pressure and temperature.** PTE enforces common pressure and
+  temperature on the participating materials. With ionization this
+  constraint applies to the ions. In relaxation mode the bulk pressure
+  is volume-weighted and the bulk temperature is weighted by each
+  material's heat capacity per cell volume (Chapter :ref:`chap:hydro`).
 
 The bulk velocity follows from the conserved momentum, :math:`\vec{v}= (\rho\vec{v})/\rho`.
 
@@ -370,8 +376,8 @@ Registered Fields
 -----------------
 
 The materials package registers the per-material fields listed in the
-table below. These are *sparse*: they are allocated only in cells
-where the material is present, controlled by ``ccmat::rho``. Recall
+table below. The ``ccmat::rho`` pool controls sparse allocation for
+each material on each mesh block. Recall
 (Section :ref:`sec:permat-bulk`) that ``ccmat::`` denotes a
 cell-volume-averaged per-material quantity while ``cm::`` denotes a
 material-averaged (physical) quantity, related by the volume fraction
@@ -396,7 +402,11 @@ documented in those chapters.
    * - ccmat::volume_fraction
      - :math:`f_m`
      - 1
-     - Cell, Intensive, Sparse, Derived, OneCopy, FillGhost, ForceRemeshComm, Restart; volume fraction :math:`V_m/V`.
+     - Cell, Independent, Intensive, Conserved, Sparse, FillGhost, WithFluxes, Restart, ClosureUpdate. Advected volume fraction :math:`V_m/V`, used as the initial guess for PTE.
+   * - ccmat::total_material_energy
+     - :math:`E_m`
+     - 1
+     - Same metadata as the volume fraction. Total energy density per material, with a component for each phase of a multiphase EOS.
    * - ccmat::internal_energy
      - :math:`\bar\rho_m e_m`
      - 1

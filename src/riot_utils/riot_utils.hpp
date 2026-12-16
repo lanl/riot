@@ -211,8 +211,8 @@ void AddMultigridSolverContainers(Mesh *pmesh, const int i, const std::string &l
 
 //----------------------------------------------------------------------------------------
 //! \fn  parthenon::TaskID RiotUtils::AddOperatorSplitFinalizeTasks
-//! \brief Add the tasks that end an operator split step on md_derived:
-//! PreCommFillDerived, a boundary exchange of md_comm, then FillDerived
+//! \brief Apply closure, exchange boundary data and refresh derived fields
+//! after an operator-split fluid update.
 parthenon::TaskID
 AddOperatorSplitFinalizeTasks(parthenon::TaskList &tl, parthenon::TaskID dependency,
                               std::shared_ptr<MeshData<Real>> &md_derived,

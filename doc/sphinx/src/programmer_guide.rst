@@ -102,8 +102,12 @@ declared in the interface:
    For source terms included in the stage update, register a ``"dudt"`` mesh-data
    subset on the plugin package and populate it in the source tasks. The driver
    gathers these subsets from all packages and adds their contributions with
-   the integrator's ``beta * dt`` weighting. See ``src/gravity/gravity.cpp`` for
-   an example of source-subset registration.
+   the integrator's ``beta * dt`` weighting.
+
+   For a material energy source, register ``ccmat::total_material_energy``
+   in the package's ``"dudt"`` subset. Write the energy rate per unit cell
+   volume for each selected material, including zeros where the source
+   is inactive. See ``src/gravity/gravity.cpp`` for an example.
 
 All three definitions are required because selecting ``PLUGINS_DIR`` excludes
 the default stubs. Hooks that are not needed can use empty bodies for

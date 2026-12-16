@@ -27,7 +27,18 @@ using namespace parthenon::package::prelude;
 
 namespace Materials {
 
-std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin);
+std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin,
+                                            bool separate_temperatures);
+
+//! \brief Whether the material temperatures can differ within a cell.
+inline bool SeparateTemperatures(const StateDescriptor &materials) {
+  return materials.Param<bool>("separate_temperatures");
+}
+
+inline bool SeparateTemperatures(Mesh *pm) {
+  return SeparateTemperatures(*pm->packages.Get("materials"));
+}
+
 void PostInitialization(Mesh *pm, ParameterInput *pin, MeshData<Real> *md);
 
 #ifdef SPINER_USE_HDF

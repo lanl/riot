@@ -48,8 +48,7 @@ namespace Hydro {
 //----------------------------------------------------------------------------------------
 //! \fn  void Hydro::Initialize
 //! \brief Initializes the hydrodynamics package
-std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin,
-                                            StateDescriptor *mat_pkg) {
+std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
   namespace ccbulk = cell_variables::cell_averaged::bulk;
   namespace ffbulk = face_variables::face_averaged::bulk;
   namespace ccmat = cell_variables::cell_averaged::mat;
@@ -188,9 +187,10 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin,
                          Metadata::Derived, Metadata::OneCopy});
   hydro->AddField<ccbulk::rho>(m);
 
-  // Bulk total material energy
-  m = Metadata({Metadata::Cell, Metadata::Independent, Metadata::Intensive,
-                Metadata::Conserved, Metadata::WithFluxes});
+  // The conservative energy flux includes Poynting flux in MHD.
+  m = Metadata({Metadata::Cell, Metadata::Derived, Metadata::Intensive,
+                Metadata::Conserved, Metadata::WithFluxes,
+                Metadata::GetOrAddFlag(riot::metadata::ClosureUpdate)});
   m.Associate(ccbulk::internal_energy::name());
   hydro->AddField<ccbulk::total_material_energy>(m);
 
@@ -501,7 +501,7 @@ AmrTag CheckRefinement(MeshBlockData<Real> *md) {
 
 //----------------------------------------------------------------------------------------
 //! \fn  TaskStatus Hydro::GuessCellVolumeFractions
-//! \brief Construct Volume Fraction Guesses for PTE Solver
+//! \brief Repair missing volume guesses for material introduced by sources or mixing.
 TaskStatus GuessCellVolumeFractions(MeshData<Real> *md) {
   namespace ccbulk = cell_variables::cell_averaged::bulk;
   namespace ccmat = cell_variables::cell_averaged::mat;
@@ -577,6 +577,8 @@ TaskStatus GuessCellVolumeFractions(MeshData<Real> *md) {
 
           RiotLoop::inner(idx_range, [&](const auto kji) {
             if (pvm(ccmat::rho(), kji) > 0.0) {
+              const Real a = pvm(ccmat::volume_fraction(), kji);
+              if (a > 0 && a <= 1) return;
               if (rho_max(kji) > 0.0) {
                 pvm(ccmat::volume_fraction(), kji) =
                     pvm(ccmat::rho(), kji) / (rho_max(kji) + 1.e-30);

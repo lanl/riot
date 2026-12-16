@@ -33,6 +33,7 @@
 // Riot headers
 #include "closure/closure.hpp"
 #include "hydro/hydro.hpp"
+#include "materials/materials.hpp"
 #include "microphysics/eos_riot.hpp"
 #include "microphysics/opacity_models.hpp"
 #include "microphysics/pte_closure.hpp"
@@ -284,7 +285,7 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin,
   jacobi_pkg->AddField<ccrad::temperature>(m);
 
   if constexpr (!CoupledFields<temperature>::electrons)
-    RadiationShared::AddMaterialFields(pin, materials, jacobi_pkg.get(), ngroups);
+    RadiationShared::AddMaterialFields(materials, jacobi_pkg.get(), ngroups);
 
   // Jacobi Timestep
   jacobi_pkg->EstimateTimestepMesh = EstimateTimestepMesh;
@@ -564,7 +565,6 @@ TaskCollection JacobiSolve(Mesh *pmesh, const Real time, const Real dt) {
 //! \brief
 template <class temperature>
 TaskCollection JacobiCommit(Mesh *pmesh, const Real dt) {
-  using namespace ::parthenon::Update;
   namespace mdname = container_names;
   TaskCollection tc;
   TaskID none(0);
@@ -599,26 +599,8 @@ TaskCollection JacobiCommit(Mesh *pmesh, const Real dt) {
         feedback, sparse_update::DeepCopyData<parthenon::MetadataFlag, MeshData<Real>>,
         std::vector<MetadataFlag>({Metadata::Independent}), rbase.get(), rout.get());
 
-    // Update fluid state if radiation affects fluid.  With ionization the feedback went
-    // to the electron energy, so rederive the ion energy from the total
-    // before the closure.
-    if (affect_fluid) {
-      TaskID pte;
-      if constexpr (CoupledFields<temperature>::electrons) {
-        pte = tl.AddTask(feedback, PreCommFillDerived<MeshData<Real>>, ubase.get());
-      } else {
-        pte = tl.AddTask(
-            feedback,
-            [](MeshData<Real> *md) {
-              Closure::Apply<cell_variables::cell_averaged::rad::material_temperature>(
-                  md, IndexDomain::interior);
-              return TaskStatus::complete;
-            },
-            ubase.get());
-      }
-      auto u_bc = parthenon::AddBoundaryExchangeTasks(pte, tl, ubase, pmesh->multilevel);
-      auto derive = tl.AddTask(u_bc, FillDerived<MeshData<Real>>, ubase.get());
-    }
+    if (affect_fluid)
+      RadiationShared::AddFluidFeedbackTasks<temperature>(tl, feedback, ubase);
   }
 
   return tc;
@@ -944,7 +926,7 @@ TaskStatus SetOpacities(MeshData<Real> *rbase, MeshData<Real> *ubase) {
   auto vr = desc_r.GetPack(rbase);
 
   const bool material_temperatures =
-      !CoupledFields<temperature>::electrons && Closure::RelaxationMode(pm);
+      !CoupledFields<temperature>::electrons && Materials::SeparateTemperatures(pm);
 
   if (coupling) {
     auto idx_space =
@@ -1216,7 +1198,7 @@ TaskStatus ApplyRHS(MeshData<Real> *rbase, MeshData<Real> *rout, MeshData<Real> 
   const auto NDIR = AngularFluxDirs();
 
   const bool material_temperatures =
-      !CoupledFields<temperature>::electrons && Closure::RelaxationMode(pm);
+      !CoupledFields<temperature>::electrons && Materials::SeparateTemperatures(pm);
 
   // Apply Jacobi source term
   auto idx_space =
@@ -1402,15 +1384,15 @@ TaskStatus JacobiFeedback(MeshData<Real> *rbase, MeshData<Real> *riter,
   // Angular flux indexing
   const auto NDIR = AngularFluxDirs();
 
-  const bool split_electrons =
-      CoupledFields<temperature>::electrons && Closure::RelaxationMode(pm);
   RiotEOS::EOS_Array_t electron_eos;
   parthenon::ParArray1D<int> eos_map;
-  if (split_electrons) {
+  if constexpr (CoupledFields<temperature>::electrons) {
     auto &materials = pm->packages.Get("materials");
     electron_eos = materials->Param<RiotEOS::EOS_Array_t>("d.d.electron_EOS");
     eos_map = materials->Param<parthenon::ParArray1D<int>>("d.EOS_from_matid");
   }
+  const bool common_temperature =
+      !CoupledFields<temperature>::electrons && !Materials::SeparateTemperatures(pm);
   // Compute feedback
   auto idx_space =
       RiotFlatLoop::GetIndexSpace(IndexDomain::interior, vo.GetNBlocks(), rbase);
@@ -1505,15 +1487,14 @@ TaskStatus JacobiFeedback(MeshData<Real> *rbase, MeshData<Real> *riter,
           eint += er_old - er_new;
           etot += er_old - er_new;
         }
-        [[maybe_unused]] auto &split_electrons_ = split_electrons;
+        if (common_temperature)
+          vu(b, temperature(), k, j, i) = vg(b, ccr::temperature(), k, j, i);
         [[maybe_unused]] auto &electron_eos_ = electron_eos;
         [[maybe_unused]] auto &eos_map_ = eos_map;
         if constexpr (CoupledFields<temperature>::electrons) {
-          if (split_electrons_) {
-            vu(b, temperature(), k, j, i) = vg(b, ccr::temperature(), k, j, i);
-            RadiationShared::ShareElectronFeedback(electron_eos_, eos_map_,
-                                                   eint - eint_before, vu, b, k, j, i);
-          }
+          vu(b, temperature(), k, j, i) = vg(b, ccr::temperature(), k, j, i);
+          RadiationShared::ShareElectronFeedback(electron_eos_, eos_map_,
+                                                 eint - eint_before, vu, b, k, j, i);
         }
       });
 

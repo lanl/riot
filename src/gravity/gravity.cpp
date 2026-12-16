@@ -13,12 +13,9 @@
 // This file was made in part with generative AI.
 
 #include <memory>
-#include <string>
-#include <vector>
 
 #include <parthenon/package.hpp>
 
-#include "closure/closure.hpp"
 #include "gravity/gravity.hpp"
 #include "riot_utils/riot_loops.hpp"
 #include "riot_utils/riot_utils.hpp"
@@ -47,11 +44,9 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
                         "Gravitational constant g, only relevant if gravity is enabled");
   params.Add("gravity_g", gravity_g);
 
-  // Source term dU/dt variables
   gravity->RegisterMeshDataSubset(
       "dudt", RiotUtils::MakePackageDudtRequirements(
-                  {ccbulk::momentum::name(), ccbulk::total_material_energy::name(),
-                   ccmat::total_material_energy::name()}));
+                  {ccbulk::momentum::name(), ccmat::total_material_energy::name()}));
 
   return gravity;
 }
@@ -70,50 +65,29 @@ TaskStatus CalculateGravitySource(MeshData<Real> *state, MeshData<Real> *src) {
   auto gdim = grav_pkg->Param<int>("gravity_dim");
   auto gacc = grav_pkg->Param<Real>("gravity_g");
 
-  // Pack up material state fields
-  auto vstate = riot::MakePack<ccbulk::rho, ccbulk::velocity>(state);
-
-  // Pack up fields for which this package produces source terms
-  auto vsrc = riot::MakePack<ccbulk::momentum, ccbulk::total_material_energy>(src);
-  if ((vstate.GetNBlocks() != vsrc.GetNBlocks()) || (vstate.GetNBlocks() == 0))
-    return TaskStatus::complete;
-
-  // loop over block and compute source term
-  using lt = RiotUtils::LoopType<>;
+  auto vstate = riot::MakePack<ccbulk::rho, ccbulk::velocity, ccmat::rho>(state);
+  auto vsrc = riot::MakePack<ccbulk::momentum, ccmat::total_material_energy>(src);
+  using lt = RiotUtils::LoopType<LoopConstraint::NoGhost>;
   auto idx_space = lt::GetIndexSpace(IndexDomain::interior, 0, vstate.GetNBlocks(), state,
                                      parthenon::TopologicalElement::CC);
   RiotLoop::outer(
       idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
         auto pv_state = RiotLoop::make_pack_view(idx_range, vstate);
         auto pv_src = RiotLoop::make_pack_view(idx_range, vsrc);
+        const int nmat = vsrc.GetSize(b, ccmat::total_material_energy());
         RiotLoop::inner(idx_range, [&](const auto kji) {
           pv_src(ccbulk::momentum(gdim), kji) = pv_state(ccbulk::rho(), kji) * gacc;
-          pv_src(ccbulk::total_material_energy(), kji) =
-              pv_state(ccbulk::rho(), kji) * pv_state(ccbulk::velocity(gdim), kji) * gacc;
         });
-      });
-
-  // relaxation mode: the work rhobar_m v.g on each material (doc sec. eq-carried), which
-  // Closure::AddMaterialEnergySources adds to E_m.  It sums to the bulk rho v.g above.
-  if (Closure::RelaxationMode(pm)) {
-    auto vm = riot::MakePack<ccmat::rho, ccbulk::velocity>(state);
-    auto vmsrc = riot::MakePack<ccmat::total_material_energy>(src);
-    using ltm = RiotUtils::LoopType<LoopConstraint::NoGhost>;
-    auto idx_m = ltm::GetIndexSpace(IndexDomain::interior, 0, vm.GetNBlocks(), state,
-                                    parthenon::TopologicalElement::CC);
-    RiotLoop::outer(
-        idx_m, KOKKOS_LAMBDA(const ltm::idx_range_t &idx_range, const int b) {
-          const int nmat = vm.GetSize(b, ccmat::rho());
+        for (int m = 0; m < nmat; ++m) {
+          auto rho = RiotLoop::make_var_view(idx_range, vstate, ccmat::rho(m));
+          auto energy =
+              RiotLoop::make_var_view(idx_range, vsrc, ccmat::total_material_energy(m));
           RiotLoop::inner(idx_range, [&](const auto kji) {
-            const auto [k, j, i] = idx_range.GetKJI(kji);
-            const Real vg = vm(b, ccbulk::velocity(gdim), k, j, i) * gacc;
-            for (int m = 0; m < nmat; m++) {
-              vmsrc(b, ccmat::total_material_energy(m), k, j, i) =
-                  vm(b, ccmat::rho(m), k, j, i) * vg;
-            }
+            const Real vg = pv_state(ccbulk::velocity(gdim), kji) * gacc;
+            energy(kji) = rho(kji) * vg;
           });
-        });
-  }
+        }
+      });
 
   return TaskStatus::complete;
 

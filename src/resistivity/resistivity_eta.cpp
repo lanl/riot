@@ -245,9 +245,9 @@ struct MaterialHeatShares {
     }
   }
 
-  template <typename VolumeFraction, typename Update>
-  KOKKOS_INLINE_FUNCTION void ForEach(Index3 c, const VolumeFraction &alpha,
-                                      const Update &update) const {
+  template <typename Update>
+  KOKKOS_INLINE_FUNCTION void ForEach(Index3 c, const Update &update) const {
+    auto alpha = [&](int m) { return v(b, ccmat::volume_fraction(m), c.k, c.j, c.i); };
     std::array<Real, RiotLimits::MAX_MATERIALS> weights;
     Real sum = 0.0;
     for (int m = 0; m < nmat; ++m) {
@@ -290,10 +290,7 @@ TaskStatus ImplicitMaterialHeating(MeshData<Real> *md, const Conductivity &model
           for (int m = 0; m < nmat; ++m)
             heat -= v(b, ccmat::total_material_energy(m), c.k, c.j, c.i);
 
-          auto alpha = [&](int m) {
-            return v(b, ccmat::volume_fraction(m), c.k, c.j, c.i);
-          };
-          shares.ForEach(c, alpha, [&](int m, Real share) {
+          shares.ForEach(c, [&](int m, Real share) {
             v(b, ccmat::total_material_energy(m), c.k, c.j, c.i) += share * heat;
           });
         });
@@ -307,9 +304,10 @@ TaskStatus ImplicitMaterialHeating(MeshData<Real> *md, const Conductivity &model
 // correction (heat share - mass fraction) * Q. Any difference between Q and the
 // conservative update's resistive heating keeps its mass weighting.
 template <typename Conductivity>
-TaskStatus ExplicitCorrection(MeshData<Real> *md, Real beta_dt,
+TaskStatus ExplicitCorrection(MeshData<Real> *md, MeshData<Real> *src,
                               const Conductivity &model) {
-  auto v = riot::MakePack<ccmat::total_material_energy, ccmat::rho, cm::rho, ccbulk::rho,
+  auto rate = riot::MakePack<ccmat::total_material_energy>(src);
+  auto v = riot::MakePack<ccmat::volume_fraction, ccmat::rho, cm::rho, ccbulk::rho,
                           ffbulk::bfield, eebulk::Deta, ccbulk::electron_temperature,
                           cm::temperature, cm::ionization_zbar>(md);
   if (v.GetNBlocks() == 0) return TaskStatus::complete;
@@ -322,24 +320,23 @@ TaskStatus ExplicitCorrection(MeshData<Real> *md, Real beta_dt,
   RiotLoop::outer(
       idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, int b) {
         const int nmat = v.GetSize(b, ccmat::rho());
-        if (nmat == 1) return;
+        if (nmat == 1) {
+          auto only =
+              RiotLoop::make_var_view(idx_range, rate, ccmat::total_material_energy(0));
+          RiotLoop::inner(idx_range, [&](Index3 c) { only(c) = 0.0; });
+          return;
+        }
         auto pv = RiotLoop::make_pack_view(idx_range, v);
         auto &coords = v.GetCoordinates(b);
         const MaterialHeatShares shares(model, v, b, nmat);
         RiotLoop::inner(idx_range, [&](Index3 c) {
-          const Real heat = beta_dt * (MeanJouleHeating<0>(coords, pv, c, d2, d3) +
-                                       MeanJouleHeating<1>(coords, pv, c, d3, d1) +
-                                       MeanJouleHeating<2>(coords, pv, c, d1, d2));
-          // The RK update has advanced alpha. Both densities still belong to the flux
-          // stage.
-          auto stage_alpha = [&](int m) {
-            const Real rho = v(b, cm::rho(m), c.k, c.j, c.i);
-            return rho > 0.0 ? v(b, ccmat::rho(m), c.k, c.j, c.i) / rho : 0.0;
-          };
-          shares.ForEach(c, stage_alpha, [&](int m, Real share) {
+          const Real heat = MeanJouleHeating<0>(coords, pv, c, d2, d3) +
+                            MeanJouleHeating<1>(coords, pv, c, d3, d1) +
+                            MeanJouleHeating<2>(coords, pv, c, d1, d2);
+          shares.ForEach(c, [&](int m, Real share) {
             const Real mass_fraction =
                 v(b, ccmat::rho(m), c.k, c.j, c.i) / pv(ccbulk::rho(), c);
-            v(b, ccmat::total_material_energy(m), c.k, c.j, c.i) +=
+            rate(b, ccmat::total_material_energy(m), c.k, c.j, c.i) =
                 (share - mass_fraction) * heat;
           });
         });
@@ -356,11 +353,11 @@ TaskStatus AddImplicitMaterialHeating(MeshData<Real> *md) {
   return ImplicitMaterialHeating(md, UniformConductivity{});
 }
 
-TaskStatus ExplicitCorrection(MeshData<Real> *md, Real beta_dt) {
+TaskStatus ExplicitCorrection(MeshData<Real> *md, MeshData<Real> *src) {
   auto &pkg = md->GetMeshPointer()->packages.Get("resistivity");
   if (pkg->Param<std::string>("model") == "spitzer")
-    return ExplicitCorrection(md, beta_dt, GetSpitzerConductivity(md));
-  return ExplicitCorrection(md, beta_dt, UniformConductivity{});
+    return ExplicitCorrection(md, src, GetSpitzerConductivity(md));
+  return ExplicitCorrection(md, src, UniformConductivity{});
 }
 
 } // namespace Resistivity

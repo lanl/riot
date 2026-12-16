@@ -424,10 +424,6 @@ TaskCollection LaserUpdateTasks(Mesh *pm, const Real t0, const Real dt) {
   return tc;
 }
 
-TaskCollection LaserDepositionTasks(Mesh *pm, const Real dt) {
-  return RiotUtils::FixedFluidTasks(pm, "base", dt, UpdateMatEnergy);
-}
-
 TaskStatus SetElectrons(MeshData<Real> *md) {
   auto node_interp_order =
       md->GetMeshPointer()->packages.Get("laser")->Param<int>("node_interp_order");
@@ -443,9 +439,7 @@ TaskStatus SetElectrons(MeshData<Real> *md) {
 TaskStatus UpdateMatEnergy(MeshData<Real> *md, const Real dt) {
   namespace ccbulk = cell_variables::cell_averaged::bulk;
   using TE = parthenon::TopologicalElement;
-  auto pm = md->GetMeshPointer();
-  auto v = riot::MakePack<ccbulk::total_material_energy, ccbulk::electron_internal_energy,
-                          ccbulk::laser_deposition>(md);
+  auto v = riot::MakePack<ccbulk::electron_internal_energy, ccbulk::laser_deposition>(md);
   if (v.GetNBlocks() == 0) return TaskStatus::complete;
 
   using lt = RiotUtils::LoopType<>;
@@ -455,12 +449,9 @@ TaskStatus UpdateMatEnergy(MeshData<Real> *md, const Real dt) {
       idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
         auto ue =
             RiotLoop::make_var_view(idx_range, v, ccbulk::electron_internal_energy());
-        auto Etot =
-            RiotLoop::make_var_view(idx_range, v, ccbulk::total_material_energy());
         auto laser_de = RiotLoop::make_var_view(idx_range, v, ccbulk::laser_deposition());
         RiotLoop::inner(idx_range, [&](auto kji) {
           ue(kji) += dt * laser_de(kji);
-          Etot(kji) += dt * laser_de(kji);
         });
       });
 

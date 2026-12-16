@@ -44,9 +44,10 @@ SetMaterialFluxes(const Pack &v, const Range &idx_range, Delta delta, int nmat,
     const auto [k, j, i] = idx_range.GetKJI(kji);
     const Real vel = riemann_vel(kji);
     for (int m = 0; m < nmat; ++m) {
-      const Real alpha = mat(ccmat::volume_fraction(), m, up) / alpha_sum;
-      const Real energy = mat(cm::internal_energy(), m, up) + mat(cm::rho(), m, up) * ke;
+      const Real alpha = alpha_sum > 0 ? mat(ccmat::volume_fraction(), m, up) / alpha_sum
+                                       : Real(1) / nmat;
       v.flux(idx_range.block, DIR, ccmat::volume_fraction(m), k, j, i) = vel * alpha;
+      const Real energy = mat(cm::internal_energy(), m, up) + mat(cm::rho(), m, up) * ke;
       v.flux(idx_range.block, DIR, ccmat::total_material_energy(m), k, j, i) =
           vel * energy;
     }

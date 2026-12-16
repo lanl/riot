@@ -367,12 +367,10 @@ class Region {
   std::vector<std::string> bulk_tied_scalars;
   std::unordered_map<int, InitType> init_type;
   std::unordered_map<std::string, bool> flags;
-  // relaxation mode with material velocities: the velocities the region sets
-  std::unordered_map<int, field_func_t> mat_velocity;
 };
 
 struct Regions {
-  Regions(ParameterInput *pin)
+  explicit Regions(ParameterInput *pin)
       : nlev_min(
             pin->GetOrAddInteger("regions", "nlev_min", 0,
                                  "In cells where two regions overlap, minimum number of "
@@ -497,7 +495,8 @@ struct TreeCell {
         c.fill_leaf_corners(new_corners, all_corners, flatten);
       }
     }
-    if (child.size() == 0 && corner.size() == 0) {
+    // integrate() needs the root volume even when nlev_min pre-refined the cell.
+    if ((level == 0 || child.empty()) && corner.empty()) {
       auto [k, j, i] = cell;
       corner.push_back(flatten(k, j, i));
       auto isnew = all_corners.insert(corner.back());
@@ -645,7 +644,7 @@ class BlockInitData {
   enum region_loop_bounds { state = 0, mask = 1 };
 
  public:
-  BlockInitData(ParameterInput *pin);
+  explicit BlockInitData(ParameterInput *pin);
   void InitBlock(MeshBlock *pmb, ParameterInput *pin);
 
   Regions regions;
@@ -676,37 +675,10 @@ class BlockInitData {
     return std::make_tuple(v[0], v[1], v[2]);
   }
 
-  template <typename Mirror>
-  struct MaterialMirrors {
-    Mirror *energy;
-    Mirror *momentum;
-
-    void add(int k, int j, int i, Real dE, Real dmx, Real dmy, Real dmz) const {
-      if (energy) (*energy)(k, j, i) += dE;
-      if (momentum) {
-        (*momentum)(0, k, j, i) += dmx;
-        (*momentum)(1, k, j, i) += dmy;
-        (*momentum)(2, k, j, i) += dmz;
-      }
-    }
-  };
-
-  template <typename Mirror>
-  MaterialMirrors<Mirror> material_mirrors(std::map<std::string, Mirror> &mirrors,
-                                           int mat_id) {
-    namespace ccmat = cell_variables::cell_averaged::mat;
-    auto momentum = mirrors.find(var_name<ccmat::momentum>({mat_id}));
-    return {seed_material_energy
-                ? &mirrors.at(var_name<ccmat::total_material_energy>({mat_id}))
-                : nullptr,
-            momentum != mirrors.end() ? &momentum->second : nullptr};
-  }
-
-  template <typename EOS_t, typename Mirror>
+  template <typename EOS_t>
   void set_cell_conserved(InitType inputs, Real region_frac, Real *v, EOS_t &eos,
                           Real &vfrac, Real &density, Real &mx, Real &my, Real &mz,
-                          Real &energy, const MaterialMirrors<Mirror> &mat, int k, int j,
-                          int i) {
+                          Real &energy, Real *material_energy) {
     enum InputIndex { ivfrac, iu0, iu1, ivx, ivy, ivz };
     Real rho, sie;
     if (inputs == InitType::rhoT) {
@@ -736,15 +708,15 @@ class BlockInitData {
     const Real ske = 0.5 * (v[ivx] * v[ivx] + v[ivy] * v[ivy] + v[ivz] * v[ivz]);
     const Real dE = rho_cont * (sie + ske);
     energy += dE;
-    mat.add(k, j, i, dE, rho_cont * v1, rho_cont * v2, rho_cont * v3);
+    if (material_energy) *material_energy += dE;
   }
 
-  template <typename ion_EOS_t, typename electron_EOS_t, typename Mirror>
+  template <typename ion_EOS_t, typename electron_EOS_t>
   void set_cell_conserved_3t(InitType inputs, Real region_frac, Real *v,
                              ion_EOS_t &ion_eos, electron_EOS_t &electron_eos,
                              Real &vfrac, Real &density, Real &mx, Real &my, Real &mz,
                              Real &energy, Real &electron_energy, Real &rhozbar,
-                             const MaterialMirrors<Mirror> &mat, int k, int j, int i) {
+                             Real *material_energy) {
     using namespace RiotEOS;
     enum InputIndex { ivfrac, iu0, iu1, iu2, ivx, ivy, ivz };
     Real rho, sie, sie_e, zbar;
@@ -809,7 +781,7 @@ class BlockInitData {
     const Real ske = 0.5 * (v[ivx] * v[ivx] + v[ivy] * v[ivy] + v[ivz] * v[ivz]);
     const Real dE = rho_cont * (sie + sie_e + ske);
     energy += dE;
-    mat.add(k, j, i, dE, rho_cont * v1, rho_cont * v2, rho_cont * v3);
+    if (material_energy) *material_energy += dE;
     electron_energy += rho_cont * sie_e;
     rhozbar += rho_cont * zbar;
   }
@@ -952,15 +924,10 @@ class BlockInitData {
           sp_mat.second(xs, ss[sp_mat.first]);
         }
 
-        // the velocity of this material, if the region sets it
-        VectorOfArrays mvs;
-        auto mvel = regions[r].mat_velocity.find(mat_id);
-        if (mvel != regions[r].mat_velocity.end()) {
-          mvs.reshape(xs.size(), 3);
-          mvel->second(xs, mvs);
-        }
-
-        const auto mat = material_mirrors(var_mirror_map, mat_id);
+        auto *mat_energy =
+            seed_material_energy
+                ? &var_mirror_map.at(var_name<ccmat::total_material_energy>({mat_id}))
+                : nullptr;
         auto rhov = var_mirror_map[var_name<ccbulk::momentum>()];
         auto E = var_mirror_map[var_name<ccbulk::total_material_energy>()];
         auto u_e = (do_3t ? var_mirror_map[var_name<ccbulk::electron_internal_energy>()]
@@ -989,22 +956,18 @@ class BlockInitData {
                    l < num_mat_init_fields + 3 + do_3t; l++) {
                 local_state[l] = vs(n, l - num_mat_init_fields - do_3t);
               }
-              if (mvel != regions[r].mat_velocity.end()) {
-                for (int l = 0; l < 3; l++) {
-                  local_state[num_mat_init_fields + do_3t + l] = mvs(n, l);
-                }
-              }
+              Real *Em = mat_energy ? &(*mat_energy)(k, j, i) : nullptr;
               if (do_3t) {
                 set_cell_conserved_3t(
                     regions[r].init_type[mat_id], phase_frac(n, p), local_state.data(),
                     eos, electron_eos, vfrac(p, k, j, i), rho(p, k, j, i),
                     rhov(0, k, j, i), rhov(1, k, j, i), rhov(2, k, j, i), E(k, j, i),
-                    u_e(k, j, i), rhozbar(p, k, j, i), mat, k, j, i);
+                    u_e(k, j, i), rhozbar(p, k, j, i), Em);
               } else {
                 set_cell_conserved(regions[r].init_type[mat_id], phase_frac(n, p),
                                    local_state.data(), eos, vfrac(p, k, j, i),
                                    rho(p, k, j, i), rhov(0, k, j, i), rhov(1, k, j, i),
-                                   rhov(2, k, j, i), E(k, j, i), mat, k, j, i);
+                                   rhov(2, k, j, i), E(k, j, i), Em);
               }
               if (auto it = regions[r].mat_tied_scalars.find(mat_id);
                   it != regions[r].mat_tied_scalars.end()) {
@@ -1063,7 +1026,7 @@ class BlockInitData {
     std::vector<TreeCell> dirty_cell;
     std::unordered_set<int> dirty_id;
 
-    std::vector<MaterialMirrors<host_mirror_t>> mat_fields(eos_from_matid.size());
+    std::vector<host_mirror_t *> mat_energy(eos_from_matid.size(), nullptr);
     for (auto mat_id : all_matids) {
       const std::string rho_mat_name = var_name<ccmat::rho>({mat_id});
       if (!var_map[rho_mat_name]->IsAllocated()) {
@@ -1082,7 +1045,9 @@ class BlockInitData {
           });
         }
       }
-      mat_fields[mat_id] = material_mirrors(var_mirror_map, mat_id);
+      if (seed_material_energy)
+        mat_energy[mat_id] =
+            &var_mirror_map.at(var_name<ccmat::total_material_energy>({mat_id}));
       mats_to_remove.insert(mat_id);
     }
 
@@ -1229,7 +1194,7 @@ class BlockInitData {
         }
 
         for (auto mat_id : regions[r].matid) {
-          const auto &mat = mat_fields[mat_id];
+          Real *Em = mat_energy[mat_id] ? &(*mat_energy[mat_id])(k, j, i) : nullptr;
           const int num_mat_init_fields = regions[r].mat_init_fields[mat_id].size();
           ms.resize(num_mat_init_fields);
           for (int l = 0; l < num_mat_init_fields; l++)
@@ -1251,15 +1216,6 @@ class BlockInitData {
           for (int l = num_mat_init_fields + do_3t; l < num_mat_init_fields + 3 + do_3t;
                l++) {
             local_state[l] = vs(0, l - num_mat_init_fields - do_3t);
-          }
-          // the velocity of this material, if the region sets it
-          if (auto mvel = regions[r].mat_velocity.find(mat_id);
-              mvel != regions[r].mat_velocity.end()) {
-            VectorOfArrays mvs(xs.size(), 3);
-            mvel->second(xs, mvs);
-            for (int l = 0; l < 3; l++) {
-              local_state[num_mat_init_fields + do_3t + l] = mvs(0, l);
-            }
           }
 
           for (auto &sp_mat : regions[r].specific_mat_state[mat_id]) {
@@ -1289,7 +1245,7 @@ class BlockInitData {
                   var_mirror_map[ccbulk::total_material_energy::name()](k, j, i),
                   var_mirror_map[var_name<ccbulk::electron_internal_energy>()](k, j, i),
                   var_mirror_map[var_name<ccmat::ionization_zbar>({mat_id})](p, k, j, i),
-                  mat, k, j, i);
+                  Em);
             } else {
               set_cell_conserved(
                   regions[r].init_type[mat_id], vol_moments[r][0] * phase_frac(0, p),
@@ -1299,8 +1255,7 @@ class BlockInitData {
                   var_mirror_map[ccbulk::momentum::name()](0, k, j, i),
                   var_mirror_map[ccbulk::momentum::name()](1, k, j, i),
                   var_mirror_map[ccbulk::momentum::name()](2, k, j, i),
-                  var_mirror_map[ccbulk::total_material_energy::name()](k, j, i), mat, k,
-                  j, i);
+                  var_mirror_map[ccbulk::total_material_energy::name()](k, j, i), Em);
             }
             // if there's some mass, remove the material from the list of materials to
             // remove. note the double negative above.  if there's mass, we keep the

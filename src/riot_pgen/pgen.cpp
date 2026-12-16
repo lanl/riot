@@ -108,7 +108,7 @@ void ProblemGenerator(MeshBlock *pmb, ParameterInput *pin) {
   ClipMaterials(pmb, pin);
   ValidateTemperature(pmb);
   ValidateVfracs(pmb);
-  if (Closure::RelaxationMode(pmb->pmy_mesh)) Closure::SeedState(pmb, pin);
+  Closure::SeedState(pmb, pin);
 }
 
 //----------------------------------------------------------------------------------------

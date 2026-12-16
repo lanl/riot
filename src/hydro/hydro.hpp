@@ -34,6 +34,7 @@ using parthenon::ScratchPad4D;
 
 #include "reconstruction/reconstruction.hpp"
 #include "riemann.hpp"
+#include "riot_utils/discrete_operators.hpp"
 #include "riot_utils/riot_loops.hpp"
 #include "riot_utils/riot_utils.hpp"
 #include "variables.hpp"
@@ -204,8 +205,7 @@ KOKKOS_INLINE_FUNCTION void ReconVar(const VarView_t &q, const IdxRange_t &halo_
 }
 
 //----------------------------------------------------------------------------------------
-std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin,
-                                            StateDescriptor *mat_pkg);
+std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin);
 TaskStatus CalculateStrainRate(MeshData<Real> *state, bool do_plasma_viscosity);
 TaskStatus CalculateGeometricSource(MeshData<Real> *state, MeshData<Real> *src);
 TaskStatus CalculateFluxes(MeshData<Real> *rc);
@@ -216,6 +216,27 @@ Real EstimateTimestepMesh(MeshData<Real> *rc);
 PrimFluxPack MakeAdvectionPack(MeshData<Real> *md);
 Real total_kinetic_energy(MeshData<Real> *md);
 // Constrained transport (ct.cpp)
+//! \brief Linearly interpolate a face field to the cell centroid.
+template <int d, typename Coords, typename View>
+KOKKOS_FORCEINLINE_FUNCTION Real CellBComponent(const Coords &coords, const View &pv,
+                                                RiotLoop::Index3 c, RiotLoop::Index3 dd) {
+  using face_variables::face_averaged::bulk::bfield;
+  constexpr auto te = RiotUtils::DiscreteOperators::FaceTE(d);
+  const Real lo = pv(te, bfield(), c);
+  if (RiotUtils::IsZeroOffset(dd)) return lo;
+  const Real hi = pv(te, bfield(), c + dd);
+  if constexpr (parthenon::IsCoord<parthenon::UniformCartesian>()) {
+    return 0.5 * (lo + hi);
+  } else {
+    constexpr auto dir = RiotUtils::DiscreteOperators::Dir(d);
+    const int n = (d == 0) ? c.i : ((d == 1) ? c.j : c.k);
+    const Real xlo = coords.template Xf<dir>(n);
+    const Real xhi = coords.template Xf<dir>(n + 1);
+    const Real xc = coords.template Xc<dir>(n);
+    return ((xhi - xc) * lo + (xc - xlo) * hi) / (xhi - xlo);
+  }
+}
+
 void CopyFaceBToAligned(MeshData<Real> *md);
 TaskStatus CalculateCornerEMF(MeshData<Real> *md, const Real dt);
 TaskStatus UpdateFaceFields(MeshData<Real> *mu0, MeshData<Real> *mu1, const Real gam0,

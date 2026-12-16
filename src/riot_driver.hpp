@@ -53,7 +53,7 @@ class RiotDriver : public EvolutionDriver {
  private:
   using FieldDescriptor = parthenon::SparsePack<>::Descriptor;
   std::optional<FieldDescriptor> stage_fields;
-  std::vector<std::pair<StateDescriptor *, FieldDescriptor>> stage_sources;
+  std::vector<std::pair<StateDescriptor *, FieldDescriptor>> stage_sources, energy_sources;
   void SelectStageFields();
 
   IntegratorPtr_t integrator;
@@ -66,8 +66,7 @@ class RiotDriver : public EvolutionDriver {
   StateDescriptor *riot_pkg, *hydro_pkg, *mix_pkg, *tn_pkg, *mat_pkg, *lset_pkg,
       *gravity_pkg, *strength_pkg, *ion_pkg;
   bool do_hydro, do_thinc, do_strength, do_mix, do_tn, do_levelsets, do_gravity,
-      do_multigroup_diffusion, do_ionization, do_lasers, do_relaxation_closure,
-      curvilinear;
+      do_multigroup_diffusion, do_ionization, do_lasers, curvilinear;
   bool fixed_fluid, use_general_pte, sparse_dealloc, do_mhd, do_explicit_resistivity;
   riot_plugins::Plugins plugins;
 

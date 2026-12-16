@@ -23,7 +23,6 @@
 
 #include <ports-of-call/robust_utils.hpp>
 
-#include "closure/closure.hpp"
 #include "diagnostics/masses.hpp"
 #include "materials/materials.hpp"
 #include "riot_driver.hpp"
@@ -154,7 +153,6 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
 
 TaskStatus EnergySources(MeshData<Real> *md, parthenon::SimTime &tm, const Real dt) {
   namespace ccmat = cell_variables::cell_averaged::mat;
-  namespace ccbulk = cell_variables::cell_averaged::bulk;
   using parthenon::ParArray1D;
   using PortsOfCall::Robust::ratio;
   using RiotTables::Uniform1D;
@@ -184,20 +182,14 @@ TaskStatus EnergySources(MeshData<Real> *md, parthenon::SimTime &tm, const Real 
   const auto &mass_sum =
       sources_pkg->Param<parthenon::ParArray1D<Real>>("material_mass_sums");
 
-  // Pack material densities (sparse) and the bulk energy this package sources into
-  auto v = riot::MakePack<ccmat::rho, ccbulk::total_material_energy>(md);
+  auto v = riot::MakePack<ccmat::rho, ccmat::total_material_energy>(md);
   if (v.GetNBlocks() == 0) return TaskStatus::complete;
-  // In relaxation mode the source of each material also goes to its E_m, since the bulk
-  // total energy is the sum of E_m there
-  const bool relaxation_mode = Closure::RelaxationMode(pm);
-  auto vE = riot::MakePack<ccmat::total_material_energy>(md);
 
   using lt = RiotUtils::LoopType<>;
   auto idx_space = lt::GetIndexSpace(IndexDomain::interior, 0, v.GetNBlocks(), md,
                                      parthenon::TopologicalElement::CC);
   RiotLoop::outer(
       idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
-        auto pv = RiotLoop::make_pack_view(idx_range, v);
         const int nmat = v.GetSize(b, ccmat::rho());
         for (int m = 0; m < nmat; ++m) {
           auto pv_m = RiotLoop::make_sparse_pack_view(idx_range, v, m);
@@ -215,12 +207,7 @@ TaskStatus EnergySources(MeshData<Real> *md, parthenon::SimTime &tm, const Real 
             dE = ratio(std::max(enext - enow, 0.0), mass_sum(matid));
           }
           RiotLoop::inner(idx_range, [&](const auto kji) {
-            pv(ccbulk::total_material_energy(), kji) += pv_m(ccmat::rho(), kji) * dE;
-            if (relaxation_mode) {
-              const auto [k, j, i] = idx_range.GetKJI(kji);
-              vE(b, ccmat::total_material_energy(m), k, j, i) +=
-                  pv_m(ccmat::rho(), kji) * dE;
-            }
+            pv_m(ccmat::total_material_energy(), kji) += pv_m(ccmat::rho(), kji) * dE;
           });
           idx_range.TeamBarrier();
         }
@@ -246,7 +233,7 @@ parthenon::TaskCollection Step(Mesh *pm, parthenon::SimTime &tm, const Real dt) 
   for (int i = 0; i < num_partitions; i++) {
     auto &tl = tr[i];
     auto &mdpart = pm->mesh_data.GetOrAdd("base", i);
-    // update bulk volumetric energy (conserved quantity)
+    // Update the energy of each sourced material.
     auto add_energies = tl.AddTask(none, EnergySources, mdpart.get(), tm, dt);
     // Recompute internal energies (PTE), exchange, and fill the derived fields
     RiotUtils::AddOperatorSplitFinalizeTasks(tl, add_energies, mdpart, mdpart);

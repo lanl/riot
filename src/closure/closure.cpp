@@ -18,6 +18,7 @@
 #include <memory>
 #include <set>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 #include <parthenon/package.hpp>
@@ -29,7 +30,6 @@
 #include "microphysics/eos_riot.hpp"
 #include "microphysics/pte_closure.hpp"
 #include "multiphysics/fill_shared_derived.hpp"
-#include "resistivity/resistivity.hpp"
 #include "riot_utils/riot_loops.hpp"
 #include "riot_utils/riot_utils.hpp"
 #include "variables.hpp"
@@ -44,28 +44,39 @@ namespace cm = cell_variables::material_averaged;
 using RiotLimits::MAX_MATERIALS;
 
 //----------------------------------------------------------------------------------------
+//! \brief Read the pressure and thermal relaxation settings.
+Model::Model(ParameterInput *pin) {
+  auto read = [&](const std::string &name) {
+    const auto choice =
+        pin->GetOrAddString("closure", name, "equilibrium",
+                            std::vector<std::string>{"equilibrium", "rate", "frozen"},
+                            "Relaxation of " + name + " between materials");
+    if (choice == "rate") return Relaxation::rate;
+    if (choice == "frozen") return Relaxation::frozen;
+    return Relaxation::equilibrium;
+  };
+  pressure = read("pressure");
+  thermal = read("thermal");
+}
+
+//----------------------------------------------------------------------------------------
 //! \fn  std::shared_ptr<StateDescriptor> Closure::Initialize
-//! \brief Initializes the closure package, which decides how the materials in a cell
-//! relate to one another
-std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin,
-                                            StateDescriptor *mat_pkg) {
+//! \brief Validate the model against the materials and configure the relaxation rates.
+std::shared_ptr<StateDescriptor>
+Initialize(ParameterInput *pin, const StateDescriptor &materials, const Model &model) {
   auto closure = std::make_shared<StateDescriptor>("closure");
   Params &params = closure->AllParams();
-
-  const Relaxation velocity = GetRelaxation(pin, "velocity");
-  const Relaxation pressure = GetRelaxation(pin, "pressure");
-  const Relaxation thermal = GetRelaxation(pin, "thermal");
-  params.Add("velocity", velocity);
+  const auto pressure = model.pressure;
+  const auto thermal = model.thermal;
   params.Add("pressure", pressure);
   params.Add("thermal", thermal);
-
-  // pte is velocity, pressure and thermal equilibrium; every other combination is
-  // relaxation mode
-  const Mode mode = RelaxationMode(pin) ? Mode::relaxation : Mode::pte;
+  const auto mode = pressure == Relaxation::equilibrium && !model.SeparateTemperatures()
+                        ? Mode::pte
+                        : Mode::relaxation;
   params.Add("mode", mode);
   if (mode == Mode::pte) return closure;
 
-  // The relaxation times for rate.  tau_v is constant.  tau_p is a constant
+  // The pressure relaxation time tau_p is a constant
   // or a per-cell model: that of Pandare et al. (2021), c_tau max_m h / c_s,m with c_tau
   // = 0.25 from Dobrev et al. (2016), or the slowest acoustic rate of layers of thickness
   // alpha_m h and impedance rho_m c_s,m (see Relax).
@@ -121,13 +132,7 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin,
   params.Add("tau_p", GetTau("tau_p", pressure, tau_p_model != TauP::constant));
   params.Add("tau_T",
              GetTau("tau_T", thermal, tau_T_model != ThermalTimeModel::constant));
-  params.Add("tau_v", GetTau("tau_v", velocity, false));
 
-  // Kinematic advection freezes the bulk state, which in relaxation mode is not the
-  // state; it is only a test of the interface advection
-  PARTHENON_REQUIRE_THROWS(!pin->GetOrAddBoolean("physics", "kinematic_advection", false),
-                           "closure: physics/kinematic_advection requires the pte "
-                           "closure");
   // With ionization the electron--ion coupling is the thermal relaxation of the ion
   // temperatures: they exchange heat through the common electrons.  A tau_T would add a
   // second channel.
@@ -136,11 +141,6 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin,
                            "closure: with physics/ionization, closure/thermal must be "
                            "frozen; the electron-ion coupling relaxes the ion "
                            "temperatures");
-  // The material velocities have no transport yet: they relax only, on a fixed fluid
-  const bool material_velocities = (velocity != Relaxation::equilibrium);
-  PARTHENON_REQUIRE_THROWS(!material_velocities ||
-                               pin->GetOrAddBoolean("physics", "fixed_fluid", false),
-                           "closure: velocity relaxation requires physics/fixed_fluid");
   // Checked without adding the parameter, since hydro tests whether the user set it.
   // MHD always uses hlld.
   PARTHENON_REQUIRE_THROWS(pin->GetOrAddBoolean("physics", "fixed_fluid", false) ||
@@ -148,7 +148,7 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin,
                                (pin->DoesParameterExist("hydro", "riemann") &&
                                 pin->GetString("hydro", "riemann") == "chllc"),
                            "closure: relaxation mode requires hydro/riemann = chllc");
-  const auto &nphase = mat_pkg->Param<std::vector<int>>("h.nphase");
+  const auto &nphase = materials.Param<std::vector<int>>("h.nphase");
   for (const int nph : nphase) {
     PARTHENON_REQUIRE_THROWS(nph == 1,
                              "closure: relaxation mode does not support multiphase EOS");
@@ -159,43 +159,6 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin,
   params.Add("max_iter",
              pin->GetOrAddInteger("closure/pressure_solver", "max_iter", 100,
                                   "Maximum iterations per relaxation solve attempt"));
-
-  // The material state is alpha_m (ccmat::volume_fraction), rhobar_m (ccmat::rho) and
-  // E_m.  alpha_m and E_m carry the ClosureUpdate flag: UpdateMaterialState updates them,
-  // not UpdateToNextStage, which updates rhobar_m as in pte mode (materials.cpp sets the
-  // metadata of the first two).
-  auto closure_update = Metadata::GetOrAddFlag(riot::metadata::ClosureUpdate);
-  Metadata m({Metadata::Cell, Metadata::Independent, Metadata::Intensive,
-              Metadata::Conserved, Metadata::Sparse, Metadata::FillGhost,
-              Metadata::WithFluxes, Metadata::Restart, closure_update});
-  m.SetSparseThresholds(0.0, 0.0, 0.0);
-  auto energy = SparsePool::Make<ccmat::total_material_energy>(m, ccmat::rho::name());
-  for (const int matid : mat_pkg->Param<std::vector<int>>("matids")) {
-    energy.Add(matid);
-  }
-  closure->AddSparsePool(energy);
-
-  // The material momenta rhobar_m v_m, and the velocities v_m derived from them, when the
-  // velocity is not in equilibrium.  The bulk momentum is then sum_m rhobar_m v_m.
-  if (material_velocities) {
-    Metadata mm({Metadata::Cell, Metadata::Independent, Metadata::Intensive,
-                 Metadata::Conserved, Metadata::Sparse, Metadata::FillGhost,
-                 Metadata::Vector, Metadata::Restart, closure_update},
-                std::vector<int>{3});
-    mm.SetSparseThresholds(0.0, 0.0, 0.0);
-    auto momentum = SparsePool::Make<ccmat::momentum>(mm, ccmat::rho::name());
-    Metadata mv({Metadata::Cell, Metadata::Derived, Metadata::Intensive,
-                 Metadata::OneCopy, Metadata::Sparse, Metadata::Vector},
-                std::vector<int>{3});
-    mv.SetSparseThresholds(0.0, 0.0, 0.0);
-    auto velocity_m = SparsePool::Make<cm::velocity>(mv, ccmat::rho::name());
-    for (const int matid : mat_pkg->Param<std::vector<int>>("matids")) {
-      momentum.Add(matid);
-      velocity_m.Add(matid);
-    }
-    closure->AddSparsePool(momentum);
-    closure->AddSparsePool(velocity_m);
-  }
 
   return closure;
 }
@@ -234,6 +197,17 @@ void ApplyPTE(MeshData<Real> *md, IndexDomain domain) {
 }
 
 //----------------------------------------------------------------------------------------
+//! \fn  TaskID Closure::AddPostSplitTask
+//! \brief A zero-duration stage keeps cleanup and instantaneous constraints active.
+//! Full PTE runs during the derived fill or directly after radiation transport.
+parthenon::TaskID AddPostSplitTask(parthenon::TaskList &tl, parthenon::TaskID dep,
+                                   MeshData<Real> *md) {
+  if (!RelaxationMode(md->GetParentPointer())) return dep;
+
+  return tl.AddTask(dep, Relax, md, Stage{});
+}
+
+//----------------------------------------------------------------------------------------
 //! \fn  parthenon::TaskCollection Closure::FixedFluidRelaxationTasks
 //! \brief Build the fixed-fluid source and relaxation tasks.
 parthenon::TaskCollection
@@ -246,13 +220,28 @@ FixedFluidRelaxationTasks(Mesh *pm, Real dt,
 }
 
 //----------------------------------------------------------------------------------------
+//! \brief Change in B_d^2/2 relative to the RK combination of the two input states.
+//! CT has advanced the faces. The cell field still holds the incoming stage value.
+template <int d, typename Coords, typename View, typename InitialView>
+KOKKOS_FORCEINLINE_FUNCTION Real
+MagneticEnergyChange(const Coords &coords, const View &pv, const InitialView &pv0,
+                     RiotLoop::Index3 c, RiotLoop::Index3 dd, Real gam0, Real gam1) {
+  const Real next = Hydro::CellBComponent<d>(coords, pv, c, dd);
+  const Real stage = pv(ccbulk::bfield(d), c);
+  if (gam1 == 0.0) return 0.5 * (next - stage) * (next + stage);
+  const Real initial = Hydro::CellBComponent<d>(coords, pv0, c, dd);
+  return 0.5 * (gam0 * (next - stage) * (next + stage) +
+                gam1 * (next - initial) * (next + initial));
+}
+
+//----------------------------------------------------------------------------------------
 //! \fn  TaskStatus Closure::UpdateMaterialState
-//! \brief Advance alpha_m and E_m before UpdateToNextStage changes the densities.
-//! Sum material volume fluxes for div u. Subtract the advected material
-//! energy fluxes from the bulk energy flux to obtain the work flux.
+//! \brief Advance alpha_m and E_m with the corrected fluxes and incoming densities.
+template <bool mhd>
 static TaskStatus UpdateMaterialState(MeshData<Real> *umd, MeshData<Real> *u0md,
-                                      const Real gam0, const Real gam1,
-                                      const Real beta_dt) {
+                                      const Real gamma0, const Real gamma1,
+                                      const Real beta_dt_stage) {
+  namespace ffbulk = face_variables::face_averaged::bulk;
   using parthenon::X1DIR;
   using parthenon::X2DIR;
   using parthenon::X3DIR;
@@ -264,14 +253,16 @@ static TaskStatus UpdateMaterialState(MeshData<Real> *umd, MeshData<Real> *u0md,
   const std::set<parthenon::PDOpt> with_fluxes{parthenon::PDOpt::WithFluxes};
   auto v =
       riot::MakePack<ccmat::volume_fraction, ccmat::rho, ccmat::total_material_energy,
-                     cm::pressure, ccbulk::total_material_energy>(umd, std::vector<int>{},
-                                                                  with_fluxes);
-  const auto v0 =
-      riot::MakePack<ccmat::volume_fraction, ccmat::total_material_energy>(u0md);
+                     cm::pressure, ccbulk::total_material_energy, ccbulk::bfield,
+                     ffbulk::bfield>(umd, std::vector<int>{}, with_fluxes);
+  const auto v0 = riot::MakePack<ccmat::volume_fraction, ccmat::total_material_energy,
+                                 ffbulk::bfield>(u0md);
   const int nblocks = v.GetNBlocks();
   if (nblocks == 0) return TaskStatus::complete;
 
-  using lt = RiotUtils::LoopType<>;
+  using lt =
+      std::conditional_t<mhd, RiotUtils::LoopType<LoopConstraint::DifferentMemSpaces>,
+                         RiotUtils::LoopType<>>;
   auto idx_space = lt::GetIndexSpace(IndexDomain::interior, 0, nblocks, umd,
                                      parthenon::TopologicalElement::CC);
   idx_space.template AddPerPointScratch<Real>(4);
@@ -279,7 +270,9 @@ static TaskStatus UpdateMaterialState(MeshData<Real> *umd, MeshData<Real> *u0md,
   auto dj = idx_space.GetDelta(X2DIR);
   auto dk = idx_space.GetDelta(X3DIR);
   RiotLoop::outer(
-      idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
+      idx_space, KOKKOS_LAMBDA(const typename lt::idx_range_t &idx_range, const int b) {
+        const Real gam0 = gamma0, gam1 = gamma1, beta_dt = beta_dt_stage;
+        [[maybe_unused]] auto pv0 = RiotLoop::make_pack_view(idx_range, v0);
         auto &coords = v.GetCoordinates(b);
         const int nmat = v.GetSize(b, ccmat::rho());
 
@@ -291,34 +284,35 @@ static TaskStatus UpdateMaterialState(MeshData<Real> *umd, MeshData<Real> *u0md,
         // Inflow minus outflow, in the same order as sparse_update::UpdateToNextStage.
         auto flux_difference = [&](const auto &f, auto field, auto kji, int k, int j,
                                    int i) {
-          const Real dx =
-              Kokkos::fma(coords.FaceArea<X1DIR>(k, j, i), f[0](field, kji), Real(0)) -
-              Kokkos::fma(coords.FaceArea<X1DIR>(k, j, i + 1), f[0](field, kji + di),
-                          Real(0));
+          const Real dx = Kokkos::fma(coords.template FaceArea<X1DIR>(k, j, i),
+                                      f[0](field, kji), Real(0)) -
+                          Kokkos::fma(coords.template FaceArea<X1DIR>(k, j, i + 1),
+                                      f[0](field, kji + di), Real(0));
           Real dy = 0.;
           if (multi_d) {
-            dy = Kokkos::fma(coords.FaceArea<X2DIR>(k, j, i), f[1](field, kji), Real(0)) -
-                 Kokkos::fma(coords.FaceArea<X2DIR>(k, j + 1, i), f[1](field, kji + dj),
-                             Real(0));
+            dy = Kokkos::fma(coords.template FaceArea<X2DIR>(k, j, i), f[1](field, kji),
+                             Real(0)) -
+                 Kokkos::fma(coords.template FaceArea<X2DIR>(k, j + 1, i),
+                             f[1](field, kji + dj), Real(0));
           }
           Real dudt = dx + dy;
           if (three_d) {
-            dudt +=
-                Kokkos::fma(coords.FaceArea<X3DIR>(k, j, i), f[2](field, kji), Real(0)) -
-                Kokkos::fma(coords.FaceArea<X3DIR>(k + 1, j, i), f[2](field, kji + dk),
-                            Real(0));
+            dudt += Kokkos::fma(coords.template FaceArea<X3DIR>(k, j, i),
+                                f[2](field, kji), Real(0)) -
+                    Kokkos::fma(coords.template FaceArea<X3DIR>(k + 1, j, i),
+                                f[2](field, kji + dk), Real(0));
           }
           return dudt;
         };
 
-        // Stage sums. ndivw holds the material flux sum until we subtract it below.
+        // Accumulate advected energy before extracting the work from the bulk flux.
         auto ndivu = RiotLoop::GetPerPointScratch<Real>(idx_range);
-        auto ndivw = RiotLoop::GetPerPointScratch<Real>(idx_range);
+        auto work = RiotLoop::GetPerPointScratch<Real>(idx_range);
         auto rsum = RiotLoop::GetPerPointScratch<Real>(idx_range);
         auto psum = RiotLoop::GetPerPointScratch<Real>(idx_range);
         RiotLoop::inner(idx_range, [&](const auto kji) {
           ndivu(kji) = 0.0;
-          ndivw(kji) = 0.0;
+          work(kji) = 0.0;
           rsum(kji) = 0.0;
           psum(kji) = 0.0;
         });
@@ -331,8 +325,7 @@ static TaskStatus UpdateMaterialState(MeshData<Real> *umd, MeshData<Real> *u0md,
             const Real ivol = 1.0 / coords.CellVolume(k, j, i);
             ndivu(kji) +=
                 ivol * flux_difference(f, ccmat::volume_fraction(), kji, k, j, i);
-            ndivw(kji) +=
-                flux_difference(f, ccmat::total_material_energy(), kji, k, j, i);
+            work(kji) += flux_difference(f, ccmat::total_material_energy(), kji, k, j, i);
             rsum(kji) += u(ccmat::rho(), kji);
             psum(kji) += u(ccmat::volume_fraction(), kji) * u(cm::pressure(), kji);
           });
@@ -346,10 +339,17 @@ static TaskStatus UpdateMaterialState(MeshData<Real> *umd, MeshData<Real> *u0md,
           const Real ivol = 1.0 / coords.CellVolume(k, j, i);
           const Real bulk =
               flux_difference(bulk_flux, ccbulk::total_material_energy(), kji, k, j, i);
-          ndivw(kji) = ivol * (bulk - ndivw(kji));
+          work(kji) = ivol * (bulk - work(kji));
+          if constexpr (mhd) {
+            auto pv = RiotLoop::make_pack_view(idx_range, v);
+            const Real dmag =
+                MagneticEnergyChange<0>(coords, pv, pv0, kji, di, gam0, gam1) +
+                MagneticEnergyChange<1>(coords, pv, pv0, kji, dj, gam0, gam1) +
+                MagneticEnergyChange<2>(coords, pv, pv0, kji, dk, gam0, gam1);
+            work(kji) = beta_dt * work(kji) - dmag;
+          }
         });
         idx_range.TeamBarrier();
-
         for (int m = 0; m < nmat; m++) {
           auto u = RiotLoop::make_sparse_pack_view(idx_range, v, m);
           auto u0 = RiotLoop::make_sparse_pack_view(idx_range, v0, m);
@@ -357,19 +357,23 @@ static TaskStatus UpdateMaterialState(MeshData<Real> *umd, MeshData<Real> *u0md,
           RiotLoop::inner(idx_range, [&](const auto kji) {
             const auto [k, j, i] = idx_range.GetKJI(kji);
             const Real ivol = 1.0 / coords.CellVolume(k, j, i);
-            const Real da = flux_difference(f, ccmat::volume_fraction(), kji, k, j, i);
+            const Real dalpha =
+                flux_difference(f, ccmat::volume_fraction(), kji, k, j, i);
+            Real &alpha = u(ccmat::volume_fraction(), kji);
+            const Real old_alpha = alpha;
+            const Real l_alpha = ivol * dalpha - old_alpha * ndivu(kji);
+            alpha = gam0 * old_alpha + gam1 * u0(ccmat::volume_fraction(), kji) +
+                    beta_dt * l_alpha;
             const Real de =
                 flux_difference(f, ccmat::total_material_energy(), kji, k, j, i);
-            Real &a = u(ccmat::volume_fraction(), kji);
             Real &energy = u(ccmat::total_material_energy(), kji);
             const Real y = u(ccmat::rho(), kji) / rsum(kji);
-            const Real l_alpha = ivol * da - a * ndivu(kji);
-            const Real l_energy =
-                ivol * de + y * ndivw(kji) +
-                (a * u(cm::pressure(), kji) - y * psum(kji)) * ndivu(kji);
-            a = gam0 * a + gam1 * u0(ccmat::volume_fraction(), kji) + beta_dt * l_alpha;
+            const Real pdv =
+                (old_alpha * u(cm::pressure(), kji) - y * psum(kji)) * ndivu(kji);
+            const Real increment = mhd ? beta_dt * (ivol * de + pdv) + y * work(kji)
+                                       : beta_dt * (ivol * de + y * work(kji) + pdv);
             energy = gam0 * energy + gam1 * u0(ccmat::total_material_energy(), kji) +
-                     beta_dt * l_energy;
+                     increment;
           });
         }
       });
@@ -382,9 +386,6 @@ static TaskStatus UpdateMaterialState(MeshData<Real> *umd, MeshData<Real> *u0md,
 //! \brief Adds the change of alpha_m and E_m over the stage to ccbulk::cell_delta, after
 //! UpdateToNextStage has set it from the other fields and the material sources are in.
 TaskStatus AccumulateCellDelta(MeshData<Real> *umd, MeshData<Real> *u0md) {
-  auto pm = umd->GetParentPointer();
-  if (!pm->packages.Get("riot")->Param<bool>("sparse_physics"))
-    return TaskStatus::complete;
   auto v = riot::MakePack<ccmat::volume_fraction, ccmat::total_material_energy>(umd);
   const auto v0 =
       riot::MakePack<ccmat::volume_fraction, ccmat::total_material_energy>(u0md);
@@ -429,10 +430,11 @@ void Apply(MeshData<Real> *md, IndexDomain domain) {
   auto &eos_from_matid = materials->Param<parthenon::ParArray1D<int>>("d.EOS_from_matid");
   auto &nphase = materials->Param<parthenon::ParArray1D<int>>("d.nphase");
 
-  auto v =
-      riot::MakePack<ccmat::total_material_energy, ccmat::rho, ccmat::internal_energy,
-                     cm::rho, cm::temperature, MaterialTemperature, cm::lr_cache,
-                     cm::lT_cache, cm::ionization_zbar, ccbulk::internal_energy>(md);
+  const bool common_temperature = !Materials::SeparateTemperatures(*materials);
+  auto v = riot::MakePack<ccmat::total_material_energy, ccmat::rho,
+                          ccmat::internal_energy, ccbulk::temperature, cm::rho,
+                          cm::temperature, MaterialTemperature, cm::lr_cache,
+                          cm::lT_cache, cm::ionization_zbar, ccbulk::internal_energy>(md);
   const int nblocks = v.GetNBlocks();
   if (nblocks == 0) return;
   using LambdaIndexer_t = RiotEOS::LambdaIndexerMultiCoord<decltype(v)>;
@@ -451,6 +453,11 @@ void Apply(MeshData<Real> *md, IndexDomain domain) {
           const auto [k, j, i] = idx_range.GetKJI(kji);
           auto S = [&](const int m) -> Real & {
             return v(b, ccmat::total_material_energy(m), k, j, i);
+          };
+
+          auto advanced_T = [&](int m) {
+            return common_temperature ? pv(ccbulk::temperature(), kji)
+                                      : v(b, MaterialTemperature(m), k, j, i);
           };
 
           // The change, summed in the order of the derived fill so that it is zero when
@@ -473,8 +480,7 @@ void Apply(MeshData<Real> *md, IndexDomain domain) {
             bool exchanged_energy = false;
             for (int s = 0; s < n; ++s) {
               const int m = slice[s];
-              exchanged_energy |= v(b, MaterialTemperature(m), k, j, i) !=
-                                  v(b, cm::temperature(m), k, j, i);
+              exchanged_energy |= advanced_T(m) != v(b, cm::temperature(m), k, j, i);
             }
             if (!exchanged_energy) return;
           }
@@ -489,7 +495,7 @@ void Apply(MeshData<Real> *md, IndexDomain domain) {
             const Real rhob = v(b, ccmat::rho(m), k, j, i);
             const Real rho = v(b, cm::rho(m), k, j, i);
             const Real T0 = v(b, cm::temperature(m), k, j, i);
-            const Real T1 = v(b, MaterialTemperature(m), k, j, i);
+            const Real T1 = advanced_T(m);
             const Real e0 =
                 eos_c[s].InternalEnergyFromDensityTemperature(rho, T0, lambda_c[s]);
             const Real e1 =
@@ -532,13 +538,13 @@ KOKKOS_INLINE_FUNCTION static Real BulkKineticEnergy(const View &pv, Index kji) 
 }
 
 //----------------------------------------------------------------------------------------
-//! \fn  TaskStatus Closure::AddMaterialSources
-//! \brief Apply reaction sources after UpdateToNextStage updates rhobar_m.
-//! Subtract kinetic and reactant terms from the bulk source to recover the
-//! product energy. Share it by updated mass times the initial specific heat
-//! for equal first-order temperature changes, falling back to mass weights.
-TaskStatus AddMaterialSources(MeshData<Real> *umd, MeshData<Real> *src,
-                              const Real beta_dt) {
+//! \fn  TaskStatus Closure::AddReactionEnergy
+//! \brief Add kinetic energy and distribute the product energy after the mass update.
+//! The material dudt already accounts for reactant losses. Subtract those and the
+//! kinetic term from the reaction total to obtain the product energy. Weight by
+//! updated mass times initial specific heat, falling back to mass weights.
+TaskStatus AddReactionEnergy(MeshData<Real> *umd, MeshData<Real> *src,
+                             const Real beta_dt) {
   auto v = riot::MakePack<ccmat::rho, ccmat::total_material_energy, cm::specific_heat,
                           ccbulk::velocity>(umd);
   auto vs = riot::MakePack<ccmat::rho, ccmat::total_material_energy,
@@ -582,7 +588,7 @@ TaskStatus AddMaterialSources(MeshData<Real> *umd, MeshData<Real> *src,
                 use_c ? c(m) / csum
                       : (msum > 0.0 ? std::max(rhobar(m), 0.0) / msum : 1.0 / nmat);
             v(b, ccmat::total_material_energy(m), k, j, i) +=
-                beta_dt * (ke * vs(b, ccmat::rho(m), k, j, i) + react(m) + w * deposit);
+                beta_dt * (ke * vs(b, ccmat::rho(m), k, j, i) + w * deposit);
           }
         });
       });
@@ -591,12 +597,12 @@ TaskStatus AddMaterialSources(MeshData<Real> *umd, MeshData<Real> *src,
 
 //----------------------------------------------------------------------------------------
 //! \fn  TaskStatus Closure::AddMaterialEnergySources
-//! \brief Add material work from gravity or strength after UpdateToNextStage.
-//! Bulk energy is reconstructed from the material energies.
+//! \brief Apply just the material energy fields in this package's dudt subset.
 TaskStatus AddMaterialEnergySources(MeshData<Real> *umd, MeshData<Real> *src,
+                                    const parthenon::SparsePack<>::Descriptor *fields,
                                     const Real beta_dt) {
-  auto v = riot::MakePack<ccmat::total_material_energy>(umd);
-  auto vs = riot::MakePack<ccmat::total_material_energy>(src);
+  auto v = riot::GetPack(*fields, umd);
+  auto vs = riot::GetPack(*fields, src);
   const int nblocks = v.GetNBlocks();
   if (nblocks == 0) return TaskStatus::complete;
   PARTHENON_REQUIRE(vs.GetNBlocks() == nblocks,
@@ -607,12 +613,9 @@ TaskStatus AddMaterialEnergySources(MeshData<Real> *umd, MeshData<Real> *src,
                                      parthenon::TopologicalElement::CC);
   RiotLoop::outer(
       idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
-        const int nmat = v.GetSize(b, ccmat::total_material_energy());
-        for (int m = 0; m < nmat; m++) {
-          auto energy =
-              RiotLoop::make_var_view(idx_range, v, ccmat::total_material_energy(m));
-          auto source =
-              RiotLoop::make_var_view(idx_range, vs, ccmat::total_material_energy(m));
+        for (int m = v.GetLowerBound(b); m <= v.GetUpperBound(b); ++m) {
+          auto energy = RiotLoop::make_var_view(idx_range, v, m);
+          auto source = RiotLoop::make_var_view(idx_range, vs, m);
           RiotLoop::inner(idx_range,
                           [&](const auto kji) { energy(kji) += beta_dt * source(kji); });
         }
@@ -621,53 +624,12 @@ TaskStatus AddMaterialEnergySources(MeshData<Real> *umd, MeshData<Real> *src,
 }
 
 //----------------------------------------------------------------------------------------
-//! \fn  TaskStatus Closure::AddMagneticWork
-//! \brief After the bulk energy and face field updates, share the remaining magnetic
-//! work by mass so that sum E_m = E - B^2/2 in each cell.
-TaskStatus AddMagneticWork(MeshData<Real> *umd) {
-  Hydro::FaceToCellB(umd, IndexDomain::interior);
-  auto v = riot::MakePack<ccmat::rho, ccmat::total_material_energy,
-                          ccbulk::total_material_energy, ccbulk::bfield>(umd);
-  const int nblocks = v.GetNBlocks();
-  if (nblocks == 0) return TaskStatus::complete;
-
-  using lt = RiotUtils::LoopType<LoopConstraint::NoGhost>;
-  auto idx_space = lt::GetIndexSpace(IndexDomain::interior, 0, nblocks, umd,
-                                     parthenon::TopologicalElement::CC);
-  idx_space.template AddPerPointScratch<Real>(2);
-  RiotLoop::outer(
-      idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
-        const int nmat = v.GetSize(b, ccmat::rho());
-        auto pv = RiotLoop::make_pack_view(idx_range, v);
-        auto excess = RiotLoop::GetPerPointScratch<Real>(idx_range);
-        auto msum = RiotLoop::GetPerPointScratch<Real>(idx_range);
-        RiotLoop::inner(idx_range, [&](const auto kji) {
-          excess(kji) =
-              -pv(ccbulk::total_material_energy(), kji) +
-              0.5 * (SQR(pv(ccbulk::bfield(0), kji)) + SQR(pv(ccbulk::bfield(1), kji)) +
-                     SQR(pv(ccbulk::bfield(2), kji)));
-          msum(kji) = 0.0;
-        });
-        idx_range.TeamBarrier();
-        for (int m = 0; m < nmat; m++) {
-          auto pv_m = RiotLoop::make_sparse_pack_view(idx_range, v, m);
-          RiotLoop::inner(idx_range, [&](const auto kji) {
-            excess(kji) += pv_m(ccmat::total_material_energy(), kji);
-            msum(kji) += std::max(pv_m(ccmat::rho(), kji), 0.0);
-          });
-          idx_range.TeamBarrier();
-        }
-        for (int m = 0; m < nmat; m++) {
-          auto pv_m = RiotLoop::make_sparse_pack_view(idx_range, v, m);
-          RiotLoop::inner(idx_range, [&](const auto kji) {
-            const Real y = (msum(kji) > 0.0)
-                               ? std::max(pv_m(ccmat::rho(), kji), 0.0) / msum(kji)
-                               : 1.0 / nmat;
-            pv_m(ccmat::total_material_energy(), kji) -= y * excess(kji);
-          });
-        }
-      });
-  return TaskStatus::complete;
+//! \brief Check the pool metadata, independent of which materials a block contains.
+static bool UpdatesMaterialEnergy(Mesh *pm) {
+  const auto &pool =
+      pm->resolved_packages->GetSparsePool(ccmat::total_material_energy::name());
+  return pool.shared_metadata().IsSet(
+      Metadata::GetUserFlag(riot::metadata::ClosureUpdate));
 }
 
 //----------------------------------------------------------------------------------------
@@ -675,53 +637,53 @@ TaskStatus AddMagneticWork(MeshData<Real> *umd) {
 //! \brief Advance material volumes and energies using the stage densities.
 parthenon::TaskID AddMaterialUpdateTasks(parthenon::TaskList &tl,
                                          parthenon::TaskID before_update,
-                                         parthenon::TaskID &field_deps,
                                          MeshData<Real> *umd, MeshData<Real> *u0md,
-                                         Real gam0, Real gam1, Real beta_dt,
-                                         bool do_explicit_resistivity) {
-  auto update =
-      tl.AddTask(before_update, UpdateMaterialState, umd, u0md, gam0, gam1, beta_dt);
-  if (do_explicit_resistivity) {
-    // The correction reads the stage magnetic field before UpdateFaceFields.
-    update = tl.AddTask(update, Resistivity::ExplicitCorrection, umd, beta_dt);
-    field_deps = update;
-  }
-  return update;
+                                         Real gam0, Real gam1, Real beta_dt) {
+  auto *pm = umd->GetParentPointer();
+  // Skip task when kinematic_advection is enabled.
+  if (!UpdatesMaterialEnergy(pm)) return before_update;
+
+  const bool mhd = pm->packages.Get("hydro")->Param<bool>("do_mhd");
+  return tl.AddTask(before_update,
+                    mhd ? UpdateMaterialState<true> : UpdateMaterialState<false>, umd,
+                    u0md, gam0, gam1, beta_dt);
 }
 
 //----------------------------------------------------------------------------------------
 //! \fn  TaskID Closure::AddMaterialSourceTasks
 //! \brief Apply the stage sources to the material energies, then record the cell delta.
-parthenon::TaskID AddMaterialSourceTasks(parthenon::TaskList &tl,
-                                         parthenon::TaskID update,
-                                         parthenon::TaskID update_b, MeshData<Real> *umd,
-                                         MeshData<Real> *u0md, int partition,
-                                         Real beta_dt) {
+parthenon::TaskID
+AddMaterialSourceTasks(parthenon::TaskList &tl, parthenon::TaskID update,
+                       MeshData<Real> *umd, MeshData<Real> *u0md, int partition,
+                       Real beta_dt, const std::vector<EnergySource> &energy_sources) {
   auto *pm = umd->GetParentPointer();
+  // Skip task when kinematic_advection is enabled.
+  if (!UpdatesMaterialEnergy(pm)) return update;
+
+  for (const auto &[pkg, fields] : energy_sources) {
+    auto *dudt = RiotUtils::GetOrAddSubsetPartition(pm, pkg, "dudt", partition).get();
+    update = tl.AddTask(update, AddMaterialEnergySources, umd, dudt, &fields, beta_dt);
+  }
+
+  // These deposits depend on the updated masses and cannot be added componentwise.
   const auto &packages = pm->packages.AllPackages();
-  // Each source writes the same material energies.
-  auto add_source = [&](const char *name, auto &task) {
+  auto add_deposit = [&](const char *name, auto &task) {
     const auto pkg = packages.find(name);
     if (pkg == packages.end()) return;
     auto *dudt =
         RiotUtils::GetOrAddSubsetPartition(pm, pkg->second, "dudt", partition).get();
     update = tl.AddTask(update, task, umd, dudt, beta_dt);
   };
-  add_source("TNBurn", AddMaterialSources);
-  add_source("gravity", AddMaterialEnergySources);
-  add_source("strength", AddMaterialEnergySources);
-  add_source("laser", Ionization::AddSourcesToMaterials);
-  if (!update_b.empty()) {
-    update = tl.AddTask(update | update_b, AddMagneticWork, umd);
-  }
+  add_deposit("TNBurn", AddReactionEnergy);
+  add_deposit("laser", Ionization::AddSourcesToMaterials);
+  if (!pm->packages.Get("riot")->Param<bool>("sparse_physics")) return update;
   return tl.AddTask(update, AccumulateCellDelta, umd, u0md);
 }
 
 //----------------------------------------------------------------------------------------
 //! \fn  void Closure::SeedState
 //! \brief Initialize E_m after problem generation, skipping restarts.
-//! Without initial PTE, keep the energies set by the regions. Masked
-//! materials lose their energy and any separately evolved momentum.
+//! Without initial PTE, keep the region energies for materials with nonzero mass.
 void SeedState(MeshBlock *pmb, ParameterInput *pin) {
   const bool apply_closure = pin->GetOrAddBoolean("regions", "apply_closure", true);
   auto pmbd = pmb->meshblock_data.Get();
@@ -733,11 +695,12 @@ void SeedState(MeshBlock *pmb, ParameterInput *pin) {
     Multiphysics::FillInteriorDerivedFromBulk(md);
     ApplyPTE(md, IndexDomain::interior);
     Multiphysics::PostCommsFillDerivedBulk(md);
+    if (!RelaxationMode(pmb->pmy_mesh)) return;
   }
 
-  auto v = riot::MakePack<ccmat::total_material_energy, ccmat::rho, cm::sie,
-                          ccbulk::velocity, ccmat::momentum>(md);
-  const bool has_material_momenta = MaterialVelocities(pin);
+  auto v =
+      riot::MakePack<ccmat::total_material_energy, ccmat::rho, cm::sie, ccbulk::velocity>(
+          md);
   const int nblocks = v.GetNBlocks();
   if (nblocks == 0) return;
   // Preserve the host memory sweep, including inter-row ghosts in this block.
@@ -759,39 +722,17 @@ void SeedState(MeshBlock *pmb, ParameterInput *pin) {
             } else if (rhobar == 0.0) {
               pv_m(ccmat::total_material_energy(), kji) = 0.0;
             }
-            if (has_material_momenta && rhobar == 0.0) {
-              for (int d = 0; d < 3; d++)
-                pv_m(ccmat::momentum(d), kji) = 0.0;
-            }
           });
         }
       });
 }
 
 //----------------------------------------------------------------------------------------
-//! \fn  Real Closure::MaskMaterialMomentumAndFillVelocity
-//! \brief Return the kinetic energy per unit material mass after applying the cell mask.
-template <typename MaterialView, typename Index>
-KOKKOS_INLINE_FUNCTION static Real
-MaskMaterialMomentumAndFillVelocity(const MaterialView &pv_m, Index kji, Real mask,
-                                    Real rhobar) {
-  Real ke = 0.0;
-  for (int d = 0; d < 3; ++d) {
-    Real &momentum = pv_m(ccmat::momentum(d), kji);
-    momentum *= mask;
-    const Real velocity = mask > 0.0 ? momentum / rhobar : 0.0;
-    pv_m(cm::velocity(d), kji) = velocity;
-    ke += 0.5 * velocity * velocity;
-  }
-  return ke;
-}
-
-//----------------------------------------------------------------------------------------
 //! \fn  void Closure::PostCommsFillDerivedMaterial
 //! \brief Normalize volumes, mask trace materials and recover primitives, including
-//! ghosts. Use material velocities when evolved separately. With ionization, subtract the
-//! electron share before evaluating the ion EOS. Temperature and specific heat are ion
-//! values. Pressure, bulk modulus and internal energy are totals.
+//! ghosts. With ionization, subtract the electron share before evaluating the ion EOS.
+//! Temperature and specific heat are ion values. Pressure, bulk modulus and internal
+//! energy are totals.
 void PostCommsFillDerivedMaterial(MeshData<Real> *md) {
   using RiotEOS::EOS_Array_t;
   auto pm = md->GetParentPointer();
@@ -826,12 +767,11 @@ void PostCommsFillDerivedMaterial(MeshData<Real> *md) {
       cm::electron_sie, cm::electron_internal_energy, ccbulk::electron_internal_energy,
       ccbulk::electron_temperature, ccbulk::electron_pressure,
       ccbulk::electron_bulk_modulus, ccbulk::electron_gruneisen_parameter,
-      ccmat::momentum, cm::velocity, ccbulk::bfield>(md);
+      ccbulk::bfield>(md);
   if (v.GetNBlocks() == 0) return;
   // With MHD the bulk total energy also holds the magnetic energy, which E_m does not
   const bool do_mhd = pm->packages.Get("hydro")->Param<bool>("do_mhd");
   if (do_mhd) Hydro::FaceToCellB(md, IndexDomain::entire);
-  const bool has_material_momenta = MaterialVelocities(pm);
 
   using lt = RiotUtils::LoopType<>;
   auto idx_space = lt::GetIndexSpace(IndexDomain::entire, 0, v.GetNBlocks(), md,
@@ -862,10 +802,7 @@ void PostCommsFillDerivedMaterial(MeshData<Real> *md) {
             rhobar *= mask;
             energy *= mask;
             pv_n(cm::rho(), kji) = mask > 0.0 ? rhobar / alpha : 0.0;
-            const Real ke =
-                has_material_momenta
-                    ? MaskMaterialMomentumAndFillVelocity(pv_n, kji, mask, rhobar)
-                    : BulkKineticEnergy(pv, kji);
+            const Real ke = BulkKineticEnergy(pv, kji);
             pv_n(cm::sie(), kji) = (mask > 0.0) ? energy / rhobar - ke : 0.0;
           });
         }
@@ -972,10 +909,6 @@ void PostCommsFillDerivedMaterial(MeshData<Real> *md) {
           pv(ccbulk::pressure(), kji) = 0.0;
           pv(ccbulk::temperature(), kji) = 0.0;
           heat_sum(kji) = 0.0;
-          if (has_material_momenta) {
-            for (int d = 0; d < 3; ++d)
-              pv(ccbulk::momentum(d), kji) = 0.0;
-          }
         });
         idx_range.TeamBarrier();
         for (int n = 0; n < nmat; n++) {
@@ -988,10 +921,6 @@ void PostCommsFillDerivedMaterial(MeshData<Real> *md) {
             pv(ccbulk::pressure(), kji) += alpha * pv_n(cm::pressure(), kji);
             pv(ccbulk::temperature(), kji) += heat * pv_n(cm::temperature(), kji);
             heat_sum(kji) += heat;
-            if (has_material_momenta) {
-              for (int d = 0; d < 3; ++d)
-                pv(ccbulk::momentum(d), kji) += pv_n(ccmat::momentum(d), kji);
-            }
           });
           idx_range.TeamBarrier();
         }
@@ -1002,13 +931,7 @@ void PostCommsFillDerivedMaterial(MeshData<Real> *md) {
                 0.5 * (SQR(pv(ccbulk::bfield(0), kji)) + SQR(pv(ccbulk::bfield(1), kji)) +
                        SQR(pv(ccbulk::bfield(2), kji)));
           }
-          if (has_material_momenta) {
-            const Real irho = 1.0 / (pv(ccbulk::rho(), kji) + 1.e-100);
-            for (int d = 0; d < 3; ++d)
-              pv(ccbulk::velocity(d), kji) = pv(ccbulk::momentum(d), kji) * irho;
-          } else {
-            Multiphysics::derived::SyncBulkMomentum(pv, kji);
-          }
+          Multiphysics::derived::SyncBulkMomentum(pv, kji);
         });
       });
 

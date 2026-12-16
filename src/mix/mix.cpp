@@ -21,7 +21,6 @@
 #include <parthenon/package.hpp>
 
 #include "bhr3/bhr3.1.hpp"
-#include "closure/closure.hpp"
 #include "mix.hpp"
 #include "riot_utils/riot_loops.hpp"
 #include "variables.hpp"
@@ -478,8 +477,7 @@ TaskStatus CalculateMixSource(MeshData<Real> *state, MeshData<Real> *src) {
 //! Adds to the total energy flux register hydro already wrote (hence +=).
 template <parthenon::CoordinateDirection DIR, typename VPack>
 void ComputeViscousFluxesAlongDir(MeshData<Real> *md, const VPack &v,
-                                  ParArray1D<MixModel::BHR3_1> mix_model,
-                                  const bool relaxation_mode) {
+                                  ParArray1D<MixModel::BHR3_1> mix_model) {
   namespace ccbulk = cell_variables::cell_averaged::bulk;
   namespace ccmat = cell_variables::cell_averaged::mat; // partial (conserved) density
   namespace cm = cell_variables::material_averaged;     // intrinsic density, p, sie
@@ -574,32 +572,27 @@ void ComputeViscousFluxesAlongDir(MeshData<Real> *md, const VPack &v,
           });
           idx_range.TeamBarrier();
 
-          // Relaxation mode: material m drifts at J_m / rhobar_m, so it carries its
-          // volume J_m / rho_m (rho_m of the donor cell) and its energy, the enthalpy
-          // term above plus ke J_m.  The material energy fluxes then sum to the bulk
-          // one (sum_m J_m = 0), and the work flux of UpdateMaterialState omits them.
-          if (relaxation_mode) {
-            auto fvm = RiotLoop::make_sparse_flux_pack_view(idx_range, v, DIR, m);
-            const Real c = 1.0 / bhr.sigma_c();
-            RiotLoop::inner(idx_range, [&](const auto kji) {
-              const auto kL = kji - delta;
-              const Real J = pvm(face, fm::diffusive_fluxes(), kji);
-              const Real rho_up = (J >= 0.0) ? pvm(cm::rho(), kL) : pvm(cm::rho(), kji);
-              auto ke = [&](const auto idx) {
-                Real k2 = 0.0;
-                for (int d = 0; d < 3; d++) {
-                  k2 += pv(ccbulk::velocity(d), idx) * pv(ccbulk::velocity(d), idx);
-                }
-                return 0.5 * k2;
-              };
-              const Real enthalpy = (mass_fraction(kL) - mass_fraction(kji)) / dh * 0.5 *
-                                    (Q(kji) + Q(kL)) * c;
-              fvm(ccmat::total_material_energy(), kji) +=
-                  enthalpy + 0.5 * (ke(kL) + ke(kji)) * J;
-              fvm(ccmat::volume_fraction(), kji) += (rho_up > 0.0) ? J / rho_up : 0.0;
-            });
-            idx_range.TeamBarrier();
-          }
+          // Drift carries donor volume, enthalpy and advected kinetic energy.
+          auto fvm = RiotLoop::make_sparse_flux_pack_view(idx_range, v, DIR, m);
+          const Real c = 1.0 / bhr.sigma_c();
+          RiotLoop::inner(idx_range, [&](const auto kji) {
+            const auto kL = kji - delta;
+            const Real J = pvm(face, fm::diffusive_fluxes(), kji);
+            const Real rho_up = (J >= 0.0) ? pvm(cm::rho(), kL) : pvm(cm::rho(), kji);
+            fvm(ccmat::volume_fraction(), kji) += (rho_up > 0.0) ? J / rho_up : 0.0;
+            auto ke = [&](const auto idx) {
+              Real k2 = 0.0;
+              for (int d = 0; d < 3; d++) {
+                k2 += pv(ccbulk::velocity(d), idx) * pv(ccbulk::velocity(d), idx);
+              }
+              return 0.5 * k2;
+            };
+            const Real enthalpy = (mass_fraction(kL) - mass_fraction(kji)) / dh * 0.5 *
+                                  (Q(kji) + Q(kL)) * c;
+            fvm(ccmat::total_material_energy(), kji) +=
+                enthalpy + 0.5 * (ke(kL) + ke(kji)) * J;
+          });
+          idx_range.TeamBarrier();
         }
       });
 }
@@ -634,10 +627,9 @@ TaskStatus ComputeViscousFluxes(MeshData<Real> *md) {
   if (v.GetNBlocks() == 0) return TaskStatus::complete;
   const int ndim = pm->ndim;
 
-  const bool relaxation_mode = Closure::RelaxationMode(pm);
-  ComputeViscousFluxesAlongDir<X1DIR>(md, v, mix_model, relaxation_mode);
-  if (ndim > 1) ComputeViscousFluxesAlongDir<X2DIR>(md, v, mix_model, relaxation_mode);
-  if (ndim > 2) ComputeViscousFluxesAlongDir<X3DIR>(md, v, mix_model, relaxation_mode);
+  ComputeViscousFluxesAlongDir<X1DIR>(md, v, mix_model);
+  if (ndim > 1) ComputeViscousFluxesAlongDir<X2DIR>(md, v, mix_model);
+  if (ndim > 2) ComputeViscousFluxesAlongDir<X3DIR>(md, v, mix_model);
 
   return TaskStatus::complete;
 }

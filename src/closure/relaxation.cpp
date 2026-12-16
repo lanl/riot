@@ -1431,6 +1431,7 @@ CoupledResult SolveCoupled(int n, const RiotEOS::EOS *eos, Real *const *lambda,
 //----------------------------------------------------------------------------------------
 //! \fn  TaskStatus Closure::Relax
 //! \brief Apply the material relaxation terms over one integrator stage.
+//! A zero-duration projection skips even state-dependent relaxation times.
 TaskStatus Relax(MeshData<Real> *md, const Stage stage) {
   using closure_impl::LocalEosIndexer;
   using relaxation_impl::ValidVolumeFraction;
@@ -1443,8 +1444,12 @@ TaskStatus Relax(MeshData<Real> *md, const Stage stage) {
   constexpr bool table_only = true;
   const Relaxation pressure = closure->Param<Relaxation>("pressure");
   const Relaxation thermal = closure->Param<Relaxation>("thermal");
-  const TauP tau_p_model = closure->Param<TauP>("tau_p_model");
-  const ThermalTimeModel tau_T_model = closure->Param<ThermalTimeModel>("tau_T_model");
+  const bool rate_p = stage.dt > 0 && pressure == Relaxation::rate;
+  const bool rate_T = stage.dt > 0 && thermal == Relaxation::rate;
+  const TauP tau_p_model = rate_p ? closure->Param<TauP>("tau_p_model") : TauP::constant;
+  const ThermalTimeModel tau_T_model =
+      rate_T ? closure->Param<ThermalTimeModel>("tau_T_model")
+             : ThermalTimeModel::constant;
   const Real k0 = closure->Param<Real>("k0");
   const Real c_tau = closure->Param<Real>("c_tau");
   const Real thermal_time_multiplier = closure->Param<Real>("thermal_time_multiplier");
@@ -1457,20 +1462,12 @@ TaskStatus Relax(MeshData<Real> *md, const Stage stage) {
   auto implicit_weight = KOKKOS_LAMBDA(const Real tau) {
     return stage_dt / (stage_dt + tau);
   };
-  const Real w_p0 = pressure == Relaxation::rate && tau_p_model == TauP::constant
+  const Real w_p0 = rate_p && tau_p_model == TauP::constant
                         ? implicit_weight(closure->Param<Real>("tau_p"))
                         : Real(pressure == Relaxation::equilibrium);
-  const Real w_T0 =
-      thermal == Relaxation::rate && tau_T_model == ThermalTimeModel::constant
-          ? StageWeight(closure->Param<Real>("tau_T"), stage)
-          : Real(thermal == Relaxation::equilibrium);
-
-  // Velocity relaxation, with the material momenta in ccmat::momentum
-  const Relaxation velocity = closure->Param<Relaxation>("velocity");
-  const bool has_material_momenta = (velocity != Relaxation::equilibrium);
-  const Real w_v = velocity == Relaxation::rate
-                       ? StageWeight(closure->Param<Real>("tau_v"), stage)
-                       : Real(0.0);
+  const Real w_T0 = rate_T && tau_T_model == ThermalTimeModel::constant
+                        ? StageWeight(closure->Param<Real>("tau_T"), stage)
+                        : Real(thermal == Relaxation::equilibrium);
 
   const int ndim = pm->ndim;
 
@@ -1497,7 +1494,7 @@ TaskStatus Relax(MeshData<Real> *md, const Stage stage) {
 
   auto v =
       riot::MakePack<ccmat::volume_fraction, ccmat::rho, ccmat::total_material_energy,
-                     ccmat::momentum, ccbulk::momentum, ccbulk::temperature,
+                     ccbulk::momentum, ccbulk::temperature,
                      ccbulk::electron_internal_energy, ccbulk::electron_temperature,
                      ccbulk::cell_delta, cm::lr_cache, cm::lT_cache, cm::ionization_zbar>(
           md);
@@ -1528,9 +1525,6 @@ TaskStatus Relax(MeshData<Real> *md, const Stage stage) {
             if (c == comp::alpha) return mat[m](ccmat::volume_fraction(), kji);
             if (c == comp::rhobar) return mat[m](ccmat::rho(), kji);
             return mat[m](ccmat::total_material_energy(), kji);
-          };
-          auto M = [&](const int m, const int d) -> Real & {
-            return mat[m](ccmat::momentum(d), kji);
           };
 
           // Bulk density and velocity after the update
@@ -1585,10 +1579,6 @@ TaskStatus Relax(MeshData<Real> *md, const Stage stage) {
             S(m, comp::alpha) = 0.0;
             S(m, comp::rhobar) = 0.0;
             S(m, comp::energy) = 0.0;
-            if (has_material_momenta) {
-              for (int d = 0; d < 3; d++)
-                M(m, d) = 0.0;
-            }
           };
 
           // Threshold masking, as in PostCommsFillDerived
@@ -1600,42 +1590,6 @@ TaskStatus Relax(MeshData<Real> *md, const Stage stage) {
             } else {
               remove(m);
             }
-          }
-
-          // Integrate drag toward the mass-weighted velocity v* at fixed mass.
-          // The work v* . d(rhobar_m v_m) conserves total energy as drag heats
-          // the materials. Recover kinetic energy from the stored momenta.
-          MaterialArray ke_m;
-          std::array<Real, 3> vstar = {0.0, 0.0, 0.0};
-          if (w_v > 0.0 && n > 0) {
-            Real rsum = 0.0;
-            for (int s = 0; s < n; s++) {
-              rsum += S(slice[s], comp::rhobar);
-              for (int d = 0; d < 3; d++)
-                vstar[d] += M(slice[s], d);
-            }
-            for (int d = 0; d < 3; d++)
-              vstar[d] /= rsum;
-          }
-          for (int s = 0; s < n; s++) {
-            const int m = slice[s];
-            if (!has_material_momenta) {
-              ke_m[m] = ke;
-              continue;
-            }
-            const Real rb = S(m, comp::rhobar);
-            Real vv = 0.0;
-            for (int d = 0; d < 3; d++) {
-              const Real v_old = M(m, d) / rb;
-              if (w_v > 0.0) {
-                const Real v_new = vstar[d] + (1.0 - w_v) * (v_old - vstar[d]);
-                M(m, d) = rb * v_new;
-                S(m, comp::energy) += rb * vstar[d] * (v_new - v_old);
-              }
-              const Real v_stored = M(m, d) / rb;
-              vv += v_stored * v_stored;
-            }
-            ke_m[m] = 0.5 * vv;
           }
 
           MaterialArray rhobar_s, a_star_s, e_star_s, alpha_s, sie_s, de_s, T_s, C_s;
@@ -1715,7 +1669,7 @@ TaskStatus Relax(MeshData<Real> *md, const Stage stage) {
               a_star_s[s] = S(m, comp::alpha) / asum;
               valid_advected = valid_advected && ValidVolumeFraction(a_star_s[s]);
               // Match the arithmetic in PostCommsFillDerivedMaterial.
-              e_star_s[s] = S(m, comp::energy) / rhobar_s[s] - ke_m[m];
+              e_star_s[s] = S(m, comp::energy) / rhobar_s[s] - ke;
               if (electrons) e_star_s[s] -= share[m] / rhobar_s[s];
             }
 
@@ -1772,10 +1726,9 @@ TaskStatus Relax(MeshData<Real> *md, const Stage stage) {
               }
               bool changed = sum != 1.;
               for (int s = 0; s < n; ++s) {
-                const int m = slice[s];
                 const Real rb = rhobar_s[s], ee = electrons ? s_new[s] : 0.;
-                de_s[s] = rb * (sie_s[s] + ke_m[m]) + ee;
-                const Real recovered = de_s[s] / rb - ke_m[m] - ee / rb;
+                de_s[s] = rb * (sie_s[s] + ke) + ee;
+                const Real recovered = de_s[s] / rb - ke - ee / rb;
                 changed = changed || recovered != sie_s[s];
                 sie_s[s] = recovered;
                 if (!Kokkos::isfinite(recovered)) return false;
@@ -1840,8 +1793,8 @@ TaskStatus Relax(MeshData<Real> *md, const Stage stage) {
                 for (int s = 0; s < n; ++s) {
                   const int m = slice[s];
                   const Real rb = rhobar_s[s], ee = electrons ? share[m] : 0.0;
-                  minimum[s] = Fallback::StoredFloor(C_s[s], rb, ke_m[m], ee);
-                  stored[s] = std::max(rb * (sie_s[s] + ke_m[m]) + ee, minimum[s]);
+                  minimum[s] = Fallback::StoredFloor(C_s[s], rb, ke, ee);
+                  stored[s] = std::max(rb * (sie_s[s] + ke) + ee, minimum[s]);
                 }
                 auto original = [&](const int s) { return S(slice[s], comp::energy); };
                 PARTHENON_REQUIRE(!conservative ||
@@ -1852,7 +1805,7 @@ TaskStatus Relax(MeshData<Real> *md, const Stage stage) {
                 for (int s = 0; s < n; ++s) {
                   const int m = slice[s];
                   const Real rb = rhobar_s[s], ee = electrons ? share[m] : 0.0;
-                  const Real sie = stored[s] / rb - ke_m[m] - ee / rb;
+                  const Real sie = stored[s] / rb - ke - ee / rb;
                   const Real T = eos_c[s].TemperatureFromDensityInternalEnergy(
                       rb / alpha_s[s], sie, lambda_c[s]);
                   PARTHENON_REQUIRE(
@@ -1901,16 +1854,8 @@ TaskStatus Relax(MeshData<Real> *md, const Stage stage) {
             pv(ccbulk::electron_temperature(), kji) = T_e;
           }
 
-          // The bulk momentum is the sum of the material momenta, or else keeps the
-          // velocity when mass is removed
-          if (has_material_momenta) {
-            for (int d = 0; d < 3; d++) {
-              Real msum = 0.0;
-              for (int m = 0; m < nmat; m++)
-                msum += M(m, d);
-              pv(ccbulk::momentum(d), kji) = msum;
-            }
-          } else if (removed) {
+          // Removing mass carries away its momentum at the common velocity.
+          if (removed) {
             Real rho_new = 0.0;
             for (int m = 0; m < nmat; m++)
               rho_new += S(m, comp::rhobar);

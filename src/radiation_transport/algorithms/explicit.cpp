@@ -30,6 +30,7 @@
 // Riot headers
 #include "closure/closure.hpp"
 #include "hydro/hydro.hpp"
+#include "materials/materials.hpp"
 #include "microphysics/eos_riot.hpp"
 #include "microphysics/opacity_models.hpp"
 #include "microphysics/pte_closure.hpp"
@@ -136,7 +137,7 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin,
   explicit_pkg->AddField<ccrad::s3>(m);
 
   if constexpr (!CoupledFields<temperature>::electrons)
-    RadiationShared::AddMaterialFields(pin, materials, explicit_pkg.get(), ngroups);
+    RadiationShared::AddMaterialFields(materials, explicit_pkg.get(), ngroups);
 
   // Explicit Timestep
   explicit_pkg->EstimateTimestepMesh = EstimateTimestepMesh;
@@ -297,7 +298,6 @@ TaskCollection ExplicitTasks(Mesh *pm, parthenon::SimTime &tm, const Real dt) {
 template <class temperature>
 TaskCollection ExplicitTransport(Mesh *pmesh, const int nsteps, const Real time,
                                  const Real dt) {
-  using namespace ::parthenon::Update;
 
   TaskCollection tc;
   namespace mdname = container_names;
@@ -346,26 +346,8 @@ TaskCollection ExplicitTransport(Mesh *pmesh, const int nsteps, const Real time,
     auto subcycle = CreateExplicitTaskList<temperature>(
         none, i, pmesh, cycler, cycler_id, integrator.get(), base, r0, r1, nsteps, dt);
 
-    // Update fluid state if radiation affects fluid.  With ionization the feedback went
-    // to the electron energy, so rederive the ion energy from the total
-    // before the closure.
-    if (affect_fluid) {
-      TaskID pte;
-      if constexpr (CoupledFields<temperature>::electrons) {
-        pte = tl.AddTask(cycler_id, PreCommFillDerived<MeshData<Real>>, a0.get());
-      } else {
-        pte = tl.AddTask(
-            cycler_id,
-            [](MeshData<Real> *md) {
-              Closure::Apply<cell_variables::cell_averaged::rad::material_temperature>(
-                  md, IndexDomain::interior);
-              return TaskStatus::complete;
-            },
-            a0.get());
-      }
-      auto u_bc = parthenon::AddBoundaryExchangeTasks(pte, tl, a0, pmesh->multilevel);
-      auto derive = tl.AddTask(u_bc, FillDerived<MeshData<Real>>, a0.get());
-    }
+    if (affect_fluid)
+      RadiationShared::AddFluidFeedbackTasks<temperature>(tl, cycler_id, a0);
   }
 
   return tc;
@@ -455,7 +437,7 @@ TaskStatus UpdateOpacities(MeshData<Real> *md) {
   auto pack = desc.GetPack(md);
 
   const bool material_temperatures =
-      !CoupledFields<temperature>::electrons && Closure::RelaxationMode(pm);
+      !CoupledFields<temperature>::electrons && Materials::SeparateTemperatures(pm);
 
   // Set bulk opacities
   auto idx_space =
@@ -533,7 +515,7 @@ TaskStatus SetSource(MeshData<Real> *md) {
   auto pack = desc.GetPack(md);
 
   const bool material_temperatures =
-      !CoupledFields<temperature>::electrons && Closure::RelaxationMode(pm);
+      !CoupledFields<temperature>::electrons && Materials::SeparateTemperatures(pm);
 
   auto idx_space =
       RiotFlatLoop::GetIndexSpace(IndexDomain::interior, pack.GetNBlocks(), md);
@@ -818,9 +800,7 @@ TaskStatus ApplyRHS(MeshData<Real> *md, const Real dt) {
   auto pack = desc.GetPack(md);
 
   const bool material_temperatures =
-      !CoupledFields<temperature>::electrons && Closure::RelaxationMode(pm);
-
-  const bool split_electrons = coupled::electrons && Closure::RelaxationMode(pm);
+      !CoupledFields<temperature>::electrons && Materials::SeparateTemperatures(pm);
 
   // Apply explicit source term
   auto idx_space =
@@ -920,11 +900,9 @@ TaskStatus ApplyRHS(MeshData<Real> *md, const Real dt) {
             tbase = tadv; // overwritten upon PTE
             pack(b, internal_energy(), k, j, i) += delta_er;
             pack(b, ccbulk::total_material_energy(), k, j, i) += delta_er;
-            [[maybe_unused]] auto &split_electrons_ = split_electrons;
             if constexpr (coupled::electrons) {
-              if (split_electrons_)
-                RadiationShared::ShareElectronFeedback(eos, eos_map, delta_er, pack, b, k,
-                                                       j, i);
+              RadiationShared::ShareElectronFeedback(eos, eos_map, delta_er, pack, b, k,
+                                                     j, i);
             }
           } else if (restore_temperatures) {
             for (int m = 0; m <= nmat1; ++m) {

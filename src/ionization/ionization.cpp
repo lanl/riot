@@ -462,7 +462,7 @@ void ComputeFreeElectronNumberDensity(MeshData<Real> *md) {
 } // ComputeFreeElectronNumberDensity
 
 namespace {
-// Relaxation mode: calls SplitEnergyToMaterials in every interior cell of md, with the
+// Calls SplitEnergyToMaterials in every interior cell of md, with the
 // electron and ion energies get(b, k, j, i) returns
 template <typename Get_t>
 TaskStatus SplitToMaterials(MeshData<Real> *md, const Get_t &get) {
@@ -503,7 +503,7 @@ TaskStatus SplitToMaterials(MeshData<Real> *md, const Get_t &get) {
 
 //----------------------------------------------------------------------------------------
 //! \fn  TaskStatus Ionization::AddSourcesToMaterials
-//! \brief Relaxation mode: adds beta dt times a package's dudt energy sources to E_m,
+//! \brief Add beta dt times a package's dudt energy sources to E_m,
 //! after UpdateToNextStage.  The dudt ccbulk::electron_internal_energy goes to the
 //! electrons, and the rest of the dudt ccbulk::total_material_energy to the ions.
 TaskStatus AddSourcesToMaterials(MeshData<Real> *md, MeshData<Real> *src,
@@ -525,9 +525,7 @@ TaskStatus AddSourcesToMaterials(MeshData<Real> *md, MeshData<Real> *src,
 
 //----------------------------------------------------------------------------------------
 //! \fn  TaskStatus Ionization::AddElectronEnergyToMaterials
-//! \brief Relaxation mode on a fixed fluid: adds the laser deposition dt
-//! ccbulk::laser_deposition, which Laser::UpdateMatEnergy gives to u_e and the bulk
-//! energy, to E_m through the electrons
+//! \brief Share fixed-fluid laser deposition among material energies through electrons.
 TaskStatus AddElectronEnergyToMaterials(MeshData<Real> *md, const Real dt) {
   namespace ccbulk = cell_variables::cell_averaged::bulk;
   auto vs = riot::MakePack<ccbulk::laser_deposition>(md);
@@ -1179,12 +1177,10 @@ TaskStatus UpdateStateFromConduction(MeshData<Real> *md_base, MeshData<Real> *md
       riot::MakePack<cm::lT_cache, cm::lr_cache, cm::rho, ccmat::rho, ccbulk::rho,
                      ccbulk::electron_temperature, ccbulk::temperature,
                      cm::ionization_zbar, ccmat::volume_fraction,
-                     ccbulk::total_material_energy, ccbulk::electron_internal_energy,
-                     Ionization::delta, Ionization::temperature_old,
-                     Ionization::temp_tstep_criterion, ccmat::total_material_energy>(
-          md_base);
+                     ccbulk::electron_internal_energy, Ionization::delta,
+                     Ionization::temperature_old, Ionization::temp_tstep_criterion,
+                     ccmat::total_material_energy>(md_base);
   const int nblocks = v.GetNBlocks();
-  const bool relaxation_mode = Closure::RelaxationMode(pm);
 
   using lt = RiotUtils::LoopType<>;
   auto idx_space = lt::GetIndexSpace(IndexDomain::entire, 0, nblocks, md_base, TE::CC);
@@ -1212,17 +1208,14 @@ TaskStatus UpdateStateFromConduction(MeshData<Real> *md_base, MeshData<Real> *md
                   eose.SpecificHeatFromDensityTemperature(rhom, tele, lambda[m]);
 
               rhocve_sum += fvm * rhom * cvem;
-              // relaxation mode: E_m changes by its share of the electron energy change
-              if (relaxation_mode) {
-                v_base(b, ccmat::total_material_energy(m), k, j, i) -=
-                    fvm * rhom * cvem * delta;
-              }
+              // Share the electron energy change by heat capacity.
+              v_base(b, ccmat::total_material_energy(m), k, j, i) -=
+                  fvm * rhom * cvem * delta;
             }
             tele -= delta;
             const Real dE = -rhocve_sum * delta;
             v_base(b, ccbulk::electron_temperature(), k, j, i) = tele;
             v_base(b, ccbulk::electron_internal_energy(), k, j, i) += dE;
-            v_base(b, ccbulk::total_material_energy(), k, j, i) += dE;
             // Store the ~logarithmic derivative in del for timestep control
             const Real Tscale = std::max(tele, tele_old);
             Real del = Tscale > T_scale_floor
@@ -1245,7 +1238,6 @@ TaskStatus UpdateStateFromConduction(MeshData<Real> *md_base, MeshData<Real> *md
           RiotLoop::inner(idx_range, [&](const int k, const int j, const int i) {
             const Real delta = v(b, Ionization::delta(), k, j, i);
             Real tion = v_base(b, ccbulk::temperature(), k, j, i);
-            Real rhocvi_sum = 0.0;
             RiotEOS::LambdaIndexerMulti<decltype(v_base)> lambda(v_base, b, k, j, i);
             for (int m = 0; m < nmat; m++) {
               auto &eosi = ion_eos(eos_map[m]);
@@ -1255,17 +1247,12 @@ TaskStatus UpdateStateFromConduction(MeshData<Real> *md_base, MeshData<Real> *md
               const Real cvim =
                   eosi.SpecificHeatFromDensityTemperature(rhom, tion, lambda[m]);
 
-              rhocvi_sum += fvm * rhom * cvim;
-              // relaxation mode: every material's ion temperature moves by delta
-              if (relaxation_mode) {
-                v_base(b, ccmat::total_material_energy(m), k, j, i) -=
-                    fvm * rhom * cvim * delta;
-              }
+              // Each material's ion temperature moves by delta.
+              v_base(b, ccmat::total_material_energy(m), k, j, i) -=
+                  fvm * rhom * cvim * delta;
             }
             tion -= delta;
-            const Real dE = -rhocvi_sum * delta;
             v_base(b, ccbulk::temperature(), k, j, i) = tion;
-            v_base(b, ccbulk::total_material_energy(), k, j, i) += dE;
           });
         });
   }

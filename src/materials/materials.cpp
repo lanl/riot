@@ -40,7 +40,6 @@
 #endif
 
 // other Riot includes
-#include "closure/closure.hpp"
 #include "microphysics/eos_riot.hpp"
 #include "microphysics/opacity_models.hpp"
 #include "microphysics/strength_models.hpp"
@@ -55,7 +54,8 @@ using ParArrayHost1D = typename parthenon::ParArray1D<T>::HostMirror;
 //----------------------------------------------------------------------------------------
 //! \fn  std::shared_ptr<StateDescriptor> Materials::Initialize
 //! \brief Adds material related quantities (e.g., EOS, opacity, etc.)
-std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
+std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin,
+                                            bool separate_temperatures) {
   namespace ccmat = cell_variables::cell_averaged::mat;
   namespace cm = cell_variables::material_averaged;
   using parthenon::Metadata;
@@ -71,6 +71,7 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
 
   auto materials = std::make_shared<StateDescriptor>("materials");
   Params &params = materials->AllParams();
+  params.Add("separate_temperatures", separate_temperatures);
 
   // Material IDs, AMR controls
   std::vector<int> matids;
@@ -175,7 +176,6 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
 
   // Material Density
   // TODO(JCD): how should these thresholds really be set?
-  const bool relaxation_mode = Closure::RelaxationMode(pin);
   Metadata m = Metadata({Metadata::Cell, Metadata::Independent, Metadata::Intensive,
                          Metadata::Conserved, Metadata::Sparse, Metadata::FillGhost,
                          Metadata::WithFluxes, MetadataKinematicAdvected});
@@ -183,18 +183,17 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
   m.SetSparseThresholds(1.e-30, 1.e-32, 0.0);
   auto ccmat_rho = SparsePool::Make<ccmat::rho>(m, control_field);
 
-  // Material Volume Fraction
-  if (relaxation_mode) {
-    m = Metadata({Metadata::Cell, Metadata::Independent, Metadata::Intensive,
-                  Metadata::Conserved, Metadata::Sparse, Metadata::FillGhost,
-                  Metadata::WithFluxes, Metadata::Restart,
-                  Metadata::GetOrAddFlag(riot::metadata::ClosureUpdate)});
-  } else {
-    m = Metadata({Metadata::Cell, Metadata::Intensive, Metadata::Sparse,
-                  Metadata::Derived, Metadata::OneCopy, Metadata::FillGhost,
-                  Metadata::ForceRemeshComm, Metadata::Restart});
+  // Closure advances volume and energy together in hydrodynamics.
+  m = Metadata({Metadata::Cell, Metadata::Independent, Metadata::Intensive,
+                Metadata::Conserved, Metadata::Sparse, Metadata::FillGhost,
+                Metadata::WithFluxes, Metadata::Restart});
+  if (!pin->GetBoolean("physics", "kinematic_advection")) {
+    m.Set(Metadata::GetOrAddFlag(riot::metadata::ClosureUpdate));
   }
   m.SetSparseThresholds(0.0, 0.0, 0.0);
+  auto ccmat_energy = SparsePool::Make<ccmat::total_material_energy>(m, control_field);
+  // In divergence-free kinematic tests the volume guess is a passive tracer.
+  m.Set(MetadataKinematicAdvected);
   auto ccmat_volume_fraction = SparsePool::Make<ccmat::volume_fraction>(m, control_field);
 
   // Material Volumetric Internal Energy
@@ -429,6 +428,8 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
     AddMatId(matid, phase_size, ccmat_rho, ccmat_volume_fraction, ccmat_internal_energy,
              cm_rho, cm_sie, cm_internal_energy, cm_temperature, cm_pressure,
              cm_bulk_modulus, cm_cv);
+    // Preserve scalar energy output for single-phase materials.
+    ccmat_energy.Add(matid, nph == 1 ? std::vector<int>{} : phase_size);
     if (do_thinc) AddMatId(matid, {6, nph}, ccmat_thinc_states);
 
     // Phases
@@ -787,7 +788,7 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
            cm_bulk_modulus, cm_cv, mat_stress, stress, mat_eps, eps, gmod, strength_j2,
            mat_iso, iso, phase_rho_sum, phase_fraction, ccmat_ionization_zbar,
            cm_ionization_zbar, cm_ue, cm_sie_e, cm_electron_internal_energy, cm_lr_cache,
-           cm_lT_cache, ccmat_thinc_states);
+           cm_lT_cache, ccmat_thinc_states, ccmat_energy);
 
   // Instantiate device ParArray1D of EOS and Opacity objects, setup PTE list vector
   const int num_eos = eos_host.size();
