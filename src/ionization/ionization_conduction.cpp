@@ -28,8 +28,8 @@
 #include <singularity-eos/eos/eos.hpp>
 
 #include "hydro/hydro.hpp"
-#include "ionization/conduction_solver.hpp"
 #include "ionization.hpp"
+#include "ionization/conduction_solver.hpp"
 #include "ionization_base.hpp"
 #include "materials/materials.hpp"
 #include "microphysics/eos_riot.hpp"
@@ -205,7 +205,6 @@ template parthenon::TaskCollection
 RefreshDerivedStep<TransportSpecies::Ion>(Mesh *pm, parthenon::SimTime &tm,
                                           const Real dt);
 
-
 template <TransportSpecies Species>
 TaskStatus CalculateConductionStartTemperatureMinimum(
     MeshData<Real> *md, parthenon::AllReduce<Real> *temperature_minimum) {
@@ -251,7 +250,6 @@ EnforceConductionTemperatureFloor(MeshData<Real> *md_base,
   return TaskStatus::complete;
 }
 
-
 TaskStatus
 PrepareConductionLineSearch(std::shared_ptr<parthenon::AllReduce<Real>> residual_norm,
                             std::shared_ptr<ConductionNewtonControl> control,
@@ -272,7 +270,6 @@ ConductionNewtonIterationCompletion(std::shared_ptr<ConductionNewtonControl> con
 TaskStatus
 RequireConductionNewtonConvergence(std::shared_ptr<ConductionNewtonControl> control,
                                    Mesh *pmesh);
-
 
 //----------------------------------------------------------------------------------------
 //! \fn  parthenon::TaskCollection Ionization::ConductionStepAttempt
@@ -758,7 +755,6 @@ ConductionStep<TransportSpecies::Electron>(Mesh *pmesh, parthenon::SimTime &tm,
 template parthenon::TaskCollection
 ConductionStep<TransportSpecies::Ion>(Mesh *pmesh, parthenon::SimTime &tm, const Real dt);
 
-
 TaskStatus
 PrepareConductionLineSearch(std::shared_ptr<parthenon::AllReduce<Real>> residual_norm,
                             std::shared_ptr<ConductionNewtonControl> control,
@@ -920,6 +916,5 @@ RequireConductionNewtonConvergence(std::shared_ptr<ConductionNewtonControl> cont
   }
   return control->converged ? TaskStatus::complete : TaskStatus::fail;
 }
-
 
 } // namespace Ionization

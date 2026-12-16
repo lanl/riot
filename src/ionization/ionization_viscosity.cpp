@@ -28,8 +28,8 @@
 #include <singularity-eos/eos/eos.hpp>
 
 #include "hydro/hydro.hpp"
-#include "ionization/conduction_solver.hpp"
 #include "ionization.hpp"
+#include "ionization/conduction_solver.hpp"
 #include "ionization_base.hpp"
 #include "materials/materials.hpp"
 #include "microphysics/eos_riot.hpp"
@@ -168,7 +168,6 @@ void CalculatePlasmaViscosity(MeshData<Real> *md) {
         } // viscosity model
       }); // outer
 } // CalculatePlasmaViscosity
-
 
 // Compute fluxes to momentum and energy from plasma viscosity
 TaskStatus ComputePlasmaViscousFluxes(MeshData<Real> *md) {
@@ -359,6 +358,5 @@ TaskStatus ComputePlasmaViscousFluxes(MeshData<Real> *md) {
 
   return TaskStatus::complete;
 } // ComputeViscousFluxes
-
 
 } // namespace Ionization

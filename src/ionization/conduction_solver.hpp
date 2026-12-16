@@ -96,7 +96,6 @@ OneSidedDifferencePoint(const Real mu, const Real znuc, const Real rho, const Re
   }
 }
 
-
 //----------------------------------------------------------------------------------------
 //! \struct Ionization::ConductionReductions
 //! \brief Global reductions used by the nonlinear conduction solve.
@@ -135,7 +134,6 @@ struct ConductionReductions {
   }
 };
 
-
 //----------------------------------------------------------------------------------------
 //! \struct Ionization::ConductionNewtonControl
 //! \brief Host-side state shared by the tasks of one nonlinear conduction solve: residual
@@ -158,7 +156,6 @@ struct ConductionNewtonControl {
   bool converged = false;
   bool convergence_checked = false;
 };
-
 
 template <TransportSpecies Species>
 TaskStatus CalculateConductionPositiveStep(MeshData<Real> *md_base, MeshData<Real> *md,
