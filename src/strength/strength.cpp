@@ -62,7 +62,7 @@ static void MaterialWorkSource(MeshData<Real> *state, MeshData<Real> *src,
   // The energy split of the fluxes gives material m the mass share y_m
   // of the deviatoric work S:e', with S = sum_n alpha_n S_n.  Its own work is alpha_m
   // S_m:e' (doc eq. str-e), and the difference (alpha_m S_m - y_m S):e' (doc eq.
-  // str-corr), which sums to zero, goes to E_m through Closure::AddMaterialEnergySources.
+  // str-corr), which sums to zero, is a stage source of E_m.
   auto vs = riot::MakePack<ccmat::rho, ccbulk::strain_rate>(state);
   auto vss =
       riot::MakePack<ccmat::volume_fraction, cm::deviatoric_stress>(state, strength_mats);

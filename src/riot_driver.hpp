@@ -53,7 +53,7 @@ class RiotDriver : public EvolutionDriver {
  private:
   using FieldDescriptor = parthenon::SparsePack<>::Descriptor;
   std::optional<FieldDescriptor> stage_fields;
-  std::vector<std::pair<StateDescriptor *, FieldDescriptor>> stage_sources, energy_sources;
+  std::vector<std::pair<StateDescriptor *, FieldDescriptor>> stage_sources;
   void SelectStageFields();
 
   IntegratorPtr_t integrator;

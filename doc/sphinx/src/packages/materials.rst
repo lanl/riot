@@ -402,7 +402,7 @@ documented in those chapters.
    * - ccmat::volume_fraction
      - :math:`f_m`
      - 1
-     - Cell, Independent, Intensive, Conserved, Sparse, FillGhost, WithFluxes, Restart, ClosureUpdate. Advected volume fraction :math:`V_m/V`, used as the initial guess for PTE.
+     - Cell, Independent, Intensive, Conserved, Sparse, FillGhost, WithFluxes, Restart. Advected volume fraction :math:`V_m/V`, used as the initial guess for PTE.
    * - ccmat::total_material_energy
      - :math:`E_m`
      - 1

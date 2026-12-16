@@ -372,7 +372,7 @@ All parameters below reside in the ``<hydro>`` block unless otherwise noted.
    * - temp_floor
      - Real
      - ``1.0``
-     - Minimum allowed temperature (K).
+     - Minimum allowed temperature.
    * - track_total_kinetic_energy
      - bool
      - ``false``

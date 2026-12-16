@@ -184,11 +184,10 @@ void RiotDriver::SelectStageFields() {
       {parthenon::PDOpt::WithFluxes}));
 
   if (sources.Empty()) return;
-  namespace ccmat = cell_variables::cell_averaged::mat;
   namespace ccbulk = cell_variables::cell_averaged::bulk;
   const auto &fields = *pmesh->resolved_packages;
   for (const auto &[label, pkg] : pmesh->packages.AllPackagesWithSubMeshData("dudt")) {
-    std::vector<parthenon::Uid_t> ids, energy_ids;
+    std::vector<parthenon::Uid_t> ids;
     for (auto uid : pkg->GetAllMeshDataSubsets().at("dudt").GetUids()) {
       const auto &id = fields.GetFieldVarID(uid);
       // Burn and laser use the bulk field as a temporary deposition rate.
@@ -202,16 +201,9 @@ void RiotDriver::SelectStageFields() {
                                      "c.c.mat.total_material_energy instead");
         continue;
       }
-      if (id.base_name == ccmat::total_material_energy::name()) {
-        energy_ids.push_back(uid);
-      } else if (parthenon::MetadataUtils::MatchFlags(sources,
-                                                      fields.GetFieldMetadata(id))) {
+      if (parthenon::MetadataUtils::MatchFlags(sources, fields.GetFieldMetadata(id))) {
         ids.push_back(uid);
       }
-    }
-    if (!energy_ids.empty()) {
-      energy_sources.emplace_back(pkg.get(),
-                                  parthenon::MakePackDescriptor(pmesh, energy_ids));
     }
     if (!ids.empty()) {
       stage_sources.emplace_back(pkg.get(), parthenon::MakePackDescriptor(pmesh, ids));
@@ -411,13 +403,13 @@ TaskCollection RiotDriver::RiotStepTasks() {
         before_update = tl.AddTask(before_update, Hydro::UpdateFaceFields, mu0.get(),
                                    mu1.get(), gam0, gam1, beta * dt);
       }
-      before_update = Closure::AddMaterialUpdateTasks(tl, before_update, mu0.get(),
-                                                      mu1.get(), gam0, gam1, beta * dt);
+      before_update = Closure::AddExchangeSourceTasks(
+          tl, before_update, mu0.get(), mu1.get(), i, gam0, gam1, beta * dt);
       auto update =
           tl.AddTask(before_update, sparse_update::UpdateToNextStage, mu0.get(),
                      mu1.get(), gam0, gam1, beta * dt, &*stage_fields, dudt_args);
-      auto update_mat = Closure::AddMaterialSourceTasks(tl, update, mu0.get(), mu1.get(),
-                                                        i, beta * dt, energy_sources);
+      auto update_mat = Closure::AddMaterialDepositTasks(tl, update, mu0.get(), mu1.get(),
+                                                         i, beta * dt);
 
       // Set maximum signal speeds
       // NOTE(@pdmullen): This task goes away if we permit Metadata::FillGhost for

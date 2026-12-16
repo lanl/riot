@@ -18,7 +18,7 @@
 namespace Hydro {
 
 // Volume fractions use a normalized upwind state. The energy flux here is purely
-// advective; UpdateMaterialState distributes the work from the mixture flux.
+// advective; the closure exchange source distributes the work from the mixture flux.
 template <parthenon::CoordinateDirection DIR, typename Pack, typename Range,
           typename Delta, typename Material, typename Bulk, typename Scratch>
 KOKKOS_INLINE_FUNCTION void

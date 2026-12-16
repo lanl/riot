@@ -187,7 +187,8 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
                          Metadata::Derived, Metadata::OneCopy});
   hydro->AddField<ccbulk::rho>(m);
 
-  // The conservative energy flux includes Poynting flux in MHD.
+  // Derived as the sum of E_m (and B^2/2), so the stage update skips it. Its flux, with
+  // the Poynting flux in MHD, gives the work in the closure exchange source.
   m = Metadata({Metadata::Cell, Metadata::Derived, Metadata::Intensive,
                 Metadata::Conserved, Metadata::WithFluxes,
                 Metadata::GetOrAddFlag(riot::metadata::ClosureUpdate)});
@@ -323,7 +324,7 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
                                "PTE in a cell and deleted."));
 
   params.Add("temp_floor", pin->GetOrAddReal("hydro", "temp_floor", 1.0,
-                                             "The minimum allowed temperature (K)."));
+                                             "The minimum allowed temperature."));
 
   // History for total kinetic energy
   bool history_tot_ke =

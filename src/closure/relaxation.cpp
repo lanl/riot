@@ -1862,7 +1862,7 @@ TaskStatus Relax(MeshData<Real> *md, const Stage stage) {
             pv(ccbulk::momentum(2), kji) = rho_new * uz;
           }
 
-          // Accumulate the change into delta, as UpdateMaterialState does, so that a
+          // Accumulate the change into delta, as the stage update does, so that a
           // block which is still relaxing stays active
           if (sparse_physics) {
             Real d = 0.0;

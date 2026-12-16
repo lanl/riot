@@ -298,8 +298,8 @@ TaskStatus ImplicitMaterialHeating(MeshData<Real> *md, const Conductivity &model
   return TaskStatus::complete;
 }
 
-// The explicit RK energy flux already includes the resistive Poynting flux, and
-// UpdateMaterialState shares that work by mass. Adding the full Joule heat here would
+// The explicit RK energy flux already includes the resistive Poynting flux, and the
+// closure exchange source shares that work by mass. Adding the full Joule heat here would
 // count it twice. Redistribute the edge-averaged Joule heat Q with the zero-sum
 // correction (heat share - mass fraction) * Q. Any difference between Q and the
 // conservative update's resistive heating keeps its mass weighting.

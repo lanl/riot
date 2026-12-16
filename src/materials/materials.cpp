@@ -183,13 +183,10 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin,
   m.SetSparseThresholds(1.e-30, 1.e-32, 0.0);
   auto ccmat_rho = SparsePool::Make<ccmat::rho>(m, control_field);
 
-  // Closure advances volume and energy together in hydrodynamics.
+  // Material energy and volume, with the closure exchange as a stage source
   m = Metadata({Metadata::Cell, Metadata::Independent, Metadata::Intensive,
                 Metadata::Conserved, Metadata::Sparse, Metadata::FillGhost,
                 Metadata::WithFluxes, Metadata::Restart});
-  if (!pin->GetBoolean("physics", "kinematic_advection")) {
-    m.Set(Metadata::GetOrAddFlag(riot::metadata::ClosureUpdate));
-  }
   m.SetSparseThresholds(0.0, 0.0, 0.0);
   auto ccmat_energy = SparsePool::Make<ccmat::total_material_energy>(m, control_field);
   // In divergence-free kinematic tests the volume guess is a passive tracer.

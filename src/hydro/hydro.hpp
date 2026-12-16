@@ -215,7 +215,7 @@ TaskStatus CalculateMaxSignalSpeed(MeshData<Real> *state);
 Real EstimateTimestepMesh(MeshData<Real> *rc);
 PrimFluxPack MakeAdvectionPack(MeshData<Real> *md);
 Real total_kinetic_energy(MeshData<Real> *md);
-// Constrained transport (ct.cpp)
+
 //! \brief Linearly interpolate a face field to the cell centroid.
 template <int d, typename Coords, typename View>
 KOKKOS_FORCEINLINE_FUNCTION Real CellBComponent(const Coords &coords, const View &pv,
@@ -237,6 +237,7 @@ KOKKOS_FORCEINLINE_FUNCTION Real CellBComponent(const Coords &coords, const View
   }
 }
 
+// Constrained transport (ct.cpp)
 void CopyFaceBToAligned(MeshData<Real> *md);
 TaskStatus CalculateCornerEMF(MeshData<Real> *md, const Real dt);
 TaskStatus UpdateFaceFields(MeshData<Real> *mu0, MeshData<Real> *mu1, const Real gam0,

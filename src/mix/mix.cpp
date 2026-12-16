@@ -163,13 +163,12 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
     nummat++;
   }
   mix->AddSparsePool(diffusive_flux);
-  // Source term dU/dt variables
+  // Source term dU/dt variables: all independent, non-operator-split fields.
   using FC_t = Metadata::FlagCollection;
   auto op_split = Metadata::GetOrAddFlag(riot::metadata::OperatorSplit);
-  auto closure_update = Metadata::GetOrAddFlag(riot::metadata::ClosureUpdate);
-  mix->RegisterMeshDataSubset(
-      "dudt", RiotUtils::MakePackageDudtRequirements(
-                  {}, FC_t({Metadata::Independent}) - FC_t({op_split, closure_update})));
+  mix->RegisterMeshDataSubset("dudt",
+                              RiotUtils::MakePackageDudtRequirements(
+                                  {}, FC_t({Metadata::Independent}) - FC_t({op_split})));
   return mix;
 }
 

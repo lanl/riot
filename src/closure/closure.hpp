@@ -17,8 +17,6 @@
 #include <array>
 #include <memory>
 #include <string>
-#include <utility>
-#include <vector>
 
 #include <Kokkos_Core.hpp>
 #include <parthenon/package.hpp>
@@ -158,21 +156,18 @@ TaskStatus Relax(MeshData<Real> *md, const Stage stage);
 parthenon::TaskID AddPostSplitTask(parthenon::TaskList &tl, parthenon::TaskID dep,
                                    MeshData<Real> *md);
 
-//! \brief Advance material volumes and energies before the stage densities change.
-parthenon::TaskID AddMaterialUpdateTasks(parthenon::TaskList &tl,
+//! \brief Write the material exchange sources from the stage state and fluxes.
+parthenon::TaskID AddExchangeSourceTasks(parthenon::TaskList &tl,
                                          parthenon::TaskID before_update,
                                          MeshData<Real> *umd, MeshData<Real> *u0md,
-                                         Real gam0, Real gam1, Real beta_dt);
+                                         int partition, Real gam0, Real gam1,
+                                         Real beta_dt);
 
-//! \brief A package and the material energies selected by its dudt subset.
-using EnergySource =
-    std::pair<parthenon::StateDescriptor *, parthenon::SparsePack<>::Descriptor>;
-
-parthenon::TaskID AddMaterialSourceTasks(parthenon::TaskList &tl,
-                                         parthenon::TaskID update, MeshData<Real> *umd,
-                                         MeshData<Real> *u0md, int partition,
-                                         Real beta_dt,
-                                         const std::vector<EnergySource> &energy_sources);
+//! \brief Deposit the burn and laser energies into E_m after the stage update.
+parthenon::TaskID AddMaterialDepositTasks(parthenon::TaskList &tl,
+                                          parthenon::TaskID update, MeshData<Real> *umd,
+                                          MeshData<Real> *u0md, int partition,
+                                          Real beta_dt);
 
 // Seeds E_m of a block from the problem generator's material
 // fields, after the PTE closure unless <regions>/apply_closure = false
