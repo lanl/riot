@@ -262,16 +262,6 @@ if (RIOT_BUILD_CAD)
   target_link_libraries(riotlib PUBLIC ${OpenCASCADE_LIBRARIES})
 endif()
 
-if (RIOT_BUILD_PYTHON)
-  install(DIRECTORY ${CMAKE_BINARY_DIR}/singularity-eos/python
-    DESTINATION .
-    COMPONENT runtime
-    FILES_MATCHING
-    PATTERN "singularity_eos.cpython*"
-    PATTERN "CMakeFiles/*" EXCLUDE
-  )
-endif()
-
 # Disable executable automatically for builds with downstream codes
 if (CMAKE_PROJECT_NAME STREQUAL PROJECT_NAME)
    message(STATUS "Standalone mode. Adding riot executable")
@@ -280,9 +270,10 @@ if (CMAKE_PROJECT_NAME STREQUAL PROJECT_NAME)
    target_link_libraries(riot PRIVATE riotlib)
 
    # The target is always `riot`; only the file name on disk changes. The executable
-   # is in its own install component so that several builds with different
-   # coordinate systems can install their executables into one prefix without
-   # overwriting the shared (libraries, headers, python, ...) install.
+   # has its own install component (separate from the shared riot-bundle, see
+   # cmake/RiotInstall.cmake) so that several builds with different coordinate
+   # systems can install their executables into one prefix without overwriting the
+   # shared files.
    set_target_properties(riot PROPERTIES
      OUTPUT_NAME ${RIOT_EXECUTABLE_NAME}
      INSTALL_RPATH_USE_LINK_PATH TRUE
@@ -290,7 +281,7 @@ if (CMAKE_PROJECT_NAME STREQUAL PROJECT_NAME)
 
    install(TARGETS riot
      RUNTIME DESTINATION ${RIOT_EXECUTABLE_INSTALL_DIR}
-     COMPONENT riot_executable
+     COMPONENT riot-executable
    )
 
    if (RIOT_BUILD_LAUNCHER)
