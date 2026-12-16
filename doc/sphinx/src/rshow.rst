@@ -55,10 +55,10 @@ standard error; it exits with an error only when neither is available. The
 fallback applies to import failures only. A front end that imports but then
 fails at run time is not replaced.
 
-The launcher uses ``python3`` from the active environment. To use a different
-interpreter, set ``RIOT_PYTHON`` for the installed ``rshow`` command, or run
-the desired interpreter on ``rshow.py`` directly. A common cause of an
-unexpected Tk fallback is that this interpreter does not have PySide6.
+``rshow.py`` runs with the Python interpreter that you use to start it. To use
+a different interpreter, run that interpreter on ``rshow.py`` directly. A
+common cause of an unexpected Tk fallback is that this interpreter does not
+have PySide6.
 
 Running the viewer
 ------------------
@@ -232,11 +232,11 @@ complete viewer, and ``rshowlib.qt_app.main`` is the standalone window used by
 ``SETTINGS_PREFIX`` key (``visualization``), which subclasses may override. Host
 applications that need extra behavior should subclass the widget; RiotUI, for
 example, adds an automation API in a mixin and composes it with the widget from
-the selected Riot install. ``suspend_file_access()`` and
+the ``rshowlib`` that it imports. ``suspend_file_access()`` and
 ``resume_file_access()`` close and reopen the current dump so a host can let a
 simulation overwrite it, and ``current_path`` reports the open file.
-Because the widget is installed with ``rshowlib``, a host application never
-needs its own copy of the viewer.
+Because the widget is part of ``rshowlib``, a host application never needs its
+own copy of the viewer.
 
 Non-Qt frontends use the toolkit-independent API below.
 
@@ -322,7 +322,7 @@ the value-bearing Y range is refreshed. Use the default full automatic range
 for ``ResultTransition.NEW_RESULT``.
 
 The ``viewer_orchestration_v1`` entry in ``RSHOW_CAPABILITIES`` indicates that
-this API is available in an installed Riot bundle.
+this API is available in the ``rshowlib`` that is being used.
 
 ``rshowlib.publication_appearance()`` returns the same publication-oriented
 fonts, inward ticks, top and right ticks, minor ticks, and scientific-number
