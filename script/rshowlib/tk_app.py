@@ -62,6 +62,23 @@ from .viewer import RshowViewer
 
 PUBLICATION_SAVE_DPI = 600.0
 
+CMAP_LIST = [
+    "viridis",
+    "plasma",
+    "inferno",
+    "magma",
+    "cividis",
+    "RdBu",
+    "coolwarm",
+]
+
+try:
+    import cmasher as cmr
+
+    CMAP_LIST.extend(f"cmr.{c}" for c in cmr.get_cmap_list() if "_r" not in c)
+except ImportError:
+    pass
+
 
 def optional_float(text: str) -> float | None:
     text = text.strip()
@@ -139,6 +156,7 @@ class PhdfPlotGui(tk.Tk):
         self.indices_var = tk.StringVar(value="0")
         self.shape_var = tk.StringVar(value="No field loaded")
         self.cmap_var = tk.StringVar(value="viridis")
+        self.cmap_reverse = tk.BooleanVar(value=False)
         self.font_size_var = tk.StringVar(value="14")
         self.auto_style_var = tk.BooleanVar(value=True)
         self.fps_var = tk.StringVar(value="5")
@@ -444,15 +462,7 @@ class PhdfPlotGui(tk.Tk):
         self.cmap_combo = ttk.Combobox(
             panel,
             textvariable=self.cmap_var,
-            values=(
-                "viridis",
-                "plasma",
-                "inferno",
-                "magma",
-                "cividis",
-                "RdBu_r",
-                "coolwarm",
-            ),
+            values=CMAP_LIST,
             width=16,
         )
         self.cmap_combo.grid(row=row, column=1, sticky="ew", padx=2, pady=2)
@@ -480,6 +490,12 @@ class PhdfPlotGui(tk.Tk):
             text="Log scale",
             variable=self.log_var,
             command=self._log_toggled,
+        ).pack(anchor="w")
+        ttk.Checkbutton(
+            checks,
+            text="Reverse color map",
+            variable=self.cmap_reverse,
+            command=self._colormap_changed,
         ).pack(anchor="w")
         ttk.Checkbutton(
             checks,
@@ -1166,7 +1182,11 @@ class PhdfPlotGui(tk.Tk):
                 optional_float(self.vmax_var.get()),
             ),
             style=PlotStyle(
-                colormap=self.cmap_var.get(),
+                colormap=(
+                    self.cmap_var.get() + "_r"
+                    if self.cmap_reverse.get()
+                    else self.cmap_var.get()
+                ),
                 logarithmic=self.log_var.get(),
                 log_floor=float(self.floor_var.get()),
                 show_block_outlines=self.mesh_var.get(),
