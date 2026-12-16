@@ -28,8 +28,8 @@
 #include <singularity-eos/eos/eos.hpp>
 
 #include "hydro/hydro.hpp"
-#include "ionization/conduction_solver.hpp"
 #include "ionization.hpp"
+#include "ionization/conduction_solver.hpp"
 #include "ionization_base.hpp"
 #include "materials/materials.hpp"
 #include "microphysics/eos_riot.hpp"
@@ -514,32 +514,6 @@ template TaskStatus SetLocal<TransportSpecies::Ion>(MeshData<Real> *md,
                                                     MeshData<Real> *md_out);
 
 //----------------------------------------------------------------------------------------
-//! \fn  TaskStatus Ionization::InitializeConductionQuantities
-//! \brief
-TaskStatus InitializeConductionQuantities(MeshData<Real> *md_base, MeshData<Real> *md) {
-  namespace ccbulk = cell_variables::cell_averaged::bulk;
-  auto pm = md->GetParentPointer();
-
-  auto v_base = riot::MakePack<ccbulk::electron_temperature>(md_base);
-  auto v = riot::MakePack<ccbulk::electron_temperature>(md);
-  const int nblocks = v.GetNBlocks();
-
-  using lt = RiotUtils::LoopType<>;
-  auto idx_space = lt::GetIndexSpace(IndexDomain::entire, 0, nblocks, md,
-                                     parthenon::TopologicalElement::CC);
-  RiotLoop::outer(
-      idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
-        auto tele_base =
-            RiotLoop::make_var_view(idx_range, v_base, ccbulk::electron_temperature());
-        auto tele_out =
-            RiotLoop::make_var_view(idx_range, v, ccbulk::electron_temperature());
-        RiotLoop::inner(idx_range,
-                        [&](const auto kji) { tele_out(kji) = tele_base(kji); });
-      });
-  return TaskStatus::complete;
-} // InitializeConductionQuantities
-
-//----------------------------------------------------------------------------------------
 //! \fn  TaskStatus Ionization::SaveConductionNewtonState
 //! \brief Save the beginning-of-step state and initialize the Newton iterate.
 template <TransportSpecies Species>
@@ -882,7 +856,6 @@ template TaskStatus
 SaveConductionNewtonIterate<TransportSpecies::Ion>(MeshData<Real> *md_base,
                                                    MeshData<Real> *md);
 
-
 //----------------------------------------------------------------------------------------
 //! \fn  TaskStatus Ionization::FinalizeConductionTimestepCriterion
 //! \brief Base the next conduction timestep on the full converged Newton update.
@@ -933,6 +906,5 @@ template TaskStatus FinalizeConductionTimestepCriterion<TransportSpecies::Electr
     MeshData<Real> *md_base, MeshData<Real> *md, const Real dt, const bool accumulate);
 template TaskStatus FinalizeConductionTimestepCriterion<TransportSpecies::Ion>(
     MeshData<Real> *md_base, MeshData<Real> *md, const Real dt, const bool accumulate);
-
 
 } // namespace Ionization
