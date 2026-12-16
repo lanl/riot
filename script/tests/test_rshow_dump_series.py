@@ -63,6 +63,39 @@ class DumpSeriesTests(unittest.TestCase):
             paths.append(path)
         return paths
 
+    def test_series_discovery_is_cached_and_sees_new_frames(self):
+        from unittest.mock import patch
+
+        first, second = self.touch("run.out1.00000.phdf", "run.out1.00001.phdf")
+        self.assertEqual(neighboring_dumps(first), (first, second))
+        with patch.object(Path, "glob", side_effect=AssertionError("re-listed")):
+            self.assertEqual(neighboring_dumps(second), (first, second))
+        import os
+
+        (third,) = self.touch("run.out1.00002.phdf")
+        stat = self.directory.stat()
+        os.utime(self.directory, ns=(stat.st_atime_ns, stat.st_mtime_ns + 10**9))
+        self.assertEqual(neighboring_dumps(first), (first, second, third))
+
+    def test_opening_a_dump_does_not_read_field_data_for_shapes(self):
+        from rshowlib import DumpDataset
+
+        (path,) = self.touch("run.out1.00000.phdf")
+
+        class StrictReader(FakeReader):
+            def Get(self, name, flatten=False):
+                raise AssertionError("field data must not be read to learn shapes")
+
+        dataset = DumpDataset(path, lambda _path: StrictReader("rho"))
+        self.assertEqual(dataset.variable_info("rho").shape, (1, 1, 1, 2))
+
+    def test_dump_info_is_reused_until_the_series_changes(self):
+        from rshowlib import DumpDataset
+
+        (path,) = self.touch("run.out1.00000.phdf")
+        dataset = DumpDataset(path, lambda _path: FakeReader("rho"))
+        self.assertIs(dataset.info, dataset.info)
+
     def test_series_key_preserves_dotted_basename_and_special_frames(self):
         self.assertEqual(
             phdf_series_key(Path("my.problem.out1.00000.phdf")),

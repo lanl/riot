@@ -25,6 +25,9 @@ RSHOW_CAPABILITIES = frozenset(
         "three_dimensional_scene_v1",
         "three_dimensional_slices_v1",
         "qt_viewer_v1",
+        "lineout_v1",
+        "reflection_v1",
+        "font_scale_v1",
     }
 )
 
@@ -51,6 +54,9 @@ from .models import (
     FieldSelection,
     GridStyle,
     NumberFormatStyle,
+    LineoutDirection,
+    LineoutSpec,
+    LineoutState,
     PanelLayout,
     PanelMargins,
     PlotAppearance,
@@ -64,6 +70,7 @@ from .models import (
     PlotTypography,
     RenderMode,
     RenderResult,
+    Reflection,
     ResultTransition,
     SceneSlice,
     SlicePlane,
@@ -82,6 +89,7 @@ from .phdf_source import (
     neighboring_dumps,
     phdf_series_key,
 )
+from .lineout import LineoutView, reflect_blocks, reflected_extent
 from .ranges import (
     coordinate_edges,
     finite_range,
@@ -114,6 +122,10 @@ __all__ = [
     "InvalidStyleError",
     "NoPlottableVariablesError",
     "PhdfDependencyError",
+    "LineoutDirection",
+    "LineoutSpec",
+    "LineoutState",
+    "LineoutView",
     "PanelLayout",
     "PanelMargins",
     "PlotAppearance",
@@ -128,6 +140,7 @@ __all__ = [
     "RenderArtifacts",
     "RenderResult",
     "RenderMode",
+    "Reflection",
     "ResultTransition",
     "SceneSlice",
     "RenderError",
@@ -154,6 +167,8 @@ __all__ = [
     "parse_indices",
     "phdf_series_key",
     "publication_appearance",
+    "reflect_blocks",
+    "reflected_extent",
     "save_figure",
     "suggest_ranges",
 ]

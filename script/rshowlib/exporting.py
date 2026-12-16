@@ -23,6 +23,7 @@ import matplotlib.animation as animation
 
 from .errors import ExportCancelled, ExportDependencyError, RshowError
 from .phdf_source import DumpDataset, default_reader_factory
+from .prefetch import DumpPrefetcher
 
 MOVIE_DPI = 200
 MIN_VALID_MOVIE_BYTES = 1024
@@ -101,6 +102,8 @@ def export_movie(
         raise ExportDependencyError(
             "Comparison movie paths must match the primary frame count"
         )
+    primary_prefetch = DumpPrefetcher(reader_factory)
+    comparison_prefetch = DumpPrefetcher(reader_factory)
     original_size = tuple(figure.get_size_inches())
     width = max(2, int(round(original_size[0] * MOVIE_DPI)) // 2 * 2)
     height = max(2, int(round(original_size[1] * MOVIE_DPI)) // 2 * 2)
@@ -112,9 +115,21 @@ def export_movie(
                 for number, path in enumerate(paths, start=1):
                     if is_cancelled is not None and is_cancelled():
                         raise ExportCancelled("Movie export was cancelled")
-                    with DumpDataset(path, reader_factory) as dataset:
+                    # Load the following frame while this one renders.
+                    if number < len(paths):
+                        selections = (request.primary, *request.additional_panels)
+                        primary_prefetch.request(paths[number], selections)
+                        if comparison_paths is not None:
+                            comparison_prefetch.request(
+                                comparison_paths[number], selections
+                            )
+                    primary_dataset = primary_prefetch.take(path) or DumpDataset(
+                        path, reader_factory
+                    )
+                    with primary_dataset as dataset:
                         comparison_context = (
-                            DumpDataset(comparison_paths[number - 1], reader_factory)
+                            comparison_prefetch.take(comparison_paths[number - 1])
+                            or DumpDataset(comparison_paths[number - 1], reader_factory)
                             if comparison_paths is not None
                             else None
                         )
@@ -151,4 +166,6 @@ def export_movie(
             detail += f"\n\nffmpeg output:\n{str(extra).strip()[-1500:]}"
         raise ExportDependencyError(detail) from exc
     finally:
+        primary_prefetch.close()
+        comparison_prefetch.close()
         figure.set_size_inches(*original_size, forward=False)

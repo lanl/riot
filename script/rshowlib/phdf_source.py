@@ -84,19 +84,43 @@ def phdf_series_key(path: Path) -> str | None:
     return series
 
 
+_SERIES_CACHE: dict[tuple[Path, str], tuple[int, tuple[Path, ...]]] = {}
+_SERIES_CACHE_LIMIT = 32
+
+
 def neighboring_dumps(path: Path) -> tuple[Path, ...]:
-    """Discover sorted PHDF frames belonging to the same output series."""
+    """Discover sorted PHDF frames belonging to the same output series.
+
+    Listing a directory is the expensive part, and playback asks for it once per
+    frame (and many times per frame through ``DumpDataset.info``). The result is
+    therefore cached per (directory, series) and revalidated with a single
+    ``stat`` of the directory, whose modification time changes whenever a frame
+    is added or removed, so live output series are still picked up.
+    """
     resolved = Path(path).expanduser().resolve()
     key = phdf_series_key(resolved)
     if key is None:
         return (resolved,)
+    directory = resolved.parent
+    try:
+        stamp = directory.stat().st_mtime_ns
+    except OSError:
+        stamp = -1
+    cached = _SERIES_CACHE.get((directory, key))
+    if cached is not None and cached[0] == stamp and resolved in cached[1]:
+        return cached[1]
+    # ``directory`` is already resolved, so its entries need no per-file resolve().
     candidates = {resolved}
     candidates.update(
-        candidate.resolve()
-        for candidate in resolved.parent.glob("*.phdf")
+        candidate
+        for candidate in directory.glob("*.phdf")
         if phdf_series_key(candidate) == key
     )
-    return tuple(sorted(candidates))
+    result = tuple(sorted(candidates))
+    if len(_SERIES_CACHE) >= _SERIES_CACHE_LIMIT:
+        _SERIES_CACHE.pop(next(iter(_SERIES_CACHE)))
+    _SERIES_CACHE[(directory, key)] = (stamp, result)
+    return result
 
 
 def dump_time(path: Path) -> float | None:
@@ -128,12 +152,20 @@ def plottable_variables(reader: PhdfReader) -> tuple[str, ...]:
     for raw_name in reader.Variables:
         name = raw_name.decode() if isinstance(raw_name, bytes) else str(raw_name)
         try:
-            shape = getattr(reader.fid[name], "shape", None)
+            node = reader.fid[name]
+            shape = getattr(node, "shape", None)
             if (
                 shape is None
                 or len(shape) < 3
                 or int(shape[0]) != int(reader.NumBlocks)
             ):
+                continue
+            # Face-, edge- and node-centered fields do not match the cell-centered
+            # mesh the plots are built on, so they are not offered.
+            location = getattr(node, "attrs", {}).get("TopologicalLocation", "Cell")
+            if isinstance(location, bytes):
+                location = location.decode()
+            if str(location) != "Cell":
                 continue
         except (KeyError, TypeError, ValueError, AttributeError):
             continue
@@ -175,9 +207,12 @@ class DumpDataset:
         return PlotDimension.TWO_D
 
     def _make_variable_info(self, name: str) -> VariableInfo:
-        if self._dimension is PlotDimension.THREE_D:
+        try:
+            # The HDF5 dataset shape is available without reading any data. Reading
+            # every field just to learn its shape made opening a dump (and so each
+            # animation frame) scale with the whole file size.
             shape = tuple(int(value) for value in self._reader.fid[name].shape)
-        else:
+        except (AttributeError, KeyError, TypeError):
             shape = tuple(
                 int(value)
                 for value in np.asarray(self._reader.Get(name, flatten=False)).shape
@@ -187,18 +222,23 @@ class DumpDataset:
 
     @property
     def info(self) -> DumpInfo:
+        neighbors = neighboring_dumps(self.path)
+        cached = getattr(self, "_info", None)
+        if cached is not None and cached.neighboring_dumps == neighbors:
+            return cached
         time = getattr(self._reader, "Time", None)
         try:
             time = None if time is None else float(time)
         except (TypeError, ValueError):
             time = None
-        return DumpInfo(
+        self._info = DumpInfo(
             self.path,
-            neighboring_dumps(self.path),
+            neighbors,
             self._variables,
             self._dimension,
             time,
         )
+        return self._info
 
     @property
     def x_coordinates(self) -> np.ndarray:

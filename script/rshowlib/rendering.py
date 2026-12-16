@@ -23,12 +23,15 @@ import matplotlib.colors as mcolors
 from matplotlib.font_manager import FontProperties
 from matplotlib.collections import LineCollection
 from matplotlib.lines import Line2D
+from matplotlib.ticker import NullFormatter
 from matplotlib.transforms import Bbox
 from mpl_toolkits.mplot3d.art3d import Poly3DCollection
 import numpy as np
 from cycler import cycler
 
 from .errors import InvalidStyleError, RenderError
+from .lineout import LineoutView, reflect_blocks
+from .texfonts import typeset_text
 from .models import (
     DEFAULT_LINE_COLORS,
     PanelMargins,
@@ -229,6 +232,7 @@ class RshowRenderer:
     def __init__(self, customizer: RenderCustomizer | None = None):
         self._customizer = customizer
         self._layout_memory = {}
+        self._layout_seen = {}
 
     @staticmethod
     def zoom_3d_axis(axis, steps: float) -> bool:
@@ -286,13 +290,29 @@ class RshowRenderer:
                 if comparison_dataset is None
                 else (dataset, comparison_dataset)
             )
+            if (
+                request.render_mode is RenderMode.LINEOUT_1D
+                and request.lineout is not None
+                and dataset.info.dimension is PlotDimension.TWO_D
+            ):
+                # A lineout is a 1-D dataset view of the 2-D dump(s).
+                datasets = tuple(
+                    LineoutView(item, request.lineout, request.reflection)
+                    for item in datasets
+                )
+                dataset = datasets[0]
             if any(
                 item.info.dimension is not dataset.info.dimension for item in datasets
             ):
                 raise RenderError("Compared dumps must have the same dimensionality")
             selections = (request.primary, *request.additional_panels)
+            panel_runs = (
+                1
+                if dataset.info.dimension is PlotDimension.ONE_D
+                else len(datasets)
+            )
             context = self._context(
-                request, canvas_size, len(datasets) * len(selections)
+                request, canvas_size, panel_runs * len(selections)
             )
             scene_mode = (
                 dataset.info.dimension is PlotDimension.THREE_D
@@ -341,7 +361,7 @@ class RshowRenderer:
                     self._customizer(artifacts, request)
                 except Exception as exc:
                     raise RenderError(f"Render customizer failed: {exc}") from exc
-            return RenderResult(len(specs), dataset.info.dimension, title)
+            return RenderResult(len(axes), dataset.info.dimension, title)
         except InvalidStyleError:
             raise
         except RenderError:
@@ -372,7 +392,8 @@ class RshowRenderer:
                 max(canvas_size[0], 1) / max(canvas_size[1], 1),
             )
             scale *= max(0.66, 1.0 - 0.12 * (max(rows, columns) - 1))
-        font_size = base_font * scale
+        font_scale = self._positive("font_scale", style.font_scale)
+        font_size = base_font * scale * font_scale
         line_width = 1.1 * scale
         typography = appearance.typography
         strokes = appearance.strokes
@@ -538,21 +559,31 @@ class RshowRenderer:
         def metric(name, value, default):
             return default if value is None else self._positive(name, value) * scale
 
+        def font_metric(name, value, default):
+            # User font scaling applies to every text size, including explicit ones.
+            return (
+                default
+                if value is None
+                else self._positive(name, value) * scale * font_scale
+            )
+
         return _Context(
             font_size,
-            metric("typography.title_size", typography.title_size, font_size),
-            metric("typography.axis_label_size", typography.axis_label_size, font_size),
-            metric(
+            font_metric("typography.title_size", typography.title_size, font_size),
+            font_metric(
+                "typography.axis_label_size", typography.axis_label_size, font_size
+            ),
+            font_metric(
                 "typography.tick_label_size",
                 typography.tick_label_size,
                 max(font_size - 1.0, 1.0),
             ),
-            metric(
+            font_metric(
                 "typography.colorbar_label_size",
                 typography.colorbar_label_size,
                 font_size,
             ),
-            metric(
+            font_metric(
                 "typography.colorbar_tick_size",
                 typography.colorbar_tick_size,
                 max(font_size - 1.0, 1.0),
@@ -710,24 +741,31 @@ class RshowRenderer:
         return axis
 
     def _render_1d(self, figure, request, specs, context, comparing):
+        # With two runs, run B's line is drawn on run A's axis for each selection
+        # (one-dimensional data overlays cleanly) instead of getting its own panel.
+        overlay = comparing
+        panel_count = len(specs) // 2 if overlay else len(specs)
         rows, columns, grid = self._grid(
-            figure, len(specs), request, PlotDimension.ONE_D, context, comparing
+            figure, panel_count, request, PlotDimension.ONE_D, context, False
         )
         axes = []
-        for panel_index, spec in enumerate(specs):
+        for spec_index, spec in enumerate(specs):
             selection = spec["selection"]
             blocks = spec["blocks"]
             dataset = spec["dataset"]
+            second_run = overlay and spec["run"] == 1
+            panel_index = spec_index // 2 if overlay else spec_index
             row, column = divmod(panel_index, columns)
-            paired_axis = axes[-1] if comparing and spec["run"] == 1 else None
-            axis = self._new_axis(
-                figure,
-                grid[row, column],
-                context,
-                sharex=axes[0] if axes else None,
-                sharey=paired_axis,
-            )
-            axes.append(axis)
+            if second_run:
+                axis = axes[panel_index]
+            else:
+                axis = self._new_axis(
+                    figure,
+                    grid[row, column],
+                    context,
+                    sharex=axes[0] if axes else None,
+                )
+                axes.append(axis)
             block_series = []
             for block_index, data in enumerate(blocks):
                 x = np.asarray(dataset.x_coordinates[block_index, :])
@@ -753,7 +791,11 @@ class RshowRenderer:
                         color=context.line_palette[spec["run"]],
                         linewidth=context.data_line_width,
                     )
-                if request.style.show_block_outlines and not request.style.fast_render:
+                if (
+                    request.style.show_block_outlines
+                    and not request.style.fast_render
+                    and not second_run
+                ):
                     for edge in (edges[0], edges[-1]):
                         axis.axvline(
                             edge,
@@ -782,7 +824,7 @@ class RshowRenderer:
                     color=context.line_palette[spec["run"]],
                     linewidth=context.data_line_width,
                 )
-                if request.style.show_block_outlines:
+                if request.style.show_block_outlines and not second_run:
                     boundaries = np.unique(
                         [value for series in block_series for value in series[:2]]
                     )
@@ -808,10 +850,9 @@ class RshowRenderer:
                             color=context.line_palette[spec["run"]],
                             linewidth=context.data_line_width,
                         )
-            if not comparing or spec["run"] == 0:
-                axis.set_ylabel(selection.variable)
-            else:
-                axis.tick_params(labelleft=False)
+            if second_run:
+                continue
+            axis.set_ylabel(typeset_text(selection.variable))
             axis.set_yscale("log" if request.style.logarithmic else "linear")
             group_blocks = tuple(
                 block
@@ -835,12 +876,40 @@ class RshowRenderer:
                 )
             validate_limits(low, high, request.style.logarithmic)
             axis.set_ylim(low, high)
-            if comparing and row == 0:
-                axis.set_title(self._run_header(dataset, spec["run"]))
             if row < rows - 1:
                 axis.tick_params(labelbottom=False)
+        if overlay:
+            runs = {spec["run"]: spec["dataset"] for spec in specs}
+            labels = []
+            for run in (0, 1):
+                label = f"{'AB'[run]}: {runs[run].path.stem}"
+                if runs[run].info.time is not None:
+                    label += f" (t={runs[run].info.time:.3g})"
+                labels.append(typeset_text(label))
+            handles = [
+                Line2D(
+                    [0],
+                    [0],
+                    color=context.line_palette[run],
+                    linewidth=context.data_line_width,
+                )
+                for run in (0, 1)
+            ]
+            # One legend (on the first panel) identifies the runs for every panel.
+            legend = axes[0].legend(
+                handles,
+                labels,
+                loc="best",
+                frameon=False,
+                fontsize=max(context.tick_label_size * 0.85, 1.0),
+                labelcolor=context.text_color,
+            )
+            for text in legend.get_texts():
+                self._set_font_family(text, context.font_family)
         self._apply_shared_limits(axes[0], request, False)
-        self._set_x_labels(axes, rows, columns, "x")
+        self._set_x_labels(
+            axes, rows, columns, getattr(specs[0]["dataset"], "axis_label", "x")
+        )
         return axes, []
 
     def _norm(self, blocks, request, primary, selection=None):
@@ -901,6 +970,11 @@ class RshowRenderer:
             norm = self._norm(group_blocks, request, spec["primary"], selection)
             mesh = None
             edges = self._plane_edges(dataset, selection)
+            if (
+                request.reflection.any
+                and dataset.info.dimension is PlotDimension.TWO_D
+            ):
+                blocks, edges = reflect_blocks(blocks, edges, request.reflection)
             for block_index, (data, (x_edges, y_edges)) in enumerate(
                 zip(blocks, edges)
             ):
@@ -970,7 +1044,7 @@ class RshowRenderer:
                 )
                 colorbar_axis.set_facecolor(context.axes_background)
                 colorbar = figure.colorbar(mesh, cax=colorbar_axis)
-                colorbar.set_label(selection.variable)
+                colorbar.set_label(typeset_text(selection.variable))
                 colorbars.append(colorbar)
             x_label, y_label = self._axis_labels(dataset, selection)
             if column == 0:
@@ -979,7 +1053,7 @@ class RshowRenderer:
                 axis.tick_params(labelleft=False)
             axis.set_aspect("equal" if request.style.equal_aspect else "auto")
             if comparing and row == 0:
-                axis.set_title(self._run_header(dataset, spec["run"]))
+                axis.set_title(typeset_text(self._run_header(dataset, spec["run"])))
             if row < rows - 1:
                 axis.tick_params(labelbottom=False)
         self._apply_shared_limits(axes[0], request, True)
@@ -1119,7 +1193,7 @@ class RshowRenderer:
             except TypeError:
                 axis.view_init(camera.elevation, camera.azimuth)
             if comparing and row == 0:
-                axis.set_title(self._run_header(spec["dataset"], spec["run"]))
+                axis.set_title(typeset_text(self._run_header(spec["dataset"], spec["run"])))
             if not comparing or spec["run"] == 1:
                 colorbar = figure.colorbar(
                     mappable,
@@ -1127,7 +1201,7 @@ class RshowRenderer:
                     fraction=context.three_dimensional_colorbar_size,
                     pad=context.three_dimensional_colorbar_padding,
                 )
-                colorbar.set_label(selection.variable)
+                colorbar.set_label(typeset_text(selection.variable))
                 colorbars.append(colorbar)
         return axes, colorbars
 
@@ -1251,16 +1325,23 @@ class RshowRenderer:
             slice_spec = request.primary.slice_spec
             if slice_spec is not None and slice_spec.position is not None:
                 title += f"    {slice_spec.plane.value} @ {slice_spec.position:.6g}"
-        return title
+        suffix = getattr(datasets[0], "title_suffix", "")
+        return title + suffix
 
     def reset_layout(self, figure=None):
         if figure is None:
             self._layout_memory.clear()
+            self._layout_seen.clear()
             return
         figure_id = id(figure)
         self._layout_memory = {
             key: value
             for key, value in self._layout_memory.items()
+            if key[0] != figure_id
+        }
+        self._layout_seen = {
+            key: value
+            for key, value in self._layout_seen.items()
             if key[0] != figure_id
         }
 
@@ -1319,7 +1400,7 @@ class RshowRenderer:
         for colorbar in colorbars:
             self._style_colorbar(colorbar, context)
         title_artist = figure.suptitle(
-            title,
+            typeset_text(title),
             y=context.title_y,
             fontsize=context.title_size,
             fontweight=context.title_weight,
@@ -1327,7 +1408,7 @@ class RshowRenderer:
         )
         self._set_font_family(title_artist, context.font_family)
         if figure.canvas is not None:
-            figure.canvas.draw()
+            # Text extents need only a renderer, not a rasterized frame.
             renderer = figure.canvas.get_renderer()
             for _ in range(6):
                 if (
@@ -1336,13 +1417,6 @@ class RshowRenderer:
                 ):
                     break
                 title_artist.set_fontsize(title_artist.get_fontsize() * 0.9)
-            if not any(getattr(axis, "name", None) == "3d" for axis in axes):
-                with warnings.catch_warnings():
-                    warnings.simplefilter("ignore", UserWarning)
-                    figure.tight_layout(
-                        rect=(0.02, 0.02, 0.98, context.title_y - 0.03), pad=0.6
-                    )
-                self._fit_inset_colorbars(figure, axes, colorbars)
             size = tuple(round(value, 3) for value in figure.get_size_inches())
             projections = tuple(getattr(axis, "name", None) for axis in axes)
             axis_layout = tuple((axis.get_xlabel(), axis.get_ylabel()) for axis in axes)
@@ -1353,8 +1427,32 @@ class RshowRenderer:
                 len(colorbars),
                 size,
             )
-            positions = [axis.get_position().frozen() for axis in axes]
+            is_3d = any(projection == "3d" for projection in projections)
             remembered = self._layout_memory.get(structure)
+            signature = None if is_3d else self._layout_signature(
+                figure, axes, colorbars, context
+            )
+            if (
+                signature is not None
+                and remembered is not None
+                and len(remembered) == len(axes)
+                and signature in self._layout_seen.get(structure, ())
+            ):
+                # Everything that determines the layout (label strings, limits that
+                # affect aspect, fonts, canvas size) matches a frame laid out
+                # earlier, so tight_layout would reproduce the remembered
+                # positions. Reuse them and skip the expensive measuring passes.
+                for axis, position in zip(axes, remembered):
+                    axis.set_position(position)
+                return title_artist
+            if not is_3d:
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore", UserWarning)
+                    figure.tight_layout(
+                        rect=(0.02, 0.02, 0.98, context.title_y - 0.03), pad=0.6
+                    )
+                self._fit_inset_colorbars(figure, axes, colorbars)
+            positions = [axis.get_position().frozen() for axis in axes]
             if remembered is not None:
                 stable = []
                 for current, previous in zip(positions, remembered):
@@ -1369,17 +1467,90 @@ class RshowRenderer:
                     )
                 positions = stable
             self._layout_memory[structure] = positions
+            if signature is not None:
+                self._layout_seen.setdefault(structure, set()).add(signature)
             for axis, position in zip(axes, positions):
                 axis.set_position(position)
         return title_artist
+
+    @staticmethod
+    def _axis_label_text(axis):
+        """Tick label strings (and offset text) an axis would draw, without drawing."""
+        parts = []
+        for locator, formatter in (
+            (axis.get_major_locator(), axis.get_major_formatter()),
+            (axis.get_minor_locator(), axis.get_minor_formatter()),
+        ):
+            if isinstance(formatter, NullFormatter):
+                parts.append(None)
+                continue
+            locations = locator()
+            parts.append(
+                (tuple(formatter.format_ticks(locations)), formatter.get_offset())
+            )
+        return tuple(parts)
+
+    @staticmethod
+    def _layout_signature(figure, axes, colorbars, context):
+        """Hashable summary of everything that determines the tight layout.
+
+        Layout depends on text extents, so the signature holds the strings that will
+        be drawn (axis labels, tick labels, offset text), the fonts (via ``context``),
+        the canvas geometry, and the view limits whenever an equal aspect ratio makes
+        the axes box depend on them. Returns ``None`` if it cannot be computed, which
+        simply disables reuse.
+        """
+        try:
+            # The colormap object never affects text extents (and its repr embeds an
+            # address that changes every frame), so leave it out of the key.
+            parts = [
+                figure.dpi,
+                mpl.rcParams["text.usetex"],
+                mpl.rcParams["mathtext.fontset"],
+                tuple(figure.get_size_inches()),
+                repr(replace(context, colormap=None)),
+            ]
+            for axis in (*axes, *(colorbar.ax for colorbar in colorbars)):
+                aspect = axis.get_aspect()
+                parts.append(
+                    (
+                        axis.get_xlabel(),
+                        axis.get_ylabel(),
+                        axis.get_title(),
+                        aspect,
+                        None
+                        if aspect == "auto"
+                        else (tuple(axis.get_xlim()), tuple(axis.get_ylim())),
+                        RshowRenderer._axis_label_text(axis.xaxis),
+                        RshowRenderer._axis_label_text(axis.yaxis),
+                    )
+                )
+            hash(tuple(parts))
+            return tuple(parts)
+        except Exception:
+            return None
+
+    @staticmethod
+    def _layout_pass(figure):
+        """Update artist geometry for measuring without rasterizing the figure.
+
+        ``Figure.draw_without_rendering`` (Matplotlib >= 3.5) runs the same layout
+        and tick updates as a draw but skips the pixel work, which dominates the
+        cost of a full ``canvas.draw()``.
+        """
+        layout = getattr(figure, "draw_without_rendering", None)
+        if callable(layout):
+            layout()
+        else:
+            figure.canvas.draw()
+        return figure.canvas.get_renderer()
 
     @staticmethod
     def _fit_inset_colorbars(figure, axes, colorbars):
         if not colorbars:
             return
         for _ in range(3):
-            figure.canvas.draw()
-            renderer = figure.canvas.get_renderer()
+            renderer = RshowRenderer._layout_pass(figure)
             target_right = figure.bbox.x1 - max(6.0, 0.01 * figure.bbox.width)
             adjusted = False
             for colorbar in colorbars:
