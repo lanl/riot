@@ -629,7 +629,7 @@ TaskStatus CalculateStrainRate(MeshData<Real> *state, const bool do_plasma_visco
   const int dj = (ndim > 1);
   const int dk = (ndim > 2);
 
-  using lt = RiotUtils::LoopType<LoopConstraint::NoGhost>;
+  using lt = RiotUtils::LoopType<>;
   const int nhalo = do_plasma_viscosity ? 1 : 0;
   auto idx_space = lt::GetIndexSpace(IndexDomain::interior, nhalo, nblocks, state,
                                      parthenon::TopologicalElement::CC);

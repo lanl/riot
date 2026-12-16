@@ -67,7 +67,7 @@ TaskStatus CalculateGravitySource(MeshData<Real> *state, MeshData<Real> *src) {
 
   auto vstate = riot::MakePack<ccbulk::rho, ccbulk::velocity, ccmat::rho>(state);
   auto vsrc = riot::MakePack<ccbulk::momentum, ccmat::total_material_energy>(src);
-  using lt = RiotUtils::LoopType<LoopConstraint::NoGhost>;
+  using lt = RiotUtils::LoopType<>;
   auto idx_space = lt::GetIndexSpace(IndexDomain::interior, 0, vstate.GetNBlocks(), state,
                                      parthenon::TopologicalElement::CC);
   RiotLoop::outer(

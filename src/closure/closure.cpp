@@ -567,7 +567,7 @@ TaskStatus AddReactionEnergy(MeshData<Real> *umd, MeshData<Real> *src,
   const int nblocks = v.GetNBlocks();
   if (nblocks == 0) return TaskStatus::complete;
 
-  using lt = RiotUtils::LoopType<LoopConstraint::NoGhost>;
+  using lt = RiotUtils::LoopType<>;
   auto idx_space = lt::GetIndexSpace(IndexDomain::interior, 0, nblocks, umd,
                                      parthenon::TopologicalElement::CC);
   RiotLoop::outer(
@@ -640,7 +640,7 @@ TaskStatus AddMaterialEnergySources(MeshData<Real> *umd, MeshData<Real> *src,
   PARTHENON_REQUIRE(vs.GetNBlocks() == nblocks,
                     "AddMaterialEnergySources: source pack does not match the state");
 
-  using lt = RiotUtils::LoopType<LoopConstraint::NoGhost>;
+  using lt = RiotUtils::LoopType<>;
   auto idx_space = lt::GetIndexSpace(IndexDomain::interior, 0, nblocks, umd,
                                      parthenon::TopologicalElement::CC);
   RiotLoop::outer(

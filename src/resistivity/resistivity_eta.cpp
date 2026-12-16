@@ -275,7 +275,7 @@ TaskStatus ImplicitMaterialHeating(MeshData<Real> *md, const Conductivity &model
                           ccbulk::electron_temperature, cm::temperature, cm::rho,
                           cm::ionization_zbar>(md);
   if (v.GetNBlocks() == 0) return TaskStatus::complete;
-  using lt = RiotUtils::LoopType<LoopConstraint::NoGhost>;
+  using lt = RiotUtils::LoopType<>;
   auto idx_space =
       lt::GetIndexSpace(IndexDomain::interior, 0, v.GetNBlocks(), md, TE::CC);
   RiotLoop::outer(
