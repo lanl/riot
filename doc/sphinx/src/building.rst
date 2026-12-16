@@ -80,6 +80,158 @@ The executable is built at ``build/src/riot``. To run a Cartesian example:
 
 The final command runs the example with four MPI ranks.
 
+.. _coordinate-systems-doc:
+
+Coordinate systems
+------------------
+
+The coordinate system is selected when ``riot`` is compiled. A single build
+produces one executable, for the system chosen with the CMake parameter
+``PARTHENON_COORDINATES``, which may be ``UniformCartesian`` (the default),
+``UniformCylindrical``, or ``UniformSpherical``:
+
+.. code-block:: bash
+
+   cmake -S . -B build-cyl -DPARTHENON_COORDINATES=UniformCylindrical
+   cmake --build build-cyl --parallel 6
+
+The coordinate system of a run is declared in the input file with the
+``coordinates`` parameter in the ``<riot>`` block:
+
+.. code-block:: none
+
+   <riot>
+   coordinates = cylindrical   # cartesian (default), cylindrical, or spherical
+
+The value is stored in restart files with the rest of the input, so a restart
+uses the coordinate system of the run that wrote it. An executable stops with an
+error if the input requests a different coordinate system than the one it was
+compiled for. It does not run the wrong geometry.
+
+Building all coordinate systems
+-------------------------------
+
+``script/deploy.sh`` configures, builds, and installs ``riot`` for all three
+coordinate systems, together with a launcher that chooses between them:
+
+.. code-block:: bash
+
+   script/deploy.sh --prefix /path/to/install
+
+Any other argument is passed to every CMake configuration. The build type is
+``Release`` unless you pass ``-DCMAKE_BUILD_TYPE=...``:
+
+.. code-block:: bash
+
+   script/deploy.sh --prefix /path/to/install \
+     -DCMAKE_BUILD_TYPE=RelWithDebInfo -DMACHINE_CFG=/path/to/machine.cmake
+
+The script keeps one build directory per coordinate system under
+``./build-deploy`` and builds all of them before installing any, so a failed
+build does not leave a partial installation. Its options are:
+
+``--prefix DIR``
+   Installation directory (required).
+
+``--build-root DIR``
+   Location of the build directories (default ``./build-deploy``).
+
+``--coords LIST``
+   Comma-separated subset of ``cartesian,cylindrical,spherical``. The first
+   entry also installs the launcher and the shared files described below.
+
+``--clean``
+   Remove the build directories before configuring.
+
+``-j N``
+   Number of parallel build jobs (default: all cores).
+
+``--color`` and ``--no-color``
+   Force colored output on or off. By default color is used whenever the script
+   runs in a terminal, including when its output is piped to ``tee``, unless
+   ``NO_COLOR`` is set or ``TERM=dumb``.
+
+``deploy.sh`` sets the coordinate system, the executable name, the install
+location, and the installation prefix itself, and rejects attempts to pass them
+as CMake arguments (use ``--prefix`` for the prefix).
+
+The installation contains:
+
+``bin/riot``
+   The launcher. Use this command to run simulations.
+
+``libexec/riot/riot-cartesian``, ``riot-cylindrical``, ``riot-spherical``
+   The executables for each coordinate system.
+
+``bin/rshow``, ``python/``, ``share/riot/source``, ``riot-env.sh``
+   The files that do not depend on the coordinate system: the visualization
+   tools, the Python modules (including ``riot.py`` and the ``singularity_eos``
+   extension), a snapshot of the source with inputs and scripts, and a script
+   that adds the installation to ``PATH`` and ``PYTHONPATH``.
+
+The libraries and headers of Parthenon and Kokkos are not installed, since they
+differ between coordinate systems.
+
+Run simulations through the launcher exactly as with a single executable,
+including under MPI:
+
+.. code-block:: bash
+
+   source /path/to/install/riot-env.sh
+   riot -i problem.in
+   mpirun -np 4 riot -r problem.out1.00010.rhdf
+
+The launcher determines the coordinate system the way ``riot`` determines its
+input. It starts from the input embedded in the restart file (``-r``), applies the
+input file (``-i``) on top of it, and then applies command line overrides such as
+``riot/coordinates=spherical``. It defaults to Cartesian, and then runs the
+matching executable by replacing itself with it, so all remaining arguments are
+passed on unchanged and the launcher adds no overhead during the run. Reading a
+restart file requires HDF5, which the launcher links to.
+
+The launcher finds the executables relative to its own location, regardless of
+``PATH`` or symbolic links, so the installation can be moved or copied as a whole.
+The ``libexec/riot`` directory must stay in place next to ``bin``; the launcher
+reports the path it expected if an executable is missing. The ``riot-<coordinates>``
+executables can also be run directly, in which case the check described above still
+guards against a mismatched input.
+
+Relocatable bundle of a single build
+------------------------------------
+
+A single build, with whichever coordinate system it was configured for, can be
+installed on its own as a self-contained bundle with the ``riot-install`` target:
+
+.. code-block:: bash
+
+   cmake -S . -B build -DCMAKE_INSTALL_PREFIX="$PWD/riot-install"
+   cmake --build build --target riot-install --parallel 6
+   source riot-install/riot-env.sh
+
+This installs ``bin/riot``, which is the compiled executable itself in this case,
+along with the shared files listed above. The same pieces can be installed
+individually, since they are separate CMake install components:
+
+``riot-bundle``
+   Python modules, ``rshow``, the source snapshot, and ``riot-env.sh``.
+
+``riot-executable``
+   The ``riot`` executable. Its name and location are set by
+   ``RIOT_EXECUTABLE_NAME`` (default ``riot``) and
+   ``RIOT_EXECUTABLE_INSTALL_DIR`` (default ``bin``).
+
+``riot-launcher``
+   The launcher, built when ``RIOT_BUILD_LAUNCHER=ON``. Because it must not
+   have the same name as the executable, this requires a different
+   ``RIOT_EXECUTABLE_NAME``.
+
+For example, ``cmake --install build --component riot-executable`` installs only
+the executable. This is how ``deploy.sh`` combines several builds in one
+prefix. The bundle does not include MPI, HDF5, the C++ runtime, or the Python
+shared library, so the same modules or ABI-compatible versions must be available
+where it is used. The Python extension is tied to the Python version used to
+build it, and a virtual environment is not copied into the bundle.
+
 .. _plugins-doc:
 
 Optional plugin physics
