@@ -47,6 +47,10 @@ set (SRC_LIST
 
   ionization/ionization_base.hpp
   ionization/ionization.cpp
+  ionization/ionization_conduction.cpp
+  ionization/ionization_conduction_kernels.cpp
+  ionization/ionization_viscosity.cpp
+  ionization/conduction_solver.hpp
   ionization/ionization.hpp
 
   materials/materials.cpp
