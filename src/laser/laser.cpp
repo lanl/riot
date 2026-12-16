@@ -353,9 +353,6 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
   laser->AddField<ccbulk::ionization_zbar>(m);
   m = Metadata(
       {Metadata::Node, Metadata::Derived, Metadata::OneCopy, Metadata::FillGhost});
-  m.RegisterRefinementOps<parthenon::refinement_ops::ProlongateSharedMinMod,
-                          parthenon::refinement_ops::RestrictAverage,
-                          parthenon::refinement_ops::ProlongateInternalAverage>();
   laser->AddField<nv::electron_number_density>(m);
 
   Metadata mswarm({Metadata::Provides, Metadata::None});
@@ -812,6 +809,11 @@ struct LaserPacks {
   VariablePack variables;
   DudtPack dudt;
 };
+
+// Aggregates get no deduced template arguments before C++20, which not every supported
+// compiler has
+template <typename VariablePack, typename DudtPack>
+LaserPacks(VariablePack, DudtPack) -> LaserPacks<VariablePack, DudtPack>;
 
 template <typename Pack>
 class LaserIntegrator : public RayTrace::IntegratorBase<Pack> {
