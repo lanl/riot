@@ -2257,7 +2257,14 @@ template TaskStatus ReplaceEnergyFromConductionFlux<TransportSpecies::Ion>(
 
 //----------------------------------------------------------------------------------------
 //! \fn  TaskStatus Ionization::AddConductionEnergyResidual
-//! \brief Form R(T) = E(T) - E* + div[-dt k(T) grad(T)].
+//! \brief Complete the nonlinear residual R(T) = E(T) - E* + dt div(F(T)), F = -k grad T.
+//!
+//! On entry md_rhs (delta) already holds the flux term dt div(F(T)) (the face
+//! conductivities carry the factor dt, and the divergence includes the refinement
+//! boundary flux correction); this kernel adds the local part E(T) - E* from the EOS
+//! and overwrites md_rhs with the full residual R, which is the right-hand side of the
+//! Newton linear system. It also stores the normalized residual R / scale used for the
+//! convergence test and line search.
 template <TransportSpecies Species>
 TaskStatus AddConductionEnergyResidual(MeshData<Real> *md_base, MeshData<Real> *md,
                                        MeshData<Real> *md_rhs) {
