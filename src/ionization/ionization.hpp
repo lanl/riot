@@ -133,27 +133,25 @@ CalculateRHSFluxes(std::shared_ptr<parthenon::MeshData<Real>> &md,
   auto pack_rhs = desc_rhs.GetPack(md_rhs.get());
 
   // The face-centered flux/D live on face elements while the state var_t is
-  // cell-centered, and the gradient reaches the low-side neighbor, so this uses (k, j,
-  // i).
+  // cell-centered; all of them share the cell memory layout, so one flat index addresses
+  // them and the low-side neighbor is a unit offset.
   for (int dim = 0; dim < ndim; ++dim) {
     const auto te = dim == 0 ? TE::F1 : (dim == 1 ? TE::F2 : TE::F3);
-    const int ioff = dim == 0;
-    const int joff = dim == 1;
-    const int koff = dim == 2;
     const int dir = dim + 1;
     using lt = RiotUtils::LoopType<LoopConstraint::NoGhost>;
     auto idx_space =
         lt::GetIndexSpace(IndexDomain::interior, 0, pack.GetNBlocks(), md.get(), te);
+    const auto dd = idx_space.GetDelta(static_cast<parthenon::CoordinateDirection>(dir));
     RiotLoop::outer(
         idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
           const auto &coords = pack.GetCoordinates(b);
-          RiotLoop::inner(idx_range, [&](const int k, const int j, const int i) {
-            const Real one_over_dx = 1.0 / coords.Dxc(dim + 1, k, j, i);
-            pack_rhs.flux(b, dir, rhs_t(), k, j, i) =
-                -pack(b, te, D_t(0), k, j, i) *
-                (pack(b, var_t(), k, j, i) -
-                 pack(b, var_t(), k - koff, j - joff, i - ioff)) *
-                one_over_dx;
+          auto fv = RiotLoop::make_flux_pack_view(idx_range, pack_rhs, dir);
+          auto var = RiotLoop::make_var_view(idx_range, pack, var_t());
+          auto Dface = RiotLoop::make_var_view(idx_range, pack, te, D_t(0));
+          RiotLoop::inner(idx_range, [&](const auto kji) {
+            const auto [k, j, i] = idx_range.GetKJI(kji);
+            fv(rhs_t(), kji) =
+                -Dface(kji) * (var(kji) - var(kji - dd)) / coords.Dxc(dir, k, j, i);
           });
         });
   }
