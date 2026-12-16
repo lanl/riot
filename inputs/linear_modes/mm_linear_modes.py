@@ -36,7 +36,7 @@ def make_input():
             "c.c.bulk.pressure",
             "c.c.bulk.momentum",
             "c.c.mat.rho",
-            "c.c.bulk.total_material_energy",
+            "c.c.bulk.total_energy",
         ],
         file_type="hdf5",  # Tabular data dump
         dt=0.1,  # time increment between outputs

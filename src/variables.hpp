@@ -117,7 +117,7 @@ namespace cell_variables {
 namespace cell_averaged {
 namespace bulk {
 VARIABLE_SCALAR(c.c.bulk, rho, false);
-VARIABLE_SCALAR(c.c.bulk, total_material_energy, false);
+VARIABLE_SCALAR(c.c.bulk, total_energy, false);
 VARIABLE_SCALAR(c.c.bulk, internal_energy, false);
 VARIABLE_VECTOR(c.c.bulk, momentum, false, 3);
 VARIABLE_VECTOR(c.c.bulk, velocity, false, 3);
@@ -158,6 +158,7 @@ VARIABLE_SCALAR(c.c.bulk, laser_tau_max, false);
 // face_variables::face_averaged::bulk::bfield) and its divergence.
 VARIABLE_VECTOR(c.c.bulk, bfield, false, 3);
 VARIABLE_SCALAR(c.c.bulk, divb, false);
+VARIABLE_SCALAR(c.c.bulk, magnetic_energy, false);
 // Resistivity: magnetic diffusivity D_eta from the resistivity model
 VARIABLE_SCALAR(c.c.bulk, Deta, false);
 } // namespace bulk
@@ -383,7 +384,6 @@ DNAME(u1);
 namespace metadata {
 constexpr char OperatorSplit[] = "OperatorSplit";
 constexpr char KinematicAdvected[] = "KinematicAdvected";
-constexpr char ClosureUpdate[] = "ClosureUpdate";
 
 // Some variables need to be tagged with the package they are relevant
 // for for the purpose of anonymous advection.

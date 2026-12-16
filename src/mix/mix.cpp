@@ -534,7 +534,7 @@ void ComputeViscousFluxesAlongDir(MeshData<Real> *md, const VPack &v,
 
         // TKE component of the energy flux (added first).
         diff_flux(tke, mu_t, 1.0 / bhr.sigma_k(), [&](const auto kji) -> Real & {
-          return fv(ccbulk::total_material_energy(), kji);
+          return fv(ccbulk::total_energy(), kji);
         });
 
         for (int m = 0; m < nmat; m++) {
@@ -567,7 +567,7 @@ void ComputeViscousFluxesAlongDir(MeshData<Real> *md, const VPack &v,
           // Enthalpy component of the energy flux: the diffused quantity is the mass
           // fraction and the face coefficient is Q (which already carries mu_t).
           diff_flux(mass_fraction, Q, 1.0 / bhr.sigma_c(), [&](const auto kji) -> Real & {
-            return fv(ccbulk::total_material_energy(), kji);
+            return fv(ccbulk::total_energy(), kji);
           });
           idx_range.TeamBarrier();
 
@@ -617,11 +617,11 @@ TaskStatus ComputeViscousFluxes(MeshData<Real> *md) {
   // ComputeAnonFluxes consumes it. cm::pressure/cm::sie/cm::rho are the intrinsic
   // (per-material-volume) thermodynamic quantities; ccmat::rho is the partial
   // (per-cell-volume) conserved density used to form mass fractions.
-  auto v = riot::MakePack<
-      ccbulk::rho, ccmat::rho, cm::rho, cm::pressure, cm::sie, ccbulk::reynolds_stress,
-      ccbulk::bhr_ST, ccbulk::total_material_energy, fm::diffusive_fluxes,
-      ccmat::volume_fraction, ccmat::total_material_energy, ccbulk::velocity>(md, matids,
-                                                                              opts);
+  auto v =
+      riot::MakePack<ccbulk::rho, ccmat::rho, cm::rho, cm::pressure, cm::sie,
+                     ccbulk::reynolds_stress, ccbulk::bhr_ST, ccbulk::total_energy,
+                     fm::diffusive_fluxes, ccmat::volume_fraction,
+                     ccmat::total_material_energy, ccbulk::velocity>(md, matids, opts);
 
   if (v.GetNBlocks() == 0) return TaskStatus::complete;
   const int ndim = pm->ndim;
@@ -703,7 +703,7 @@ void ComputeStressFluxesAlongDir(MeshData<Real> *md, const VPack &v, const FPack
         // momentum in component order).
         RiotLoop::inner(idx_range, [&](const auto kji) {
           const auto kL = kji - delta;
-          fv(ccbulk::total_material_energy(), kji) += (Qe(kji) + Qe(kL)) * 0.5;
+          fv(ccbulk::total_energy(), kji) += (Qe(kji) + Qe(kL)) * 0.5;
           fv(ccbulk::momentum(0), kji) += (Qm0(kji) + Qm0(kL)) * 0.5;
           fv(ccbulk::momentum(1), kji) += (Qm1(kji) + Qm1(kL)) * 0.5;
           fv(ccbulk::momentum(2), kji) += (Qm2(kji) + Qm2(kL)) * 0.5;
@@ -720,7 +720,7 @@ TaskStatus ComputeStressFluxes(MeshData<Real> *md) {
 
   auto v = riot::MakePack<ccbulk::rho, ccbulk::pressure, ccbulk::reynolds_stress,
                           ccbulk::bhr_a, ccbulk::velocity>(md);
-  auto f = riot::MakePack<ccbulk::momentum, ccbulk::total_material_energy>(
+  auto f = riot::MakePack<ccbulk::momentum, ccbulk::total_energy>(
       md, std::vector<int>{}, std::set<parthenon::PDOpt>{parthenon::PDOpt::WithFluxes});
 
   if (v.GetNBlocks() == 0) return TaskStatus::complete;

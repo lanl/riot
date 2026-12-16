@@ -24,11 +24,11 @@
 #include <pack/sparse_pack/sparse_pack.hpp>
 #include <parthenon/package.hpp>
 
+#include "closure/pte_closure.hpp"
 #include "hydro.hpp"
 #include "material_fluxes.hpp"
 #include "materials/materials.hpp"
 #include "microphysics/eos_riot.hpp"
-#include "microphysics/pte_closure.hpp"
 #include "microphysics/strength_models.hpp"
 #include "reconstruction/reconstruction.hpp"
 #include "riemann.hpp"
@@ -155,7 +155,7 @@ BulkRiemannFluxes(const Pack_t &v, const IdxRange &idx_range, Delta delta,
     fv(ccbulk::momentum(0), kji) = f_v1;
     fv(ccbulk::momentum(1), kji) = f_v2;
     fv(ccbulk::momentum(2), kji) = f_v3;
-    fv(ccbulk::total_material_energy(), kji) = f_eng;
+    fv(ccbulk::total_energy(), kji) = f_eng;
     face_vel(kji) = (DIR == X1DIR) ? v1face : ((DIR == X2DIR) ? v2face : v3face);
     pv(te, ccbulk::face_signal(), kji) = signal_speed;
     StoreFaceVelocity<DIR>(pv, kji, store_vf, v1face, v2face, v3face);
@@ -214,7 +214,7 @@ BulkRiemannFluxesMHD(const Pack_t &v, const IdxRange &idx_range, Delta delta,
     fv(ccbulk::momentum(0), kji) = f_v1;
     fv(ccbulk::momentum(1), kji) = f_v2;
     fv(ccbulk::momentum(2), kji) = f_v3;
-    fv(ccbulk::total_material_energy(), kji) = f_eng;
+    fv(ccbulk::total_energy(), kji) = f_eng;
     face_vel(kji) = (DIR == X1DIR) ? v1face : ((DIR == X2DIR) ? v2face : v3face);
     pv(te, ccbulk::face_signal(), kji) = signal_speed;
     pv(te, ffbulk::emf(0), kji) = emf0;
@@ -269,7 +269,7 @@ BulkRiemannFluxesLM(const Pack_t &v, const IdxRange &idx_range, Delta delta,
     fv(ccbulk::momentum(0), kji) = f_v1;
     fv(ccbulk::momentum(1), kji) = f_v2;
     fv(ccbulk::momentum(2), kji) = f_v3;
-    fv(ccbulk::total_material_energy(), kji) = f_eng;
+    fv(ccbulk::total_energy(), kji) = f_eng;
     face_vel(kji) = (DIR == X1DIR) ? v1face : ((DIR == X2DIR) ? v2face : v3face);
     pv(te, ccbulk::face_signal(), kji) = signal_speed;
     StoreFaceVelocity<DIR>(pv, kji, store_vf, v1face, v2face, v3face);
@@ -425,7 +425,7 @@ StrengthFluxes(const Pack_t &v, const StrPack_t &vstr, const IdxRange &idx_range
     fv(ccbulk::momentum(0), kji) = f_v1;
     fv(ccbulk::momentum(1), kji) = f_v2;
     fv(ccbulk::momentum(2), kji) = f_v3;
-    fv(ccbulk::total_material_energy(), kji) = f_eng;
+    fv(ccbulk::total_energy(), kji) = f_eng;
     face_vel(kji) = (DIR == X1DIR) ? v1face : ((DIR == X2DIR) ? v2face : v3face);
     pv(te, ccbulk::face_signal(), kji) = signal_speed;
     // Strength implies store_vf, so always persist the face velocity for the strain-rate
@@ -966,7 +966,7 @@ TaskStatus CalculateFluxes(MeshData<Real> *md) {
   // addresses them uniformly.
   auto v =
       riot::MakePack<ccbulk::pressure, ccbulk::velocity, ccbulk::momentum,
-                     ccbulk::total_material_energy, ccbulk::electron_internal_energy,
+                     ccbulk::total_energy, ccbulk::electron_internal_energy,
                      ccbulk::face_signal, ccbulk::face_velocity, ccbulk::bfield,
                      ffbulk::bnormal, ffbulk::emf, ffbulk::vrho, ccmat::volume_fraction,
                      ccmat::rho, ccmat::total_material_energy, cm::rho,

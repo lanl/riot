@@ -52,7 +52,7 @@ void ProblemGenerator(MeshBlock *pmb, ParameterInput *pin) {
 
   static auto desc =
       MakePackDescriptor<ccmat::rho, ccmat::internal_energy, ccmat::volume_fraction,
-                         ccbulk::total_material_energy, ccbulk::momentum, ccmat::iso>(
+                         ccmat::total_material_energy, ccbulk::momentum, ccmat::iso>(
           (pmb->resolved_packages).get());
   auto v = desc.GetPack(rc.get());
 
@@ -138,7 +138,7 @@ void ProblemGenerator(MeshBlock *pmb, ParameterInput *pin) {
         v(0, ccbulk::momentum(2), k, j, i) = 0.0;
 
         // Total energy
-        v(0, ccbulk::total_material_energy(), k, j, i) = density * u;
+        v(0, ccmat::total_material_energy(0), k, j, i) = density * u;
 
         // Isotopics
         for (int p = 0; p < numiso; p++) {

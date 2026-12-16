@@ -26,9 +26,10 @@
 
 #include "closure/closure.hpp"
 #include "closure/fallbacks.hpp"
+#include "closure/pte_closure.hpp"
 #include "closure/relaxation.hpp"
+#include "ionization/ionization.hpp"
 #include "microphysics/eos_riot.hpp"
-#include "microphysics/pte_closure.hpp"
 #include "riot_utils/riot_loops.hpp"
 #include "riot_utils/riot_utils.hpp"
 #include "variables.hpp"
@@ -1561,9 +1562,10 @@ TaskStatus Relax(MeshData<Real> *md, const Stage stage) {
             LocalEosIndexer<RiotEOS::EOS> eos_p(present.data(), eos_map.data(),
                                                 electron_eos);
             LambdaIndexer_t lambda_p(v, present.data(), b, k, j, i);
-            T_e = ElectronShares(np, eos_p, lambda_p, rb_p.data(), a_p.data(), u_e,
-                                 pv(ccbulk::electron_temperature(), kji),
-                                 pv(ccbulk::temperature(), kji), Te_root_tol, s_p.data());
+            T_e = Ionization::ElectronShares(np, eos_p, lambda_p, rb_p.data(), a_p.data(),
+                                             u_e, pv(ccbulk::electron_temperature(), kji),
+                                             pv(ccbulk::temperature(), kji), Te_root_tol,
+                                             s_p.data());
             for (int q = 0; q < np; q++)
               share[present[q]] = s_p[q];
           }
@@ -1668,7 +1670,7 @@ TaskStatus Relax(MeshData<Real> *md, const Stage stage) {
               rhobar_s[s] = S(m, comp::rhobar);
               a_star_s[s] = S(m, comp::alpha) / asum;
               valid_advected = valid_advected && ValidVolumeFraction(a_star_s[s]);
-              // Match the arithmetic in PostCommsFillDerivedMaterial.
+              // Match the arithmetic in FillMaterialStates.
               e_star_s[s] = S(m, comp::energy) / rhobar_s[s] - ke;
               if (electrons) e_star_s[s] -= share[m] / rhobar_s[s];
             }
@@ -1719,7 +1721,7 @@ TaskStatus Relax(MeshData<Real> *md, const Stage stage) {
                 normalized[s] = alpha_s[s] / sum;
               Real new_T_e = T_e;
               if (electrons) {
-                new_T_e = ElectronShares(
+                new_T_e = Ionization::ElectronShares(
                     n, eos_e, lambda_c, rhobar_s.data(), normalized.data(), u_e, T_e,
                     pv(ccbulk::temperature(), kji), Te_root_tol, s_new.data());
                 if (!(new_T_e > 0 && Kokkos::isfinite(new_T_e))) return false;

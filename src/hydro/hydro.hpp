@@ -237,6 +237,39 @@ KOKKOS_FORCEINLINE_FUNCTION Real CellBComponent(const Coords &coords, const View
   }
 }
 
+//! \brief The stage's change in magnetic energy relative to the RK combination of the two
+//! input states, which advances e_B to the next stage. CT has advanced the faces, and the
+//! cell field still holds the incoming stage value. e_B differs from |B|^2/2 only after
+//! remesh; the change includes the difference, so that e_B follows the field.
+template <typename Coords, typename View, typename InitialView>
+KOKKOS_FORCEINLINE_FUNCTION Real StageMagneticEnergy(
+    const Coords &coords, const View &pv, const InitialView &pv0, RiotLoop::Index3 c,
+    RiotLoop::Index3 di, RiotLoop::Index3 dj, RiotLoop::Index3 dk, Real gam0, Real gam1) {
+  namespace ccbulk = cell_variables::cell_averaged::bulk;
+  // initial stays zero in the first stage, where gam1 = 0
+  Real next[3], initial[3] = {0.0, 0.0, 0.0};
+  auto change = [&](auto d_tag, RiotLoop::Index3 dd) {
+    constexpr int d = decltype(d_tag)::value;
+    next[d] = CellBComponent<d>(coords, pv, c, dd);
+    const Real stage = pv(ccbulk::bfield(d), c);
+    if (gam1 == 0.0) return 0.5 * (next[d] - stage) * (next[d] + stage);
+    initial[d] = CellBComponent<d>(coords, pv0, c, dd);
+    return 0.5 * (gam0 * (next[d] - stage) * (next[d] + stage) +
+                  gam1 * (next[d] - initial[d]) * (next[d] + initial[d]));
+  };
+  Real dmag = change(std::integral_constant<int, 0>{}, di) +
+              change(std::integral_constant<int, 1>{}, dj) +
+              change(std::integral_constant<int, 2>{}, dk);
+  const Real stage =
+      0.5 * (SQR(pv(ccbulk::bfield(0), c)) + SQR(pv(ccbulk::bfield(1), c)) +
+             SQR(pv(ccbulk::bfield(2), c)));
+  dmag += gam0 * (stage - pv(ccbulk::magnetic_energy(), c));
+  dmag += gam1 * (0.5 * (SQR(initial[0]) + SQR(initial[1]) + SQR(initial[2])) -
+                  pv0(ccbulk::magnetic_energy(), c));
+  pv(ccbulk::magnetic_energy(), c) = 0.5 * (SQR(next[0]) + SQR(next[1]) + SQR(next[2]));
+  return dmag;
+}
+
 // Constrained transport (ct.cpp)
 void CopyFaceBToAligned(MeshData<Real> *md);
 TaskStatus CalculateCornerEMF(MeshData<Real> *md, const Real dt);
@@ -245,6 +278,7 @@ TaskStatus UpdateFaceFields(MeshData<Real> *mu0, MeshData<Real> *mu1, const Real
 void FaceToCellB(MeshData<Real> *md, IndexDomain domain);
 void CalculateDivB(MeshData<Real> *md);
 void CalculateDivBMesh(Mesh *pm, ParameterInput *pin, parthenon::SimTime &tm);
+void SeedMagneticEnergy(Mesh *pm, ParameterInput *pin, MeshData<Real> *md);
 Real total_magnetic_energy(MeshData<Real> *md);
 Real max_divb(MeshData<Real> *md);
 } // namespace Hydro

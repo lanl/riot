@@ -56,7 +56,6 @@ static void MaterialWorkSource(MeshData<Real> *state, MeshData<Real> *src,
   namespace ccmat = cell_variables::cell_averaged::mat;
   namespace cm = cell_variables::material_averaged;
   using lt = RiotUtils::LoopType<>;
-  const int nblocks = state->NumBlocks();
   // An empty id list would pack every material
   const bool has_strength = !strength_mats.empty();
   // The energy split of the fluxes gives material m the mass share y_m
@@ -68,6 +67,9 @@ static void MaterialWorkSource(MeshData<Real> *state, MeshData<Real> *src,
       riot::MakePack<ccmat::volume_fraction, cm::deviatoric_stress>(state, strength_mats);
   auto dvs = riot::MakePack<ccmat::total_material_energy>(src);
   auto dvss = riot::MakePack<ccmat::total_material_energy>(src, strength_mats);
+  // The packs hold only the active blocks
+  const int nblocks = vs.GetNBlocks();
+  if (nblocks == 0) return;
   auto idx_s = lt::GetIndexSpace(IndexDomain::interior, 0, nblocks, state,
                                  parthenon::TopologicalElement::CC);
   RiotLoop::outer(

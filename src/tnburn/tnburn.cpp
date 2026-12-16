@@ -20,9 +20,13 @@
 #include <kokkos_abstraction.hpp>
 
 // Riot incldues
+#include "closure/deposit.hpp"
+#include "ionization/ionization.hpp"
 #include "materials/materials.hpp"
+#include "microphysics/eos_riot.hpp"
 #include "ratelib/read_isotope_data.hpp"
 #include "riot_utils/riot_loops.hpp"
+#include "riot_utils/riot_utils.hpp"
 #include "tnburn.hpp"
 #include "variables.hpp"
 
@@ -339,7 +343,7 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin,
   auto op_split = Metadata::GetOrAddFlag(riot::metadata::OperatorSplit);
   tnburn->RegisterMeshDataSubset("dudt",
                                  RiotUtils::MakePackageDudtRequirements(
-                                     {ccbulk::total_material_energy::name()},
+                                     {ccbulk::total_energy::name()},
                                      FC_t({Metadata::Independent}) - FC_t({op_split})));
 
   return tnburn;
@@ -396,9 +400,8 @@ TaskStatus CalculateTNBurnSource(MeshData<Real> *state, MeshData<Real> *src,
       std::vector<parthenon::MetadataFlag>{Metadata::Independent}, src);
   auto dv_all = riot::GetPack(desc_src_all, src);
   // Variables for which this package produces source terms
-  auto dv = riot::MakePack<ccbulk::total_material_energy, ccmat::iso,
-                           ccmat::tn_reaction_density, ccmat::rho,
-                           ccmat::total_material_energy,
+  auto dv = riot::MakePack<ccbulk::total_energy, ccmat::iso, ccmat::tn_reaction_density,
+                           ccmat::rho, ccmat::total_material_energy,
                            ccbulk::electron_internal_energy>(src);
 
   using lt = RiotUtils::LoopType<>;
@@ -418,8 +421,9 @@ TaskStatus CalculateTNBurnSource(MeshData<Real> *state, MeshData<Real> *src,
           RiotLoop::inner(idx_range, [&](const auto kji) { var(kji) = 0.0; });
         }
 
-        auto int_eng =
-            RiotLoop::make_var_view(idx_range, dv, ccbulk::total_material_energy());
+        // The product energy, which AddReactionEnergy deposits into E_m after
+        // the mass update. The reactant losses go to the E_m of the reacting material.
+        auto int_eng = RiotLoop::make_var_view(idx_range, dv, ccbulk::total_energy());
         RiotLoop::inner(idx_range, [&](const auto kji) { int_eng(kji) = 0.0; });
         idx_range.TeamBarrier();
 
@@ -493,7 +497,6 @@ TaskStatus CalculateTNBurnSource(MeshData<Real> *state, MeshData<Real> *src,
             // There is an interpolation here, which perhaps could be split out
             RiotLoop::inner(idx_range, [&](const auto kji) {
               const Real react_eng = rate(kji) * rd.InputEnergy.interpToReal(logt(kji));
-              int_eng(kji) -= react_eng;
               dreact_eng(kji) -= react_eng;
               const Real drho1 = rate(kji) * atomic_mass_reactant_1;
               const Real drho2 = rate(kji) * atomic_mass_reactant_2;
@@ -692,6 +695,62 @@ Real IntegratedReactionCount(MeshData<Real> *md, const int mat, const int reacti
           lsum += rxn(idx) * coords.CellVolume(k, j, i);
         });
       });
+}
+
+//----------------------------------------------------------------------------------------
+//! \fn  TaskStatus TNBurn::AddReactionEnergy
+//! \brief Deposit the product energy after the mass update, so that it goes to the
+//! materials that hold the mass. The material dudt carries the reactant losses and the
+//! kinetic energy of the mass sources. Without ionization the products are shared by
+//! heat capacity at the updated masses (DepositEnergy). With ionization they heat the
+//! electrons: UpdateToNextStage has added the dudt u_e, and the E_m share that energy by
+//! electron heat capacity.
+TaskStatus AddReactionEnergy(MeshData<Real> *umd, MeshData<Real> *src,
+                             const Real beta_dt) {
+  namespace ccbulk = cell_variables::cell_averaged::bulk;
+  namespace ccmat = cell_variables::cell_averaged::mat;
+  namespace cm = cell_variables::material_averaged;
+  auto pm = umd->GetParentPointer();
+  const bool electrons = pm->packages.Get("riot")->Param<bool>("do_ionization");
+  auto &materials = pm->packages.Get("materials");
+  const auto &eos =
+      materials->Param<RiotEOS::EOS_Array_t>(electrons ? "d.d.electron_EOS" : "d.d.EOS");
+  const auto &eos_from_matid =
+      materials->Param<parthenon::ParArray1D<int>>("d.EOS_from_matid");
+  const auto &nphase = materials->Param<parthenon::ParArray1D<int>>("d.nphase");
+
+  auto v = riot::MakePack<ccmat::rho, ccmat::total_material_energy, cm::rho,
+                          cm::temperature, cm::specific_heat, cm::lr_cache, cm::lT_cache,
+                          cm::ionization_zbar, ccbulk::electron_temperature>(umd);
+  auto vs = riot::MakePack<ccbulk::total_energy, ccbulk::electron_internal_energy>(src);
+  const int nblocks = v.GetNBlocks();
+  if (nblocks == 0) return TaskStatus::complete;
+
+  using lt = RiotUtils::LoopType<>;
+  auto idx_space = lt::GetIndexSpace(IndexDomain::interior, 0, nblocks, umd,
+                                     parthenon::TopologicalElement::CC);
+  RiotLoop::outer(
+      idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
+        const int nmat = v.GetSize(b, ccmat::rho());
+        auto pvs = RiotLoop::make_pack_view(idx_range, vs);
+        std::array<int, MAX_MATERIALS> eos_map;
+        RiotEOS::FillEosMap<ccmat::rho>(v, b, nmat, eos_from_matid, nphase, eos_map);
+        RiotLoop::inner(idx_range, [&](const auto kji) {
+          const auto [k, j, i] = idx_range.GetKJI(kji);
+          if (electrons) {
+            RiotEOS::LambdaIndexerMulti<decltype(v)> lambda(v, b, k, j, i);
+            Ionization::SplitEnergyToMaterials(
+                eos, eos_map, lambda,
+                beta_dt * pvs(ccbulk::electron_internal_energy(), kji), 0.0, v, b, k, j,
+                i);
+            return;
+          }
+          auto T = [&](const int m) { return v(b, cm::temperature(m), k, j, i); };
+          Closure::DepositEnergy(beta_dt * pvs(ccbulk::total_energy(), kji), eos,
+                                 eos_map.data(), v, b, k, j, i, T, T);
+        });
+      });
+  return TaskStatus::complete;
 }
 
 } // namespace TNBurn

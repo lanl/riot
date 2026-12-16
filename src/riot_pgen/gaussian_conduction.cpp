@@ -63,7 +63,7 @@ void ProblemGenerator(MeshBlock *pmb, ParameterInput *pin) {
   IndexRange kb = pmb->cellbounds.GetBoundsK(IndexDomain::entire, te);
   static auto desc = MakePackDescriptor<
       cm::lT_cache, cm::lr_cache, cm::rho, ccmat::rho, ccmat::internal_energy,
-      ccmat::volume_fraction, ccbulk::total_material_energy, ccbulk::momentum,
+      ccmat::volume_fraction, ccmat::total_material_energy, ccbulk::momentum,
       ccbulk::temperature, ccbulk::electron_temperature, ccbulk::electron_internal_energy,
       ccbulk::electron_pressure, ccbulk::pressure, ccbulk::electron_number_density,
       cm::ionization_zbar>((pmb->resolved_packages).get());
@@ -116,7 +116,7 @@ void ProblemGenerator(MeshBlock *pmb, ParameterInput *pin) {
         const Real ue = sie_e * rho0;
         const Real ui = sie_i * rho0;
         pack(0, ccbulk::electron_internal_energy(), k, j, i) = ue;
-        pack(0, ccbulk::total_material_energy(), k, j, i) = ui + ue;
+        pack(0, ccmat::total_material_energy(0), k, j, i) = ui + ue;
 
         // electron and total pressure
         const Real pe = eose.PressureFromDensityTemperature(rho0, Te, lambda[mat_id]);

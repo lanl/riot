@@ -37,11 +37,13 @@ void ProblemGenerator(MeshBlock *pmb, ParameterInput *pin) {
     if (!var->IsAllocated()) pmb->AllocateSparse(var->label());
   }
 
-  static auto desc = MakePackDescriptor<
-      ccmat::rho, ccmat::internal_energy, ccbulk::total_material_energy, ccbulk::momentum,
-      ccbulk::temperature, ccbulk::electron_temperature, ccbulk::electron_internal_energy,
-      ccbulk::electron_pressure, ccbulk::pressure, ccbulk::electron_number_density,
-      ccmat::ionization_zbar>((pmb->resolved_packages).get());
+  static auto desc =
+      MakePackDescriptor<ccmat::rho, ccmat::internal_energy, ccmat::total_material_energy,
+                         ccbulk::momentum, ccbulk::temperature,
+                         ccbulk::electron_temperature, ccbulk::electron_internal_energy,
+                         ccbulk::electron_pressure, ccbulk::pressure,
+                         ccbulk::electron_number_density, ccmat::ionization_zbar>(
+          (pmb->resolved_packages).get());
   auto v = desc.GetPack(rc.get());
 
   // Adiabatic index (assuming single material)
@@ -106,7 +108,7 @@ void ProblemGenerator(MeshBlock *pmb, ParameterInput *pin) {
 
         // electron and total material energy
         v(0, ccbulk::electron_internal_energy(), k, j, i) = ue;
-        v(0, ccbulk::total_material_energy(), k, j, i) = ui + ue;
+        v(0, ccmat::total_material_energy(0), k, j, i) = ui + ue;
         // v(0, ccmat::internal_energy(0), k, j, i) = ui + ue;
 
         const Real ne = rho / abar / 1.66054e-24 * zbar;

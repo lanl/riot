@@ -1030,7 +1030,7 @@ AdvancedMaterialTemperatures(const bool &verbose, const Real &tflr,
 
     // Energy change
     for (int s = 0; s < n; ++s) {
-      // The same EOS (phase) and lambda as InternalEnergy and Closure::Apply
+      // The same EOS (phase) and lambda as InternalEnergy and Closure::DepositEnergy
       RiotEOS::LambdaIndexerSingleCoord lambda(vu, b, mat[s], k, j, i);
       auto &eosm =
           eos(map(vu(b, ccmat::rho(mat[s])).sparse_id) + vu(b, ccmat::rho(mat[s])).v);

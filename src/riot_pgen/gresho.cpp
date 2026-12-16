@@ -40,9 +40,9 @@ void ProblemGenerator(MeshBlock *pmb, ParameterInput *pin) {
     if (!var->IsAllocated()) pmb->AllocateSparse(var->label());
   }
 
-  static auto desc = MakePackDescriptor<ccmat::rho, ccmat::volume_fraction,
-                                        ccbulk::total_material_energy, ccbulk::momentum>(
-      (pmb->resolved_packages).get());
+  static auto desc =
+      MakePackDescriptor<ccmat::rho, ccmat::volume_fraction, ccmat::total_material_energy,
+                         ccbulk::momentum>((pmb->resolved_packages).get());
   auto v = desc.GetPack(rc.get());
 
   PARTHENON_REQUIRE(v.GetLowerBoundHost(0, ccmat::rho()) ==
@@ -94,7 +94,7 @@ void ProblemGenerator(MeshBlock *pmb, ParameterInput *pin) {
 
         // Total energy
         const Real ekin = 0.5 * rho0 * (vx * vx + vy * vy);
-        v(0, ccbulk::total_material_energy(), k, j, i) = u + ekin;
+        v(0, ccmat::total_material_energy(0), k, j, i) = u + ekin;
       });
   return;
 }

@@ -279,13 +279,11 @@ void BlockInitData::InitBlock(MeshBlock *pmb, ParameterInput *pin) {
     independent_init_vars.erase(ccmat::electron_internal_energy::name());
   }
 
-  // Without the closure of the initial state (relaxation mode only), the material states
-  // the regions set are evolved as given, and the regions set E_m too
-  // (Closure::SeedState)
+  // The regions set E_m. Without the closure of the initial state (relaxation mode
+  // only), the material states the regions set are evolved as given
   const bool apply_closure = pin->GetOrAddBoolean("regions", "apply_closure", true);
   PARTHENON_REQUIRE_THROWS(apply_closure || Closure::RelaxationMode(pmesh),
                            "regions/apply_closure = false needs closure relaxation mode");
-  seed_material_energy = !apply_closure;
 
   block_loop<mask>([&](const int k, const int j, const int i) {
     region_id(k, j, i) = -1;
@@ -299,8 +297,7 @@ void BlockInitData::InitBlock(MeshBlock *pmb, ParameterInput *pin) {
   for (auto &var : rc->GetVariableVector()) {
 
     if (independent_init_vars.count(var->base_name()) ||
-        (seed_material_energy &&
-         var->base_name() == ccmat::total_material_energy::name())) {
+        var->base_name() == ccmat::total_material_energy::name()) {
       var_map[var->label()] = rc->GetVarPtr(var->label());
       // only get host mirrors of non-sparse fields since we'll deallocate all of them
       if (!var->IsSparse()) {
@@ -367,10 +364,9 @@ void BlockInitData::InitBlock(MeshBlock *pmb, ParameterInput *pin) {
   auto dirty_map = set_dirty_state(pmb, eos_host, elec_eos, eos_from_matid, var_map,
                                    var_mirror_map, mat_tied_mirror_vars, matids);
 
-  // face-centered magnetic field (also adds the magnetic energy to the total energy)
+  // face-centered magnetic field
   if (pin->GetOrAddBoolean("physics", "mhd", false)) {
-    init_magnetic_field(pmb, rc.get(),
-                        var_mirror_map.at(ccbulk::total_material_energy::name()));
+    init_magnetic_field(pmb, rc.get());
   }
 
   var_mirror_map.erase("does_not_exist");
@@ -381,15 +377,14 @@ void BlockInitData::InitBlock(MeshBlock *pmb, ParameterInput *pin) {
   }
   var_mirror_map.clear();
 
-  Multiphysics::FillInteriorBlockDerived(rc, apply_closure);
-
-  std::map<std::string, host_mirror_t> readonly_mirror_map;
-
-  for (auto v : var_mirror_map) {
-    // make sure the variable is in var_map.  it should be if it's a field that needs
-    // initialization
-    PARTHENON_REQUIRE(var_map.count(v.first) > 0, v.first + " is not in var_map");
-    var_map[v.first]->data.DeepCopy(v.second);
+  // close the initial state in PTE and set E_m from it
+  if (apply_closure) {
+    parthenon::BlockList_t block_list{rc->GetBlockSharedPointer()};
+    MeshData<Real> md("regions::closure", block_list, pmesh);
+    md.GetBlockData(0) = rc;
+    Multiphysics::FillInteriorFields(&md);
+    Closure::ApplyPTE(&md);
+    Multiphysics::PostCommsFillDerived(&md);
   }
 }
 
@@ -402,11 +397,8 @@ void BlockInitData::InitBlock(MeshBlock *pmb, ParameterInput *pin) {
 //!           f_b_bfield(self, pos, out): B sampled at face centers; only the normal
 //!             component of each face is used. Init throws unless the discrete div B
 //!             vanishes to round-off.
-//!         out has shape (n, 3). Without either method B = 0. The cell-centered magnetic
-//!         energy is added to the total energy host mirror E over the interior.
-template <typename host_mirror_t>
-void BlockInitData::init_magnetic_field(MeshBlock *pmb, MeshBlockData<Real> *rc,
-                                        host_mirror_t &E) {
+//!         out has shape (n, 3). Without either method B = 0.
+void BlockInitData::init_magnetic_field(MeshBlock *pmb, MeshBlockData<Real> *rc) {
   namespace ccbulk = cell_variables::cell_averaged::bulk;
   namespace ffbulk = face_variables::face_averaged::bulk;
   using TE = parthenon::TopologicalElement;
@@ -563,25 +555,6 @@ void BlockInitData::init_magnetic_field(MeshBlock *pmb, MeshBlockData<Real> *rc,
     }
   }
   bvar->data.DeepCopy(bh);
-
-  // add the magnetic energy of the cell-centered field to the total energy; the cell
-  // field is interpolated as in Hydro::FaceToCellB
-  const bool curvilinear = !parthenon::IsCoord<parthenon::UniformCartesian>();
-  block_loop<state>([&](const int k, const int j, const int i) {
-    Real b2 = 0.0;
-    for (int d = 0; d < 3; d++) {
-      const Real blo = bh(d, 0, 0, 0, k, j, i);
-      const Real bhi =
-          (d < ndim) ? bh(d, 0, 0, 0, k + (d == 2), j + (d == 1), i + (d == 0)) : blo;
-      Real whi = 0.5;
-      if (d == 0 && curvilinear) {
-        const Real xlo = coords->Xf<X1DIR>(i);
-        whi = (coords->Xc<X1DIR>(i) - xlo) / (coords->Xf<X1DIR>(i + 1) - xlo);
-      }
-      b2 += SQR((1.0 - whi) * blo + whi * bhi);
-    }
-    E(k, j, i) += 0.5 * b2;
-  });
 }
 
 //----------------------------------------------------------------------------------------

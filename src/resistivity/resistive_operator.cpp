@@ -161,8 +161,7 @@ void SetPoyntingFluxDir(MeshData<Real> *md, const PackIn_t &vin, const PackOut_t
                                   CellComponent<p, in_t>(coords, cm, pv, f - dd, dp));
           const Real b_q = 0.5 * (CellComponent<q, in_t>(coords, c, pv, f, dq) +
                                   CellComponent<q, in_t>(coords, cm, pv, f - dd, dq));
-          Real &flux =
-              vout.flux(b, Dir(d), ccbulk::total_material_energy(), c.k, c.j, c.i);
+          Real &flux = vout.flux(b, Dir(d), ccbulk::total_energy(), c.k, c.j, c.i);
           if constexpr (add) {
             flux += e_p * b_q - e_q * b_p;
           } else {
@@ -178,8 +177,8 @@ template <bool add, typename in_t>
 void SetPoyntingFlux(MeshData<Real> *md_in, MeshData<Real> *md_out) {
   using parthenon::PDOpt;
   auto vin = riot::MakePack<in_t>(md_in);
-  auto vout = riot::MakePack<ccbulk::total_material_energy>(
-      md_out, std::vector<int>{}, std::set<PDOpt>{PDOpt::WithFluxes});
+  auto vout = riot::MakePack<ccbulk::total_energy>(md_out, std::vector<int>{},
+                                                   std::set<PDOpt>{PDOpt::WithFluxes});
   auto veta = riot::MakePack<eebulk::Deta>(md_out);
   if (vin.GetNBlocks() == 0) return;
   const int ndim = md_in->GetMeshPointer()->ndim;
@@ -224,7 +223,7 @@ TaskStatus SetImplicitResistiveFluxes(MeshData<Real> *md_u, MeshData<Real> *md_b
 //! \brief Update the total energy with the divergence of the implicit Poynting flux
 TaskStatus UpdateResistiveEnergy(MeshData<Real> *md, const Real dt) {
   using parthenon::PDOpt;
-  using energy = ccbulk::total_material_energy;
+  using energy = ccbulk::total_energy;
   auto v =
       riot::MakePack<energy>(md, std::vector<int>{}, std::set<PDOpt>{PDOpt::WithFluxes});
   if (v.GetNBlocks() == 0) return TaskStatus::complete;

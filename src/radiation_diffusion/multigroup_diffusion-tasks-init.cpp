@@ -19,11 +19,11 @@
 #include <singularity-eos/eos/eos.hpp>
 #include <utils/constants.hpp>
 
+#include "closure/pte_closure.hpp"
 #include "diffusion_equation.hpp"
 #include "material_helpers.hpp"
 #include "microphysics/eos_riot.hpp"
 #include "microphysics/opacity_models.hpp"
-#include "microphysics/pte_closure.hpp"
 #include "multigroup_diffusion.hpp"
 #include "multiphysics/fill_shared_derived.hpp"
 #include "riot_utils/riot_loops.hpp"

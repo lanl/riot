@@ -262,7 +262,7 @@ parthenon::TaskCollection ResistiveStep(Mesh *pmesh, parthenon::SimTime &tm,
     auto &md_rhs = pmesh->mesh_data.Add("resistivity_rhs", md, {rbfield::name()});
     auto &md_flx = pmesh->mesh_data.AddShallow(
         "resistivity_fluxes", md_base,
-        {ffbulk::bfield::name(), ccbulk::total_material_energy::name()});
+        {ffbulk::bfield::name(), ccbulk::total_energy::name()});
     // The solver base container on the multigrid levels, which setup fills with the
     // restricted eta
     RiotUtils::AddMultigridSolverContainers(pmesh, i, "resistivity_base", base_fields);

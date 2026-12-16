@@ -17,9 +17,9 @@
 #include <parthenon/package.hpp>
 #include <ports-of-call/robust_utils.hpp>
 
+#include "closure/pte_closure.hpp"
 #include "microphysics/eos_riot.hpp"
 #include "microphysics/opacity_models.hpp"
-#include "microphysics/pte_closure.hpp"
 #include "polylog.hpp"
 #include "riot_utils/riot_loops.hpp"
 #include "variables.hpp"

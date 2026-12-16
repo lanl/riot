@@ -10,8 +10,8 @@
 // license in this material to reproduce, prepare derivative works, distribute copies to
 // the public, perform publicly and display publicly, and to permit others to do so.
 //========================================================================================
-#ifndef MICROPHYSICS_PTE_CLOSURE_HPP_
-#define MICROPHYSICS_PTE_CLOSURE_HPP_
+#ifndef CLOSURE_PTE_CLOSURE_HPP_
+#define CLOSURE_PTE_CLOSURE_HPP_
 // This file was made in part with generative AI.
 
 // singularity includes
@@ -30,8 +30,9 @@ using namespace parthenon::package::prelude;
 
 namespace Closure {
 
-void ApplyMixedCellClosure(MeshData<Real> *md, IndexDomain domain);
-void ApplyIdealGasClosure(MeshData<Real> *md, IndexDomain domain);
+// The PTE closure over the interior, before communication
+void ApplyMixedCellClosure(MeshData<Real> *md);
+void ApplyIdealGasClosure(MeshData<Real> *md);
 
 namespace closure_impl {
 using parthenon::ParArray1D;
@@ -68,4 +69,4 @@ struct LocalEosIndexer {
 } // namespace closure_impl
 } // namespace Closure
 
-#endif // MICROPHYSICS_PTE_CLOSURE_HPP_
+#endif // CLOSURE_PTE_CLOSURE_HPP_

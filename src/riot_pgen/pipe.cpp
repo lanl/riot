@@ -154,13 +154,14 @@ void PipeInnerX1(std::shared_ptr<MeshBlockData<Real>> &mbd, bool coarse) {
   using parthenon::MakePackDescriptor;
   namespace ccbulk = cell_variables::cell_averaged::bulk;
   namespace ccmat = cell_variables::cell_averaged::mat;
+  namespace cm = cell_variables::material_averaged;
   namespace ccrad = cell_variables::cell_averaged::rad;
   auto pmb = mbd->GetBlockPointer();
   const auto nb = IndexRange{0, 0};
 
   static auto desc =
       GetBoundaryPackDescriptorMap<ccmat::rho, ccmat::volume_fraction, ccbulk::velocity,
-                                   ccbulk::temperature, ccbulk::pressure>(mbd);
+                                   cm::temperature, cm::pressure>(mbd);
   auto v = desc[coarse].GetPack(mbd.get());
   const auto &coords = (coarse) ? pmb->pmr->GetCoarseCoords() : pmb->coords;
   if (v.GetMaxNumberOfVars() > 0) {
@@ -176,8 +177,8 @@ void PipeInnerX1(std::shared_ptr<MeshBlockData<Real>> &mbd, bool coarse) {
           v(0, ccbulk::velocity(0), k, j, i) = 0.0;
           v(0, ccbulk::velocity(1), k, j, i) = 0.0;
           v(0, ccbulk::velocity(2), k, j, i) = 0.0;
-          v(0, ccbulk::temperature(), k, j, i) = (inside) ? pp.temp_s : pp.temp_c;
-          v(0, ccbulk::pressure(), k, j, i) = (inside) ? pp.pres_s : pp.pres_co;
+          v(0, cm::temperature(0), k, j, i) = (inside) ? pp.temp_s : pp.temp_c;
+          v(0, cm::pressure(0), k, j, i) = (inside) ? pp.pres_s : pp.pres_co;
         });
   }
 
@@ -240,13 +241,14 @@ void PipeOuterX1(std::shared_ptr<MeshBlockData<Real>> &mbd, bool coarse) {
   using parthenon::MakePackDescriptor;
   namespace ccbulk = cell_variables::cell_averaged::bulk;
   namespace ccmat = cell_variables::cell_averaged::mat;
+  namespace cm = cell_variables::material_averaged;
   namespace ccrad = cell_variables::cell_averaged::rad;
   auto pmb = mbd->GetBlockPointer();
   const auto nb = IndexRange{0, 0};
 
   static auto desc =
       GetBoundaryPackDescriptorMap<ccmat::rho, ccmat::volume_fraction, ccbulk::velocity,
-                                   ccbulk::temperature, ccbulk::pressure>(mbd);
+                                   cm::temperature, cm::pressure>(mbd);
   auto v = desc[coarse].GetPack(mbd.get());
   const auto &coords = (coarse) ? pmb->pmr->GetCoarseCoords() : pmb->coords;
   if (v.GetMaxNumberOfVars() > 0) {
@@ -262,8 +264,8 @@ void PipeOuterX1(std::shared_ptr<MeshBlockData<Real>> &mbd, bool coarse) {
           v(0, ccbulk::velocity(0), k, j, i) = 0.0;
           v(0, ccbulk::velocity(1), k, j, i) = 0.0;
           v(0, ccbulk::velocity(2), k, j, i) = 0.0;
-          v(0, ccbulk::temperature(), k, j, i) = pp.temp_c;
-          v(0, ccbulk::pressure(), k, j, i) = (inside) ? pp.pres_co : pp.pres_ci;
+          v(0, cm::temperature(0), k, j, i) = pp.temp_c;
+          v(0, cm::pressure(0), k, j, i) = (inside) ? pp.pres_co : pp.pres_ci;
         });
   }
 

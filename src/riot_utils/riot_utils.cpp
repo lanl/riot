@@ -52,26 +52,6 @@ parthenon::TaskID AddDerivedTasks(parthenon::TaskList &tl, parthenon::TaskID dep
 }
 } // namespace
 
-parthenon::TaskCollection FixedFluidTasks(Mesh *pm, const std::string &state, Real dt,
-                                          FixedFluidTask update,
-                                          std::initializer_list<FixedFluidTask> sources) {
-  parthenon::TaskCollection tc;
-  const int num_partitions = pm->DefaultNumPartitions();
-  auto &region = tc.AddRegion(num_partitions);
-  for (int i = 0; i < num_partitions; ++i) {
-    auto &tl = region[i];
-    auto &md = GetOrAddPartition(pm, state, i);
-    parthenon::TaskID ready(0);
-    for (auto source : sources) {
-      ready = tl.AddTask(ready, source, md.get(), dt);
-    }
-    auto updated = tl.AddTask(ready, update, md.get(), dt);
-    // The fixed-fluid stage has already applied its closure.
-    AddDerivedTasks(tl, updated, md, md);
-  }
-  return tc;
-}
-
 //----------------------------------------------------------------------------------------
 //! \fn  void RiotUtils::ToUpper
 //! \brief
@@ -169,8 +149,9 @@ void AddMultigridSolverContainers(Mesh *pmesh, const int i, const std::string &l
 parthenon::TaskID
 AddOperatorSplitFinalizeTasks(parthenon::TaskList &tl, parthenon::TaskID dependency,
                               std::shared_ptr<MeshData<Real>> &md_derived,
-                              std::shared_ptr<MeshData<Real>> &md_comm) {
-  auto ready = Closure::AddPostSplitTask(tl, dependency, md_derived.get());
+                              std::shared_ptr<MeshData<Real>> &md_comm,
+                              Real relaxation_dt) {
+  auto ready = Closure::AddPostSplitTask(tl, dependency, md_derived.get(), relaxation_dt);
   return AddDerivedTasks(tl, ready, md_derived, md_comm);
 }
 

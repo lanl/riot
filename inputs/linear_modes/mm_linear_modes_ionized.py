@@ -37,7 +37,7 @@ def make_input():
             "c.c.bulk.momentum",
             "c.c.mat.rho",
             "c.c.bulk.temperature",
-            "c.c.bulk.total_material_energy",
+            "c.c.bulk.total_energy",
             "c.c.bulk.internal_energy",
             "c.c.bulk.electron_internal_energy",
             "c.c.bulk.electron_temperature",

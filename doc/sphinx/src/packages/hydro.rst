@@ -413,7 +413,7 @@ package registers the sparse fields for each material (Chapter :ref:`chap:mater
      - :math:`\rho\vec{v}`
      - 3
      - Cell, Independent, Intensive, Conserved, Vector, WithFluxes; bulk momentum.
-   * - ccbulk::total_material_energy
+   * - ccbulk::total_energy
      - :math:`E`
      - 1
      - Cell, Derived, Intensive, Conserved, WithFluxes. The MHD total includes magnetic energy.
@@ -424,11 +424,11 @@ package registers the sparse fields for each material (Chapter :ref:`chap:mater
    * - ccbulk::pressure
      - :math:`p`
      - 1
-     - Cell, Intensive, Derived, OneCopy, FillGhost; bulk pressure.
+     - Cell, Intensive, Derived, OneCopy; bulk pressure.
    * - ccbulk::temperature
      - :math:`T`
      - 1
-     - Cell, Intensive, Derived, OneCopy, FillGhost, ForceRemeshComm, Restart; temperature.
+     - Cell, Intensive, Derived, OneCopy, ForceRemeshComm, Restart; temperature.
    * - ccbulk::internal_energy
      - :math:`u`
      - 1

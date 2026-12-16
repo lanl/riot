@@ -34,8 +34,16 @@ Heaviside–Lorentz fields (so :math:`\nabla\!\times\!\vec{B} =
 \vec{J}_\mathrm{HL}/c` without displacement current).
 
 Each ``ccmat::total_material_energy`` contains internal energy and the
-material's share of kinetic energy. RIOT derives ``ccbulk::total_material_energy``
+material's share of kinetic energy. RIOT derives ``ccbulk::total_energy``
 by summing those energies and adding the cell's magnetic energy once.
+The energy budget keeps that magnetic energy as its own cell field
+``ccbulk::magnetic_energy``, so remeshing conserves the total
+:math:`\sum_m E_m + e_B` like any other cell data. The closure exchange sets
+:math:`e_B` to :math:`\tfrac12|\vec{B}|^2` each stage and gives the materials
+any difference, which is nonzero only after a remesh.
+Problem generators set the face field and :math:`E_m` without magnetic
+energy; the hydro package seeds :math:`e_B = \tfrac12|\vec{B}|^2` after
+initialization.
 PTE recovers the thermal energy directly from the material sum minus the
 bulk kinetic energy.
 
@@ -393,6 +401,10 @@ addition to those of Chapter :ref:`chap:hydro`. ``ffbulk`` is
      - :math:`\vec{B}`
      - 3
      - Cell, Intensive, Vector, Derived, OneCopy; cell-centered magnetic field.
+   * - ccbulk::magnetic_energy
+     - :math:`e_B`
+     - 1
+     - Cell, Independent, Intensive, Conserved, Restart; magnetic energy.
    * - ccbulk::divb
      - :math:`\nabla\!\cdot\!\vec{B}`
      - 1

@@ -18,6 +18,9 @@ set (SRC_LIST
 
   closure/closure.cpp
   closure/closure.hpp
+  closure/pte_closure.hpp
+  closure/pte_closure_general.cpp
+  closure/pte_closure_ideal.cpp
   closure/relaxation.cpp
   closure/relaxation.hpp
 
@@ -60,9 +63,6 @@ set (SRC_LIST
   microphysics/eos_riot.cpp
   microphysics/eos_riot.hpp
   microphysics/opacity_models.hpp
-  microphysics/pte_closure.hpp
-  microphysics/pte_closure_general.cpp
-  microphysics/pte_closure_ideal.cpp
   microphysics/strength_models.hpp
 
   mix/anon_fluxes.cpp
@@ -207,7 +207,7 @@ add_library(riotlib ${SRC_LIST})
 #   COMPILE_OPTIONS "-Rpass-analysis=kernel-resource-usage"
 # )
 # set_source_files_properties(
-#   microphysics/pte_closure_general.cpp
+#   closure/pte_closure_general.cpp
 #   PROPERTIES
 #   COMPILE_OPTIONS "-Rpass-analysis=kernel-resource-usage"
 # )

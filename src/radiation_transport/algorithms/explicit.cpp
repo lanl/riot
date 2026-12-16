@@ -29,11 +29,12 @@
 
 // Riot headers
 #include "closure/closure.hpp"
+#include "closure/deposit.hpp"
+#include "closure/pte_closure.hpp"
 #include "hydro/hydro.hpp"
 #include "materials/materials.hpp"
 #include "microphysics/eos_riot.hpp"
 #include "microphysics/opacity_models.hpp"
-#include "microphysics/pte_closure.hpp"
 #include "radiation_transport/algorithms/explicit.hpp"
 #include "radiation_transport/algorithms/radiation_bcs.hpp"
 #include "radiation_transport/algorithms/radiation_init.hpp"
@@ -785,6 +786,7 @@ TaskStatus ApplyRHS(MeshData<Real> *md, const Real dt) {
   const auto &eos =
       mat_pkg->Param<parthenon::ParArray1D<RiotEOS::EOS>>(coupled::eos_name);
   const auto &eos_map = mat_pkg->Param<parthenon::ParArray1D<int>>("d.EOS_from_matid");
+  const auto &nphase = mat_pkg->Param<parthenon::ParArray1D<int>>("d.nphase");
 
   // Packing
   namespace ccbulk = cell_variables::cell_averaged::bulk;
@@ -792,11 +794,11 @@ TaskStatus ApplyRHS(MeshData<Real> *md, const Real dt) {
   namespace cm = cell_variables::material_averaged;
   namespace ccrad = cell_variables::cell_averaged::rad;
   static auto desc = MakePackDescriptor<
-      ccmat::rho, cm::rho, temperature, internal_energy, ccbulk::total_material_energy,
+      ccmat::rho, cm::rho, temperature, internal_energy, ccbulk::velocity,
       cm::ionization_zbar, cm::lr_cache, cm::lT_cache, ccrad::aa, ccrad::ss, ccrad::s1,
       ccrad::s2, ccrad::s3, ccrad::intensity, ccrad::source, ccrad::material_temperature,
-      ccrad::rad_absorption, cm::specific_heat, ccmat::total_material_energy>(
-      resolved_pkgs.get());
+      ccrad::rad_absorption, cm::specific_heat, ccmat::total_material_energy,
+      cm::temperature>(resolved_pkgs.get());
   auto pack = desc.GetPack(md);
 
   const bool material_temperatures =
@@ -834,14 +836,31 @@ TaskStatus ApplyRHS(MeshData<Real> *md, const Real dt) {
           aa1 *= cdtsiga;
         }
 
-        // Compute new gas temperature
+        // Compute new gas temperature, from the temperatures and the matter energy of
+        // this substep
         std::array<Real, RiotLimits::MAX_MATERIALS> tmat;
         const bool restore_temperatures =
             material_temperatures && !affect_fluid && !fixed_temp_rhs;
-        if (restore_temperatures) {
+        if (material_temperatures) {
           for (int m = 0; m <= nmat1; ++m) {
             tmat[m] = pack(b, ccrad::material_temperature(m), k, j, i);
           }
+        }
+        Real ubase;
+        if constexpr (coupled::electrons) {
+          ubase = pack(b, internal_energy(), k, j, i);
+        } else {
+          // As the derived fill finds it from E_m
+          Real rho = 0.0, E = 0.0;
+          for (int m = 0; m <= nmat1; ++m) {
+            rho += std::max(pack(b, ccmat::rho(m), k, j, i), 0.0);
+            E += pack(b, ccmat::total_material_energy(m), k, j, i);
+          }
+          Real velocity_sq = 0.0;
+          for (int d = 0; d < 3; ++d)
+            velocity_sq += Kokkos::fma(pack(b, ccbulk::velocity(d), k, j, i),
+                                       pack(b, ccbulk::velocity(d), k, j, i), Real(0.0));
+          ubase = E - 0.5 * rho * velocity_sq;
         }
         bool success = fixed_temp_rhs;
         if (material_temperatures) {
@@ -849,10 +868,9 @@ TaskStatus ApplyRHS(MeshData<Real> *md, const Real dt) {
                                    verbose, tflr, root_utils, unit_utils, cdt, ngroups,
                                    fbnd, pack, nmat1, eos, eos_map, pack, b, k, j, i);
         } else {
-          success = success || AdvancedTemperature(
-                                   tadv, pack(b, internal_energy(), k, j, i), verbose,
-                                   tflr, root_utils, unit_utils, cdt, ngroups, fbnd, pack,
-                                   nmat1, eos, eos_map, pack, b, k, j, i);
+          success = success || AdvancedTemperature(tadv, ubase, verbose, tflr, root_utils,
+                                                   unit_utils, cdt, ngroups, fbnd, pack,
+                                                   nmat1, eos, eos_map, pack, b, k, j, i);
         }
         tadv = (success) ? tadv : tbase;
 
@@ -895,14 +913,34 @@ TaskStatus ApplyRHS(MeshData<Real> *md, const Real dt) {
             delta_er += er_old - er_new;
           }
 
-          // Feedback to the internal and total energy
+          // Feedback to the matter
           if (affect_fluid) {
             tbase = tadv; // overwritten upon PTE
-            pack(b, internal_energy(), k, j, i) += delta_er;
-            pack(b, ccbulk::total_material_energy(), k, j, i) += delta_er;
             if constexpr (coupled::electrons) {
+              pack(b, internal_energy(), k, j, i) += delta_er;
               RadiationShared::ShareElectronFeedback(eos, eos_map, delta_er, pack, b, k,
                                                      j, i);
+            } else {
+              // Into E_m, from the temperatures of this substep to the advanced ones.
+              // The first starts from the material temperatures, the next from the
+              // common temperature of the substep before.
+              std::array<int, RiotLimits::MAX_MATERIALS> map;
+              RiotEOS::FillEosMap<ccmat::rho>(pack, b, nmat1 + 1, eos_map, nphase, map);
+              Closure::DepositEnergy(
+                  delta_er, eos, map.data(), pack, b, k, j, i,
+                  [&](const int m) {
+                    return material_temperatures ? tmat[m]
+                                                 : pack(b, cm::temperature(m), k, j, i);
+                  },
+                  [&](const int m) {
+                    return material_temperatures
+                               ? pack(b, ccrad::material_temperature(m), k, j, i)
+                               : tadv;
+                  });
+              if (!material_temperatures) {
+                for (int m = 0; m <= nmat1; ++m)
+                  pack(b, cm::temperature(m), k, j, i) = tadv;
+              }
             }
           } else if (restore_temperatures) {
             for (int m = 0; m <= nmat1; ++m) {

@@ -462,10 +462,11 @@ void ComputeFreeElectronNumberDensity(MeshData<Real> *md) {
 } // ComputeFreeElectronNumberDensity
 
 namespace {
-// Calls SplitEnergyToMaterials in every interior cell of md, with the
-// electron and ion energies get(b, k, j, i) returns
+// Calls SplitEnergyToMaterials in every interior cell of md, with the electron and ion
+// energies get(b, k, j, i) returns, adding the shares to the E_m of target
 template <typename Get_t>
-TaskStatus SplitToMaterials(MeshData<Real> *md, const Get_t &get) {
+TaskStatus SplitToMaterials(MeshData<Real> *md, MeshData<Real> *target,
+                            const Get_t &get) {
   namespace ccbulk = cell_variables::cell_averaged::bulk;
   namespace ccmat = cell_variables::cell_averaged::mat;
   namespace cm = cell_variables::material_averaged;
@@ -476,9 +477,10 @@ TaskStatus SplitToMaterials(MeshData<Real> *md, const Get_t &get) {
       materials->Param<parthenon::ParArray1D<int>>("d.EOS_from_matid");
   const auto &nphase = materials->Param<parthenon::ParArray1D<int>>("d.nphase");
 
-  auto v = riot::MakePack<cm::rho, cm::lr_cache, cm::lT_cache, cm::ionization_zbar,
-                          cm::specific_heat, ccmat::rho, ccmat::total_material_energy,
-                          ccbulk::electron_temperature>(md);
+  auto v =
+      riot::MakePack<cm::rho, cm::lr_cache, cm::lT_cache, cm::ionization_zbar,
+                     cm::specific_heat, ccmat::rho, ccbulk::electron_temperature>(md);
+  auto vt = riot::MakePack<ccmat::total_material_energy>(target);
   const int nblocks = v.GetNBlocks();
   if (nblocks == 0) return TaskStatus::complete;
 
@@ -494,7 +496,9 @@ TaskStatus SplitToMaterials(MeshData<Real> *md, const Get_t &get) {
           RiotEOS::LambdaIndexerMulti<decltype(v)> lambda(v, b, k, j, i);
           const auto de = get(b, k, j, i);
           SplitEnergyToMaterials(electron_eos, eos_map, lambda, de.first, de.second, v, b,
-                                 k, j, i);
+                                 k, j, i, [&](const int m) -> Real & {
+                                   return vt(b, ccmat::total_material_energy(m), k, j, i);
+                                 });
         });
       });
   return TaskStatus::complete;
@@ -502,24 +506,16 @@ TaskStatus SplitToMaterials(MeshData<Real> *md, const Get_t &get) {
 } // namespace
 
 //----------------------------------------------------------------------------------------
-//! \fn  TaskStatus Ionization::AddSourcesToMaterials
-//! \brief Add beta dt times a package's dudt energy sources to E_m,
-//! after UpdateToNextStage.  The dudt ccbulk::electron_internal_energy goes to the
-//! electrons, and the rest of the dudt ccbulk::total_material_energy to the ions.
-TaskStatus AddSourcesToMaterials(MeshData<Real> *md, MeshData<Real> *src,
-                                 const Real beta_dt) {
+//! \fn  TaskStatus Ionization::AddElectronSourceToMaterials
+//! \brief Share the dudt electron energy among the dudt E_m by electron heat capacity.
+TaskStatus AddElectronSourceToMaterials(MeshData<Real> *md, MeshData<Real> *dudt) {
   namespace ccbulk = cell_variables::cell_averaged::bulk;
-  auto vs =
-      riot::MakePack<ccbulk::total_material_energy, ccbulk::electron_internal_energy>(
-          src);
-  if (md->NumBlocks() == 0) return TaskStatus::complete;
-  PARTHENON_REQUIRE(vs.GetNBlocks() == md->NumBlocks(),
-                    "AddSourcesToMaterials: source pack does not match the state");
+  auto vs = riot::MakePack<ccbulk::electron_internal_energy>(dudt);
+  if (vs.GetNBlocks() == 0) return TaskStatus::complete;
   return SplitToMaterials(
-      md, KOKKOS_LAMBDA(const int b, const int k, const int j, const int i) {
-        const Real de_e = beta_dt * vs(b, ccbulk::electron_internal_energy(), k, j, i);
-        const Real de = beta_dt * vs(b, ccbulk::total_material_energy(), k, j, i);
-        return Kokkos::pair<Real, Real>(de_e, de - de_e);
+      md, dudt, KOKKOS_LAMBDA(const int b, const int k, const int j, const int i) {
+        return Kokkos::pair<Real, Real>(
+            vs(b, ccbulk::electron_internal_energy(), k, j, i), 0.0);
       });
 }
 
@@ -531,7 +527,7 @@ TaskStatus AddElectronEnergyToMaterials(MeshData<Real> *md, const Real dt) {
   auto vs = riot::MakePack<ccbulk::laser_deposition>(md);
   if (vs.GetNBlocks() == 0) return TaskStatus::complete;
   return SplitToMaterials(
-      md, KOKKOS_LAMBDA(const int b, const int k, const int j, const int i) {
+      md, md, KOKKOS_LAMBDA(const int b, const int k, const int j, const int i) {
         return Kokkos::pair<Real, Real>(dt * vs(b, ccbulk::laser_deposition(), k, j, i),
                                         0.0);
       });
@@ -1509,9 +1505,9 @@ TaskStatus ComputePlasmaViscousFluxes(MeshData<Real> *md) {
 
   // Pack up fields
   std::set<parthenon::PDOpt> opts = {parthenon::PDOpt::WithFluxes};
-  auto vb = riot::MakePack<ccbulk::momentum, ccbulk::total_material_energy,
-                           ccbulk::face_velocity, ccbulk::strain_rate,
-                           ccbulk::ion_shear_viscosity>(md, std::vector<int>{}, opts);
+  auto vb = riot::MakePack<ccbulk::momentum, ccbulk::total_energy, ccbulk::face_velocity,
+                           ccbulk::strain_rate, ccbulk::ion_shear_viscosity>(
+      md, std::vector<int>{}, opts);
 
   // don't launch kernel if there are no blocks
   const int nblocks = vb.GetNBlocks();
@@ -1555,7 +1551,7 @@ TaskStatus ComputePlasmaViscousFluxes(MeshData<Real> *md) {
           Real &fmomxx = vb.flux(b, X1DIR, ccbulk::momentum(0), k, j, i);
           Real &fmomyx = vb.flux(b, X1DIR, ccbulk::momentum(1), k, j, i);
           Real &fmomzx = vb.flux(b, X1DIR, ccbulk::momentum(2), k, j, i);
-          Real &fEx = vb.flux(b, X1DIR, ccbulk::total_material_energy(), k, j, i);
+          Real &fEx = vb.flux(b, X1DIR, ccbulk::total_energy(), k, j, i);
 
           // stress tensor components (assuming no bulk viscosity)
           const Real sxx = 2.0 * eta * exx;
@@ -1605,7 +1601,7 @@ TaskStatus ComputePlasmaViscousFluxes(MeshData<Real> *md) {
             Real &fmomxy = vb.flux(b, X2DIR, ccbulk::momentum(0), k, j, i);
             Real &fmomyy = vb.flux(b, X2DIR, ccbulk::momentum(1), k, j, i);
             Real &fmomzy = vb.flux(b, X2DIR, ccbulk::momentum(2), k, j, i);
-            Real &fEy = vb.flux(b, X2DIR, ccbulk::total_material_energy(), k, j, i);
+            Real &fEy = vb.flux(b, X2DIR, ccbulk::total_energy(), k, j, i);
 
             // stress tensor components (assuming no bulk viscosity)
             const Real syy = 2.0 * eta * eyy;
@@ -1656,7 +1652,7 @@ TaskStatus ComputePlasmaViscousFluxes(MeshData<Real> *md) {
             Real &fmomxz = vb.flux(b, X3DIR, ccbulk::momentum(0), k, j, i);
             Real &fmomyz = vb.flux(b, X3DIR, ccbulk::momentum(1), k, j, i);
             Real &fmomzz = vb.flux(b, X3DIR, ccbulk::momentum(2), k, j, i);
-            Real &fEz = vb.flux(b, X3DIR, ccbulk::total_material_energy(), k, j, i);
+            Real &fEz = vb.flux(b, X3DIR, ccbulk::total_energy(), k, j, i);
 
             // stress tensor components (assuming no bulk viscosity)
             const Real szz = 2.0 * eta * ezz;

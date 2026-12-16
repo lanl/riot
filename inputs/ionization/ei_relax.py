@@ -46,7 +46,7 @@ def make_input():
             "c.c.mat.ionization_zbar",
             "c.c.bulk.pressure",
             "c.c.volume_fraction",
-            "c.c.bulk.total_material_energy",
+            "c.c.bulk.total_energy",
             "c.c.bulk.electron_internal_energy",
             "c.c.bulk.temperature",
             "c.c.bulk.electron_temperature",

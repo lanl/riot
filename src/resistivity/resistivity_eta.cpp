@@ -271,9 +271,9 @@ struct MaterialHeatShares {
 template <typename Conductivity>
 TaskStatus ImplicitMaterialHeating(MeshData<Real> *md, const Conductivity &model) {
   auto v = riot::MakePack<ccmat::total_material_energy, ccmat::volume_fraction,
-                          ccbulk::total_material_energy, ccbulk::bfield, ccmat::rho,
+                          ccbulk::total_energy, ccbulk::bfield, ccmat::rho,
                           ccbulk::electron_temperature, cm::temperature, cm::rho,
-                          cm::ionization_zbar>(md);
+                          cm::ionization_zbar, ccbulk::magnetic_energy>(md);
   if (v.GetNBlocks() == 0) return TaskStatus::complete;
   using lt = RiotUtils::LoopType<>;
   auto idx_space =
@@ -284,9 +284,12 @@ TaskStatus ImplicitMaterialHeating(MeshData<Real> *md, const Conductivity &model
         const MaterialHeatShares shares(model, v, b, nmat);
         RiotLoop::inner(idx_range, [&](const auto kji) {
           const Index3 c(idx_range.GetKJI(kji));
-          Real heat = v(b, ccbulk::total_material_energy(), c.k, c.j, c.i);
-          for (int d = 0; d < 3; ++d)
-            heat -= 0.5 * SQR(v(b, ccbulk::bfield(d), c.k, c.j, c.i));
+          // After the hydro stages, so the magnetic energy holds no remesh difference
+          const Real magnetic = 0.5 * (SQR(v(b, ccbulk::bfield(0), c.k, c.j, c.i)) +
+                                       SQR(v(b, ccbulk::bfield(1), c.k, c.j, c.i)) +
+                                       SQR(v(b, ccbulk::bfield(2), c.k, c.j, c.i)));
+          v(b, ccbulk::magnetic_energy(), c.k, c.j, c.i) = magnetic;
+          Real heat = v(b, ccbulk::total_energy(), c.k, c.j, c.i) - magnetic;
           for (int m = 0; m < nmat; ++m)
             heat -= v(b, ccmat::total_material_energy(m), c.k, c.j, c.i);
 

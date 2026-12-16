@@ -459,7 +459,7 @@ which RIOT populates from the PTE input parameters of
 Chapter :ref:`chap:materials`.
 
 RIOT drives all of this from ``Closure::ApplyMixedCellClosure``
-(``microphysics/pte_closure.cpp``). For each cell it gathers the
+(``closure/pte_closure_general.cpp``). For each cell it gathers the
 materials whose mass fraction exceeds a threshold, and, when more than
 one participates, calls ``PTESolverRhoT``; on failure it falls back to
 ``PTESolverFixedT`` and, if necessary, progressively drops the

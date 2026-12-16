@@ -20,7 +20,6 @@
 
 #include <Kokkos_Core.hpp>
 #include <parthenon/package.hpp>
-#include <singularity-utils/root-finding-1d/root_finding.hpp>
 #include <tasks/tasks.hpp>
 #include <time_integration/staged_integrator.hpp>
 
@@ -68,52 +67,11 @@ inline bool RelaxationMode(Mesh *pm) {
   return pm->packages.Get("closure")->Param<Mode>("mode") == Mode::relaxation;
 }
 
-//! \fn  Real Closure::ElectronShares
-//! \brief Solve for the common electron temperature and return it or T_fail.
-//! Share the energy residual by heat capacity so the shares sum to u_e.
-template <typename EosIndexer_t, typename LambdaIndexer_t>
-KOKKOS_INLINE_FUNCTION Real ElectronShares(const int n, const EosIndexer_t &eos_e,
-                                           const LambdaIndexer_t &lambda,
-                                           const Real *rhobar, const Real *alpha,
-                                           const Real u_e, const Real T_guess,
-                                           const Real T_fail, const Real tol, Real *s) {
-  using namespace RootFinding1D;
-  constexpr Real Tmin = 1e-50;
-  constexpr Real Tmax = 1e20;
-  auto f = [&](const Real T) {
-    Real usum = 0.0;
-    for (int m = 0; m < n; m++) {
-      usum += rhobar[m] * eos_e[m].InternalEnergyFromDensityTemperature(
-                              rhobar[m] / alpha[m], T, lambda[m]);
-    }
-    return usum;
-  };
-  const Real guess =
-      ((T_guess < Tmin) || (T_guess > Tmax)) ? 0.5 * (Tmin + Tmax) : T_guess;
-  Real T_e = guess;
-  if (regula_falsi(f, u_e, guess, Tmin, Tmax, tol, tol, T_e) == Status::FAIL)
-    T_e = T_fail;
+void ApplyPTE(MeshData<Real> *md);
 
-  MaterialArray c;
-  Real resid = u_e, csum = 0.0;
-  for (int m = 0; m < n; m++) {
-    const Real rho_m = rhobar[m] / alpha[m];
-    s[m] =
-        rhobar[m] * eos_e[m].InternalEnergyFromDensityTemperature(rho_m, T_e, lambda[m]);
-    c[m] = rhobar[m] * eos_e[m].SpecificHeatFromDensityTemperature(rho_m, T_e, lambda[m]);
-    resid -= s[m];
-    csum += c[m];
-  }
-  for (int m = 0; m < n; m++)
-    s[m] += resid * ((csum > 0.0) ? c[m] / csum : Real(1.0) / n);
-  return T_e;
-}
-
-// Apply the mixed-cell closure after a radiation solve.
-template <typename MaterialTemperature>
-void Apply(MeshData<Real> *md, IndexDomain domain);
-
-void ApplyPTE(MeshData<Real> *md, IndexDomain domain);
+//! \brief The material states from the conserved variables over the interior, before
+//! communication.
+void FillInteriorDerived(MeshData<Real> *md);
 
 //! \brief The low-storage Runge-Kutta stage seen by the exchange: the step dt, the
 //! register weights gam0 and gam1, the stage coefficient beta, and the step fractions at
@@ -146,15 +104,15 @@ KOKKOS_INLINE_FUNCTION Real StageWeight(const Real tau, const Stage &stage) {
   return Kokkos::fmin(Kokkos::fmax(w, Real(0.0)), Real(1.0));
 }
 
-parthenon::TaskCollection
-FixedFluidRelaxationTasks(Mesh *pm, Real dt,
-                          std::initializer_list<RiotUtils::FixedFluidTask> sources = {});
-
 TaskStatus Relax(MeshData<Real> *md, const Stage stage);
 
-//! \brief Check the split update and enforce any instantaneous constraint.
+//! \brief Check the split update and enforce any instantaneous constraint. relaxation_dt
+//! is the time to relax the materials over in this finalize. Leave it zero when the RK
+//! integrator already relaxes over the step, which is every operator-split step taken
+//! alongside hydro. Pass the step's dt only when no RK stage does (today, the fixed-fluid
+//! step).
 parthenon::TaskID AddPostSplitTask(parthenon::TaskList &tl, parthenon::TaskID dep,
-                                   MeshData<Real> *md);
+                                   MeshData<Real> *md, Real relaxation_dt = 0.0);
 
 //! \brief Write the material exchange sources from the stage state and fluxes.
 parthenon::TaskID AddExchangeSourceTasks(parthenon::TaskList &tl,
@@ -162,19 +120,6 @@ parthenon::TaskID AddExchangeSourceTasks(parthenon::TaskList &tl,
                                          MeshData<Real> *umd, MeshData<Real> *u0md,
                                          int partition, Real gam0, Real gam1,
                                          Real beta_dt);
-
-//! \brief Deposit the burn and laser energies into E_m after the stage update.
-parthenon::TaskID AddMaterialDepositTasks(parthenon::TaskList &tl,
-                                          parthenon::TaskID update, MeshData<Real> *umd,
-                                          MeshData<Real> *u0md, int partition,
-                                          Real beta_dt);
-
-// Seeds E_m of a block from the problem generator's material
-// fields, after the PTE closure unless <regions>/apply_closure = false
-void SeedState(MeshBlock *pmb, ParameterInput *pin);
-
-// Derived fields from the material state, after communication
-void PostCommsFillDerivedMaterial(MeshData<Real> *md);
 
 } // namespace Closure
 

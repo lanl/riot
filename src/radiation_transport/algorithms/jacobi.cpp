@@ -32,11 +32,12 @@
 
 // Riot headers
 #include "closure/closure.hpp"
+#include "closure/deposit.hpp"
+#include "closure/pte_closure.hpp"
 #include "hydro/hydro.hpp"
 #include "materials/materials.hpp"
 #include "microphysics/eos_riot.hpp"
 #include "microphysics/opacity_models.hpp"
-#include "microphysics/pte_closure.hpp"
 #include "radiation_transport/algorithms/jacobi.hpp"
 #include "radiation_transport/algorithms/radiation_bcs.hpp"
 #include "radiation_transport/algorithms/radiation_init.hpp"
@@ -1369,10 +1370,10 @@ TaskStatus JacobiFeedback(MeshData<Real> *rbase, MeshData<Real> *riter,
   static auto desc_s = MakePackDescriptor<ccr::source>(resolved_pkgs.get());
   using internal_energy = typename CoupledFields<temperature>::internal_energy;
   static auto desc_u =
-      MakePackDescriptor<internal_energy, ccbulk::total_material_energy, temperature,
-                         cm::rho, cm::specific_heat, cm::lr_cache, cm::lT_cache,
-                         cm::ionization_zbar, ccmat::rho, ccmat::total_material_energy>(
-          resolved_pkgs.get());
+      MakePackDescriptor<internal_energy, temperature, cm::rho, cm::specific_heat,
+                         cm::lr_cache, cm::lT_cache, cm::ionization_zbar, ccmat::rho,
+                         ccmat::total_material_energy, cm::temperature,
+                         ccr::material_temperature>(resolved_pkgs.get());
   auto vu = desc_u.GetPack(ubase);
   auto vg = desc_g.GetPack(rbase);
   auto vb = desc_i.GetPack(rbase);
@@ -1384,18 +1385,16 @@ TaskStatus JacobiFeedback(MeshData<Real> *rbase, MeshData<Real> *riter,
   // Angular flux indexing
   const auto NDIR = AngularFluxDirs();
 
-  RiotEOS::EOS_Array_t electron_eos;
-  parthenon::ParArray1D<int> eos_map;
-  if constexpr (CoupledFields<temperature>::electrons) {
-    auto &materials = pm->packages.Get("materials");
-    electron_eos = materials->Param<RiotEOS::EOS_Array_t>("d.d.electron_EOS");
-    eos_map = materials->Param<parthenon::ParArray1D<int>>("d.EOS_from_matid");
-  }
+  auto &materials = pm->packages.Get("materials");
+  const auto &eos =
+      materials->Param<RiotEOS::EOS_Array_t>(CoupledFields<temperature>::eos_name);
+  const auto &eos_map = materials->Param<parthenon::ParArray1D<int>>("d.EOS_from_matid");
+  const auto &nphase = materials->Param<parthenon::ParArray1D<int>>("d.nphase");
+  const bool separate_temperatures = Materials::SeparateTemperatures(pm);
   // In relaxation mode the radiation temperature is the advanced cell (or electron)
   // temperature. PTE recovers it in the closure from the old value, as on main.
   const bool relaxation = Closure::RelaxationMode(pm);
-  const bool common_temperature = relaxation &&
-                                  !CoupledFields<temperature>::electrons &&
+  const bool common_temperature = relaxation && !CoupledFields<temperature>::electrons &&
                                   !Materials::SeparateTemperatures(pm);
   // Compute feedback
   auto idx_space =
@@ -1407,10 +1406,8 @@ TaskStatus JacobiFeedback(MeshData<Real> *rbase, MeshData<Real> *riter,
         auto &coords = vg.GetCoordinates(b);
         const Real ivol = 0.5 * cdt / coords.CellVolume(k, j, i);
 
-        // Apply fluid feedback to the internal and total energy
-        Real &eint = vu(b, internal_energy(), k, j, i);
-        const Real eint_before = eint;
-        Real &etot = vu(b, ccbulk::total_material_energy(), k, j, i);
+        // The energy the matter gains
+        Real dE = 0.0;
         for (int gg = 0; gg < ngroups; ++gg) {
           Real er_old = 0.0;
           Real er_new = 0.0;
@@ -1488,17 +1485,31 @@ TaskStatus JacobiFeedback(MeshData<Real> *rbase, MeshData<Real> *riter,
             er_old += wght(aa) * (iib - df + (1.0 - g1p) * iio);
           }
 
-          eint += er_old - er_new;
-          etot += er_old - er_new;
+          dE += er_old - er_new;
         }
         if (common_temperature)
           vu(b, temperature(), k, j, i) = vg(b, ccr::temperature(), k, j, i);
-        [[maybe_unused]] auto &electron_eos_ = electron_eos;
+        [[maybe_unused]] auto &eos_ = eos;
         [[maybe_unused]] auto &eos_map_ = eos_map;
+        [[maybe_unused]] auto &nphase_ = nphase;
+        [[maybe_unused]] const bool separate_ = separate_temperatures;
         if constexpr (CoupledFields<temperature>::electrons) {
-          if (relaxation) vu(b, temperature(), k, j, i) = vg(b, ccr::temperature(), k, j, i);
-          RadiationShared::ShareElectronFeedback(electron_eos_, eos_map_,
-                                                 eint - eint_before, vu, b, k, j, i);
+          if (relaxation)
+            vu(b, temperature(), k, j, i) = vg(b, ccr::temperature(), k, j, i);
+          vu(b, internal_energy(), k, j, i) += dE;
+          RadiationShared::ShareElectronFeedback(eos_, eos_map_, dE, vu, b, k, j, i);
+        } else {
+          // Into E_m, from the temperatures before the solve to the advanced ones
+          std::array<int, RiotLimits::MAX_MATERIALS> map;
+          RiotEOS::FillEosMap<ccmat::rho>(vu, b, vu.GetSize(b, ccmat::rho()), eos_map_,
+                                          nphase_, map);
+          Closure::DepositEnergy(
+              dE, eos_, map.data(), vu, b, k, j, i,
+              [&](const int m) { return vu(b, cm::temperature(m), k, j, i); },
+              [&](const int m) {
+                return separate_ ? vu(b, ccr::material_temperature(m), k, j, i)
+                                 : vu(b, temperature(), k, j, i);
+              });
         }
       });
 

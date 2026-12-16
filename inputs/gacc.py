@@ -39,7 +39,7 @@ def make_input():
             "c.c.mat.rho",
             "c.c.mat.volume_fraction",
             "c.c.bulk.velocity",
-            "c.c.bulk.total_material_energy",
+            "c.c.bulk.total_energy",
             "c.c.bulk.rho",
             "c.c.bulk.pressure",
             "c.c.bulk.bulk_modulus",

@@ -183,7 +183,7 @@ void ProblemGenerator(MeshBlock *pmb, ParameterInput *pin) {
   // packing
   static auto desc =
       MakePackDescriptor<ccmat::rho, ccmat::internal_energy, ccmat::volume_fraction,
-                         ccbulk::total_material_energy, ccbulk::momentum,
+                         ccmat::total_material_energy, ccbulk::momentum,
                          // electrons
                          ccbulk::electron_internal_energy>(
           (pmb->resolved_packages).get());
@@ -227,9 +227,8 @@ void ProblemGenerator(MeshBlock *pmb, ParameterInput *pin) {
         v(0, ccbulk::momentum(1), k, j, i) =
             mx * dlw.cos_a2 * dlw.sin_a3 + my * dlw.cos_a3 - mz * dlw.sin_a2 * dlw.sin_a3;
         v(0, ccbulk::momentum(2), k, j, i) = mx * dlw.sin_a2 + mz * dlw.cos_a2;
-        v(0, ccbulk::total_material_energy(), k, j, i) =
-            dlw.p0 / dlw.gm1 + 0.5 * dlw.d0 * (dlw.v1_0) * (dlw.v1_0) +
-            dlw.amp * sn * dlw.rem[4][dlw.wave_flag];
+        const Real E_bulk = dlw.p0 / dlw.gm1 + 0.5 * dlw.d0 * (dlw.v1_0) * (dlw.v1_0) +
+                            dlw.amp * sn * dlw.rem[4][dlw.wave_flag];
 
         // set material quantities
         const Real drho = dlw.amp * sn * dlw.rem[0][dlw.wave_flag];
@@ -239,7 +238,7 @@ void ProblemGenerator(MeshBlock *pmb, ParameterInput *pin) {
                          SQR(v(0, ccbulk::momentum(1), k, j, i)) +
                          SQR(v(0, ccbulk::momentum(2), k, j, i))) /
                         rho_bulk;
-        const Real u_bulk = v(0, ccbulk::total_material_energy(), k, j, i) - KE;
+        const Real u_bulk = E_bulk - KE;
 
         // iprob==2 discontinous vfracs, iprob==3 uniform vfracs, iprob==4 smoothly
         // varying vfracs
@@ -257,9 +256,13 @@ void ProblemGenerator(MeshBlock *pmb, ParameterInput *pin) {
           v(0, ccmat::volume_fraction(1), k, j, i) = vfrac_1;
           v(0, ccmat::rho(0), k, j, i) = vfrac_0 * rho_bulk;
           v(0, ccmat::rho(1), k, j, i) = vfrac_1 * rho_bulk;
+          // Equal material densities, so the mass fractions are the volume fractions
+          v(0, ccmat::total_material_energy(0), k, j, i) = vfrac_0 * E_bulk;
+          v(0, ccmat::total_material_energy(1), k, j, i) = vfrac_1 * E_bulk;
         } else { // iprob==1, single material
           v(0, ccmat::volume_fraction(0), k, j, i) = 1.0;
           v(0, ccmat::rho(0), k, j, i) = rho_bulk;
+          v(0, ccmat::total_material_energy(0), k, j, i) = E_bulk;
         }
 
         // ionization correction
@@ -308,8 +311,7 @@ void UserWorkAfterLoop(Mesh *pmesh, ParameterInput *pin, parthenon::SimTime &tm)
   auto &md = pmesh->mesh_data.GetOrAdd("base", 0);
   if (md->NumBlocks() == 0) return;
   auto pmb = md->GetBlockData(0)->GetBlockPointer();
-  auto v = riot::MakePack<ccbulk::rho, ccbulk::momentum, ccbulk::total_material_energy>(
-      md.get());
+  auto v = riot::MakePack<ccbulk::rho, ccbulk::momentum, ccbulk::total_energy>(md.get());
 
   // indexing
   IndexRange ib = md->GetBoundsI(IndexDomain::interior);
@@ -352,7 +354,7 @@ void UserWorkAfterLoop(Mesh *pmesh, ParameterInput *pin, parthenon::SimTime &tm)
         const Real p0_num = v(b, ccbulk::momentum(0), k, j, i);
         const Real p1_num = v(b, ccbulk::momentum(1), k, j, i);
         const Real p2_num = v(b, ccbulk::momentum(2), k, j, i);
-        const Real eng_num = v(b, ccbulk::total_material_energy(), k, j, i);
+        const Real eng_num = v(b, ccbulk::total_energy(), k, j, i);
 
         // Compute errors
         rsum.my_array[0] += vol * fabs(rho_num - tdens);

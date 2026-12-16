@@ -406,7 +406,7 @@ documented in those chapters.
    * - ccmat::total_material_energy
      - :math:`E_m`
      - 1
-     - Same metadata as the volume fraction. Total energy density per material, with a component for each phase of a multiphase EOS.
+     - Same metadata as the volume fraction, without FillGhost. Total energy density per material, with a component for each phase of a multiphase EOS.
    * - ccmat::internal_energy
      - :math:`\bar\rho_m e_m`
      - 1
@@ -426,11 +426,11 @@ documented in those chapters.
    * - cm::temperature
      - :math:`T_m`
      - 1
-     - Cell, Sparse, Derived, OneCopy; material temperature.
+     - Cell, Sparse, Derived, OneCopy, FillGhost; material temperature.
    * - cm::pressure
      - :math:`p_m`
      - 1
-     - Cell, Sparse, Derived, OneCopy; material pressure.
+     - Cell, Sparse, Derived, OneCopy, FillGhost; material pressure.
    * - cm::bulk_modulus
      - :math:`B_m`
      - 1

@@ -26,10 +26,10 @@
 #include <pack/sparse_pack/sparse_pack.hpp>
 #include <parthenon/package.hpp>
 
+#include "closure/pte_closure.hpp"
 #include "hydro.hpp"
 #include "materials/materials.hpp"
 #include "microphysics/eos_riot.hpp"
-#include "microphysics/pte_closure.hpp"
 #include "microphysics/strength_models.hpp"
 #include "reconstruction/reconstruction.hpp"
 #include "riemann.hpp"
@@ -190,10 +190,9 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
   // Derived as the sum of E_m (and B^2/2), so the stage update skips it. Its flux, with
   // the Poynting flux in MHD, gives the work in the closure exchange source.
   m = Metadata({Metadata::Cell, Metadata::Derived, Metadata::Intensive,
-                Metadata::Conserved, Metadata::WithFluxes,
-                Metadata::GetOrAddFlag(riot::metadata::ClosureUpdate)});
+                Metadata::Conserved, Metadata::WithFluxes});
   m.Associate(ccbulk::internal_energy::name());
-  hydro->AddField<ccbulk::total_material_energy>(m);
+  hydro->AddField<ccbulk::total_energy>(m);
 
   // Bulk Momentum
   std::vector<int> vel_arr_size(1, 3);
@@ -209,14 +208,15 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
                vel_arr_size);
   hydro->AddField<ccbulk::velocity>(m);
 
-  // Bulk Temperature
+  // Bulk Temperature, the heat capacity weighted material temperature. Remesh and restart
+  // carry it as the guess of the temperature solves.
   m = Metadata({Metadata::Cell, Metadata::Intensive, Metadata::Derived, Metadata::OneCopy,
-                Metadata::FillGhost, Metadata::ForceRemeshComm, Metadata::Restart});
+                Metadata::ForceRemeshComm, Metadata::Restart});
   hydro->AddField<ccbulk::temperature>(m);
 
   // Bulk Pressure
-  m = Metadata({Metadata::Cell, Metadata::Intensive, Metadata::Derived, Metadata::OneCopy,
-                Metadata::FillGhost});
+  m = Metadata(
+      {Metadata::Cell, Metadata::Intensive, Metadata::Derived, Metadata::OneCopy});
   hydro->AddField<ccbulk::pressure>(m);
 
   // Bulk Volumetric Internal Energy and Bulk Modulus
@@ -291,6 +291,15 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
                  vel_arr_size);
     hydro->AddField<ccbulk::bfield>(m);
 
+    // Magnetic energy of the energy budget, so that the total sum E_m + e_B is remeshed
+    // conservatively. The closure exchange sets it each stage, without a flux, and gives
+    // E_m any difference from 1/2 |B|^2. Only its conservation matters on remesh.
+    m = Metadata({Metadata::Cell, Metadata::Independent, Metadata::Intensive,
+                  Metadata::Conserved, Metadata::Restart});
+    m.RegisterRefinementOps<parthenon::refinement_ops::ProlongatePiecewiseConstant,
+                            parthenon::refinement_ops::RestrictAverage>();
+    hydro->AddField<ccbulk::magnetic_energy>(m);
+
     // Divergence of B (diagnostic)
     m = Metadata({Metadata::Cell, Metadata::Derived, Metadata::OneCopy});
     hydro->AddField<ccbulk::divb>(m);
@@ -306,6 +315,9 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
         std::vector<int>{2});
     hydro->AddField<ffbulk::emf>(m);
   }
+
+  // Seed the magnetic energy after initialization
+  if (do_mhd) hydro->PostInitializationMesh = SeedMagneticEnergy;
 
   // Hydro Timestep
   hydro->EstimateTimestepMesh = EstimateTimestepMesh;

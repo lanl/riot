@@ -400,6 +400,28 @@ void CalculateDivBMesh(Mesh *pm, ParameterInput *pin, parthenon::SimTime &tm) {
 }
 
 //----------------------------------------------------------------------------------------
+//! \fn  void Hydro::SeedMagneticEnergy
+//! \brief Seed the magnetic energy of the energy budget, e_B = 1/2 |B|^2, from the
+//! cell-centered field of the initial fill. Initial problems only; restarts carry e_B.
+void SeedMagneticEnergy(Mesh *pm, ParameterInput *pin, MeshData<Real> *md) {
+  namespace ccbulk = cell_variables::cell_averaged::bulk;
+  auto v = riot::MakePack<ccbulk::bfield, ccbulk::magnetic_energy>(md);
+  if (v.GetNBlocks() == 0) return;
+  using lt = RiotUtils::LoopType<>;
+  auto idx_space =
+      lt::GetIndexSpace(IndexDomain::interior, 0, v.GetNBlocks(), md, TE::CC);
+  RiotLoop::outer(
+      idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
+        auto pv = RiotLoop::make_pack_view(idx_range, v);
+        RiotLoop::inner(idx_range, [&](const auto kji) {
+          pv(ccbulk::magnetic_energy(), kji) =
+              0.5 * (SQR(pv(ccbulk::bfield(0), kji)) + SQR(pv(ccbulk::bfield(1), kji)) +
+                     SQR(pv(ccbulk::bfield(2), kji)));
+        });
+      });
+}
+
+//----------------------------------------------------------------------------------------
 //! \fn  Real Hydro::total_magnetic_energy
 //! \brief History output: volume-integrated magnetic energy B^2/2 (cell-centered field).
 Real total_magnetic_energy(MeshData<Real> *md) {

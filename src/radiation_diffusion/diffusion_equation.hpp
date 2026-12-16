@@ -18,8 +18,8 @@
 #include <singularity-eos/eos/eos.hpp>
 #include <utils/constants.hpp>
 
+#include "closure/pte_closure.hpp"
 #include "microphysics/eos_riot.hpp"
-#include "microphysics/pte_closure.hpp"
 #include "riot_utils/riot_loops.hpp"
 #include "variables.hpp"
 

@@ -25,15 +25,11 @@ using namespace parthenon::package::prelude;
 namespace Multiphysics {
 
 void PostCommsFillDerived(MeshData<Real> *rc);
-void PostCommsFillDerivedBulk(MeshData<Real> *md);
 void FillInteriorDerived(MeshData<Real> *rc);
-void FillInteriorDerivedFromBulk(MeshData<Real> *md);
-void FillInteriorBlockDerived(std::shared_ptr<MeshBlockData<Real>> pmbd,
-                              bool apply_closure = true);
+void FillInteriorFields(MeshData<Real> *md);
 
-// Helpers shared by the post-comms fills of both state representations (the bulk state of
-// pte mode, PostCommsFillDerivedBulk, and the material state of relaxation mode,
-// Closure::PostCommsFillDerivedMaterial)
+// Helpers shared by the state fills (PostCommsFillDerived and
+// Closure::FillMaterialStates)
 namespace derived {
 
 //----------------------------------------------------------------------------------------

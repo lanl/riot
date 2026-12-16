@@ -88,7 +88,7 @@ void ProblemGenerator(MeshBlock *pmb, ParameterInput *pin) {
   auto resolved_pkgs = pmb->resolved_packages;
   static auto desc =
       riot::MakePackDescriptor<ccmat::rho, ccmat::internal_energy, ccmat::volume_fraction,
-                               ccbulk::total_material_energy, ccbulk::momentum>(
+                               ccmat::total_material_energy, ccbulk::momentum>(
           resolved_pkgs.get(), {0, 1});
   auto v = riot::GetPack(desc, rc.get());
 
@@ -114,18 +114,17 @@ void ProblemGenerator(MeshBlock *pmb, ParameterInput *pin) {
       "ProblemGenerator::kh", kb.s, kb.e, jb.s, jb.e, ib.s, ib.e,
       KOKKOS_LAMBDA(const int k, const int j, const int i) {
         const Real x = coords.Xc<X1DIR>(i);
-        v(0, ccbulk::total_material_energy(), k, j, i) = 0.0;
         if (include_left_mat) {
           v(0, ccmat::rho(0), k, j, i) = x < shock_x ? rho_shock : vfrac(k, j, i) * rhol;
           v(0, ccmat::volume_fraction(0), k, j, i) = vfrac(k, j, i);
-          v(0, ccbulk::total_material_energy(), k, j, i) =
+          v(0, ccmat::total_material_energy(0), k, j, i) =
               x < shock_x ? rho_shock * (cvl * Tshock + 0.5 * vshock * vshock)
                           : vfrac(k, j, i) * rhol * cvl * Tl;
         }
         if (include_right_mat) {
           v(0, ccmat::rho(include_left_mat), k, j, i) = (1.0 - vfrac(k, j, i)) * rhor;
           v(0, ccmat::volume_fraction(include_left_mat), k, j, i) = 1.0 - vfrac(k, j, i);
-          v(0, ccbulk::total_material_energy(), k, j, i) +=
+          v(0, ccmat::total_material_energy(include_left_mat), k, j, i) =
               (1.0 - vfrac(k, j, i)) * rhor * cvr * Tr;
         }
         v(0, ccbulk::momentum(0), k, j, i) = x < shock_x ? rho_shock * vshock : 0.0;

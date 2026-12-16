@@ -145,18 +145,14 @@ Packages_t RiotDriver::ProcessPackages(std::unique_ptr<ParameterInput> &pin) {
   }
   if (do_resistivity) PARTHENON_REQUIRE(do_mhd, "Resistivity requires MHD.");
 
-  // Select RK fields once. Kinematic tests transport tracers without stage sources.
-  const auto closure_update = Metadata::GetOrAddFlag(metadata::ClosureUpdate);
-  Metadata::FlagCollection fluxes(Metadata::Cell, Metadata::WithFluxes);
-  fluxes.Exclude(Metadata::Flux, closure_update);
-  Metadata::FlagCollection sources;
-  if (kinematic_advection) {
-    fluxes.TakeIntersection(MetadataKinematicAdvected);
-  } else {
-    sources.Exclude(closure_update);
-  }
+  // Select RK fields once. Derived fields, such as the bulk energy, are not integrated.
+  // Kinematic tests transport tracers without stage sources.
+  Metadata::FlagCollection fluxes(Metadata::Cell, Metadata::WithFluxes,
+                                  Metadata::Independent);
+  fluxes.Exclude(Metadata::Flux);
+  if (kinematic_advection) fluxes.TakeIntersection(MetadataKinematicAdvected);
   riot->AddParam("stage_fluxes", fluxes);
-  riot->AddParam("stage_sources", sources);
+  riot->AddParam("stage_sources", !kinematic_advection);
 
   // add options to params
   riot->AddParam("do_hydro", do_hydro);

@@ -62,28 +62,12 @@ ShareElectronFeedback(const RiotEOS::EOS_Array_t &eos,
 }
 
 //----------------------------------------------------------------------------------------
-//! \brief Finish a radiation update before the next operator or subcycle.
-//! Electron feedback already updated the material energies. Otherwise Apply uses
-//! the updated bulk internal energy directly for PTE or deposits it into E_m.
+//! \brief Finish a radiation update before the next operator or subcycle. The feedback
+//! has deposited into E_m. The derived fill follows.
 template <class temperature>
 void AddFluidFeedbackTasks(parthenon::TaskList &tl, parthenon::TaskID feedback,
                            std::shared_ptr<MeshData<Real>> &md) {
-  if constexpr (CoupledFields<temperature>::electrons) {
-    RiotUtils::AddOperatorSplitFinalizeTasks(tl, feedback, md, md);
-  } else {
-    auto applied = tl.AddTask(
-        feedback,
-        [](MeshData<Real> *state) {
-          Closure::Apply<cell_variables::cell_averaged::rad::material_temperature>(
-              state, IndexDomain::interior);
-          return TaskStatus::complete;
-        },
-        md.get());
-    auto ready = Closure::AddPostSplitTask(tl, applied, md.get());
-    auto bc = parthenon::AddBoundaryExchangeTasks<parthenon::BoundaryType::any>(
-        ready, tl, md, md->GetMeshPointer()->multilevel);
-    tl.AddTask(bc, parthenon::Update::FillDerived<MeshData<Real>>, md.get());
-  }
+  RiotUtils::AddOperatorSplitFinalizeTasks(tl, feedback, md, md);
 }
 
 //----------------------------------------------------------------------------------------

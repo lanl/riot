@@ -183,12 +183,14 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin,
   m.SetSparseThresholds(1.e-30, 1.e-32, 0.0);
   auto ccmat_rho = SparsePool::Make<ccmat::rho>(m, control_field);
 
-  // Material energy and volume, with the closure exchange as a stage source
+  // Material energy and volume, with the closure exchange as a stage source. Ghost
+  // energies come from the communicated temperatures.
   m = Metadata({Metadata::Cell, Metadata::Independent, Metadata::Intensive,
-                Metadata::Conserved, Metadata::Sparse, Metadata::FillGhost,
-                Metadata::WithFluxes, Metadata::Restart});
+                Metadata::Conserved, Metadata::Sparse, Metadata::WithFluxes,
+                Metadata::Restart});
   m.SetSparseThresholds(0.0, 0.0, 0.0);
   auto ccmat_energy = SparsePool::Make<ccmat::total_material_energy>(m, control_field);
+  m.Set(Metadata::FillGhost);
   // In divergence-free kinematic tests the volume guess is a passive tracer.
   m.Set(MetadataKinematicAdvected);
   auto ccmat_volume_fraction = SparsePool::Make<ccmat::volume_fraction>(m, control_field);
@@ -204,11 +206,16 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin,
   auto cm_sie = SparsePool::Make<cm::sie>(m, control_field);
   auto cm_internal_energy = SparsePool::Make<cm::internal_energy>(m, control_field);
 
-  // Material Temperature, Pressure, Bulk Modulus, and Specific Heat
-  m = Metadata({Metadata::Cell, Metadata::Sparse, Metadata::Derived, Metadata::OneCopy});
+  // Material Temperature and (ion) Pressure, communicated to rebuild the ghost states
+  m = Metadata({Metadata::Cell, Metadata::Sparse, Metadata::Derived, Metadata::OneCopy,
+                Metadata::FillGhost});
   m.SetSparseThresholds(0.0, 0.0, 0.0);
   auto cm_temperature = SparsePool::Make<cm::temperature>(m, control_field);
   auto cm_pressure = SparsePool::Make<cm::pressure>(m, control_field);
+
+  // Material Bulk Modulus and Specific Heat
+  m = Metadata({Metadata::Cell, Metadata::Sparse, Metadata::Derived, Metadata::OneCopy});
+  m.SetSparseThresholds(0.0, 0.0, 0.0);
   auto cm_bulk_modulus = SparsePool::Make<cm::bulk_modulus>(m, control_field);
   auto cm_cv = SparsePool::Make<cm::specific_heat>(m, control_field);
 

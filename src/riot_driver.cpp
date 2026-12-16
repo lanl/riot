@@ -173,7 +173,6 @@ TaskListStatus RiotDriver::Step() {
 // descriptors are common to all stages and partitions, including after remeshing.
 void RiotDriver::SelectStageFields() {
   const auto &fluxes = riot_pkg->Param<Metadata::FlagCollection>("stage_fluxes");
-  const auto &sources = riot_pkg->Param<Metadata::FlagCollection>("stage_sources");
 
   // One group preserves Parthenon's field order for the cell_delta sum.
   auto stage_field = [&](int, const parthenon::VarID &, const Metadata &md) {
@@ -183,27 +182,25 @@ void RiotDriver::SelectStageFields() {
       pmesh->resolved_packages.get(), std::vector<std::string>{"stage"}, stage_field,
       {parthenon::PDOpt::WithFluxes}));
 
-  if (sources.Empty()) return;
+  if (!riot_pkg->Param<bool>("stage_sources")) return;
   namespace ccbulk = cell_variables::cell_averaged::bulk;
   const auto &fields = *pmesh->resolved_packages;
   for (const auto &[label, pkg] : pmesh->packages.AllPackagesWithSubMeshData("dudt")) {
     std::vector<parthenon::Uid_t> ids;
     for (auto uid : pkg->GetAllMeshDataSubsets().at("dudt").GetUids()) {
       const auto &id = fields.GetFieldVarID(uid);
-      // Burn and laser use the bulk field as a temporary deposition rate.
+      // Burn uses the bulk field as a temporary deposition rate for its products.
       // Only the resulting material increments enter the energy update. The bulk
       // energy is derived from the E_m, so any other bulk energy source would be lost.
-      if (id.base_name == ccbulk::total_material_energy::name()) {
-        PARTHENON_REQUIRE_THROWS(label == "TNBurn" || label == "laser",
+      if (id.base_name == ccbulk::total_energy::name()) {
+        PARTHENON_REQUIRE_THROWS(label == "TNBurn",
                                  "Package " + label +
                                      " sources the bulk energy, which is derived from "
                                      "the material energies; source "
                                      "c.c.mat.total_material_energy instead");
         continue;
       }
-      if (parthenon::MetadataUtils::MatchFlags(sources, fields.GetFieldMetadata(id))) {
-        ids.push_back(uid);
-      }
+      ids.push_back(uid);
     }
     if (!ids.empty()) {
       stage_sources.emplace_back(pkg.get(), parthenon::MakePackDescriptor(pmesh, ids));
@@ -219,20 +216,21 @@ TaskCollection RiotDriver::RiotStepTasks() {
   // Return empty TaskCollection if hydro disabled
   if (!(do_hydro)) return tc;
 
+  // Without hydro, the step is the laser deposit and the material exchange over dt
   if (fixed_fluid) {
+    if (!do_lasers && !Closure::RelaxationMode(pmesh)) return tc;
     const Real dt = integrator->dt;
-    if (Closure::RelaxationMode(pmesh)) {
+    const int num_partitions = pmesh->DefaultNumPartitions();
+    auto &region = tc.AddRegion(num_partitions);
+    for (int i = 0; i < num_partitions; i++) {
+      auto &tl = region[i];
+      auto &md = RiotUtils::GetOrAddPartition(pmesh, container_names::u0, i);
+      TaskID ready(0);
       if (do_lasers) {
-        return Closure::FixedFluidRelaxationTasks(
-            pmesh, dt,
-            {Laser::UpdateMatEnergy, Ionization::AddElectronEnergyToMaterials});
+        ready = tl.AddTask(ready, Laser::UpdateMatEnergy, md.get(), dt);
+        ready = tl.AddTask(ready, Ionization::AddElectronEnergyToMaterials, md.get(), dt);
       }
-      return Closure::FixedFluidRelaxationTasks(pmesh, dt);
-    }
-    if (do_lasers) {
-      return RiotUtils::FixedFluidTasks(pmesh, "base", dt,
-                                        Ionization::AddElectronEnergyToMaterials,
-                                        {Laser::UpdateMatEnergy});
+      RiotUtils::AddOperatorSplitFinalizeTasks(tl, ready, md, md, /*relaxation_dt=*/dt);
     }
     return tc;
   }
@@ -408,8 +406,14 @@ TaskCollection RiotDriver::RiotStepTasks() {
       auto update =
           tl.AddTask(before_update, sparse_update::UpdateToNextStage, mu0.get(),
                      mu1.get(), gam0, gam1, beta * dt, &*stage_fields, dudt_args);
-      auto update_mat = Closure::AddMaterialDepositTasks(tl, update, mu0.get(), mu1.get(),
-                                                         i, beta * dt);
+      // Deposit the burn product energy, which depends on the updated masses
+      auto update_mat = update;
+      if (do_tn) {
+        update_mat =
+            tl.AddTask(update, TNBurn::AddReactionEnergy, mu0.get(),
+                       RiotUtils::GetOrAddSubsetPartition(pmesh, tn_pkg, "dudt", i).get(),
+                       beta * dt);
+      }
 
       // Set maximum signal speeds
       // NOTE(@pdmullen): This task goes away if we permit Metadata::FillGhost for

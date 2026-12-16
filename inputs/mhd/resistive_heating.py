@@ -61,7 +61,7 @@ def make_input():
         variables=[
             "c.c.bulk.bfield",
             "c.c.bulk.internal_energy",
-            "c.c.bulk.total_material_energy",
+            "c.c.bulk.total_energy",
         ],
         file_type="hdf5",
         dt=args.tlim,

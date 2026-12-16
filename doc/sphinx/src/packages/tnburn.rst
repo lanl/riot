@@ -8,7 +8,7 @@ The ``tnburn`` package models thermonuclear (fusion) reactions. It evaluates tem
 Governing Equations
 -------------------
 
-Burn in RIOT is *per-material*: reactions take place among the isotopes of a single material :math:`m`, driven by that material’s own isotope densities and phase/volume fractions. The isotope inventory is carried per material (the sparse field ``ccmat::iso``), and the reactions modify per-material cell-volume-averaged densities that then aggregate to the bulk density as in Section :ref:`sec:permat-bulk`. The released energy, by contrast, is deposited directly into the bulk energy equation.
+Burn in RIOT is *per-material*: reactions take place among the isotopes of a single material :math:`m`, driven by that material’s own isotope densities and phase/volume fractions. The isotope inventory is carried per material (the sparse field ``ccmat::iso``), and the reactions modify per-material cell-volume-averaged densities that then aggregate to the bulk density as in Section :ref:`sec:permat-bulk`. The released energy is deposited into the material energies.
 
 Reaction Rate
 ~~~~~~~~~~~~~
