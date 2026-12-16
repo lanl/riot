@@ -40,8 +40,11 @@ class Fake2D:
 
     def __init__(self):
         self.info = DumpInfo(
-            self.path, (self.path,), (VariableInfo("f", (2, 2, 2), ()),),
-            PlotDimension.TWO_D, 0.5,
+            self.path,
+            (self.path,),
+            (VariableInfo("f", (2, 2, 2), ()),),
+            PlotDimension.TWO_D,
+            0.5,
         )
         self._x = np.array([[0.5, 1.5], [2.5, 3.5]])
         self._y = np.array([[0.5, 1.5], [0.5, 1.5]])
@@ -59,9 +62,7 @@ class Fake2D:
 
     def select_blocks(self, selection):
         # value = 10 * x + y at cell centers, arrays are (ny, nx)
-        return tuple(
-            10.0 * self._x[b][None, :] + self._y[b][:, None] for b in range(2)
-        )
+        return tuple(10.0 * self._x[b][None, :] + self._y[b][:, None] for b in range(2))
 
     def plane_edges(self, selection):
         return tuple(zip(self.coordinate_edges(0), self.coordinate_edges(1)))

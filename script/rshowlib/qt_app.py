@@ -537,7 +537,9 @@ class ResultsViewerWidget(QWidget):
         self.lineout_direction = QComboBox()
         self.lineout_direction.addItem("Along x", "x")
         self.lineout_direction.addItem("Along y", "y")
-        self.lineout_direction.currentIndexChanged.connect(self._lineout_direction_changed)
+        self.lineout_direction.currentIndexChanged.connect(
+            self._lineout_direction_changed
+        )
         lineout_layout.addRow("Direction", self.lineout_direction)
         self.lineout_axis_label = QLabel("Position")
         self.lineout_slider = QSlider(Qt.Orientation.Horizontal)
@@ -564,7 +566,12 @@ class ResultsViewerWidget(QWidget):
         reflect_layout = QGridLayout(self.reflect_group)
         self.reflect_boxes: Dict[str, QCheckBox] = {}
         for index, (name, label) in enumerate(
-            (("x_min", "x min"), ("x_max", "x max"), ("y_min", "y min"), ("y_max", "y max"))
+            (
+                ("x_min", "x min"),
+                ("x_max", "x max"),
+                ("y_min", "y min"),
+                ("y_max", "y max"),
+            )
         ):
             box = QCheckBox(label)
             box.toggled.connect(self._reflection_changed)
@@ -779,7 +786,11 @@ class ResultsViewerWidget(QWidget):
             float(self._settings.value(self._setting("fontScale"), 100.0))
         )
         stored_text = normalize_text_rendering(
-            str(self._settings.value(self._setting("textRendering"), DEFAULT_TEXT_RENDERING))
+            str(
+                self._settings.value(
+                    self._setting("textRendering"), DEFAULT_TEXT_RENDERING
+                )
+            )
         )
         self.text_rendering.setCurrentIndex(
             max(self.text_rendering.findData(stored_text), 0)
@@ -923,7 +934,9 @@ class ResultsViewerWidget(QWidget):
             )
             if self._playing and self._viewer is not None:
                 # Read the following frame on a worker thread while this one renders.
-                self._viewer.prefetch(self._viewer.next_path(loop=self.loop.isChecked()))
+                self._viewer.prefetch(
+                    self._viewer.next_path(loop=self.loop.isChecked())
+                )
             self._suspended_path = None
             self._suspended_signature = None
             # The dump is now open in the viewer, so the controls must be brought in
@@ -1106,7 +1119,11 @@ class ResultsViewerWidget(QWidget):
 
     @Slot(bool)
     def _comparison_enabled_changed(self, enabled: bool) -> None:
-        if self._updating or self._viewer is None or self._viewer.comparison_info is None:
+        if (
+            self._updating
+            or self._viewer is None
+            or self._viewer.comparison_info is None
+        ):
             return
         try:
             self._set_comparison_mode()
@@ -1449,7 +1466,9 @@ class ResultsViewerWidget(QWidget):
             self._lineout_slider_minimum = state.minimum
             self._lineout_slider_maximum = state.maximum
             extent = state.maximum - state.minimum
-            fraction = 0.0 if extent <= 0.0 else (state.spec.position - state.minimum) / extent
+            fraction = (
+                0.0 if extent <= 0.0 else (state.spec.position - state.minimum) / extent
+            )
             self.lineout_slider.setValue(
                 round(max(0.0, min(1.0, fraction)) * SLICE_SLIDER_STEPS)
             )
@@ -1955,7 +1974,9 @@ class ResultsViewerWidget(QWidget):
             )
             return
         if not math.isfinite(self.fps.value()) or self.fps.value() <= 0:
-            self._show_error("Export movie", ValueError("FPS must be a positive number"))
+            self._show_error(
+                "Export movie", ValueError("FPS must be a positive number")
+            )
             return
         if not isinstance(filename, str) or not filename:
             filename, _ = QFileDialog.getSaveFileName(

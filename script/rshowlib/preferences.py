@@ -37,7 +37,9 @@ class Preferences:
     FILENAME = "preferences.json"
 
     def __init__(self, path: Optional[Path] = None) -> None:
-        self.path = Path(path) if path is not None else preferences_directory() / self.FILENAME
+        self.path = (
+            Path(path) if path is not None else preferences_directory() / self.FILENAME
+        )
         self._values: Dict[str, Any] = self._load()
 
     def _load(self) -> Dict[str, Any]:

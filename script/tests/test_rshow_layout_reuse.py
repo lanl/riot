@@ -79,11 +79,18 @@ class LayoutSignatureTests(unittest.TestCase):
 
 class FontScaleTests(unittest.TestCase):
     def context(self, scale, publication=False):
-        from rshowlib import FieldSelection, PlotRequest, PlotStyle, publication_appearance
+        from rshowlib import (
+            FieldSelection,
+            PlotRequest,
+            PlotStyle,
+            publication_appearance,
+        )
 
         style = PlotStyle(
             font_scale=scale,
-            appearance=publication_appearance() if publication else PlotStyle().appearance,
+            appearance=(
+                publication_appearance() if publication else PlotStyle().appearance
+            ),
         )
         return RshowRenderer()._context(
             PlotRequest(FieldSelection("f"), style=style), (800, 600)
@@ -103,8 +110,10 @@ class FontScaleTests(unittest.TestCase):
                     "colorbar_tick_size",
                 ):
                     expected = getattr(base, name) * scale
-                    if not publication and name.endswith("tick_label_size") or (
-                        not publication and name == "colorbar_tick_size"
+                    if (
+                        not publication
+                        and name.endswith("tick_label_size")
+                        or (not publication and name == "colorbar_tick_size")
                     ):
                         # derived sizes subtract one point from the font size
                         expected = max(base.font_size * scale - 1.0, 1.0)

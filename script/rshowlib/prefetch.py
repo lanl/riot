@@ -82,7 +82,10 @@ class DumpPrefetcher:
             self._executor = ThreadPoolExecutor(
                 max_workers=1, thread_name_prefix="rshow-prefetch"
             )
-        self._pending = (path, self._executor.submit(self._load, path, tuple(selections)))
+        self._pending = (
+            path,
+            self._executor.submit(self._load, path, tuple(selections)),
+        )
 
     def take(self, path: Path) -> DumpDataset | None:
         """Return the prefetched dataset for ``path`` or ``None`` (never raises)."""

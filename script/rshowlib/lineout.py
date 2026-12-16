@@ -72,8 +72,14 @@ def reflect_blocks(blocks, edges, reflection: Reflection):
     if not reflection.any or not edges:
         return blocks, edges
     bounds = {
-        0: (min(float(pair[0][0]) for pair in edges), max(float(pair[0][-1]) for pair in edges)),
-        1: (min(float(pair[1][0]) for pair in edges), max(float(pair[1][-1]) for pair in edges)),
+        0: (
+            min(float(pair[0][0]) for pair in edges),
+            max(float(pair[0][-1]) for pair in edges),
+        ),
+        1: (
+            min(float(pair[1][0]) for pair in edges),
+            max(float(pair[1][-1]) for pair in edges),
+        ),
     }
     out_blocks, out_edges = list(blocks), list(edges)
     for x_mode in _transforms(reflection.x_min, reflection.x_max):
@@ -120,7 +126,9 @@ class LineoutView:
     the line are appended so the plot continues across the boundary.
     """
 
-    def __init__(self, dataset, spec: LineoutSpec, reflection: Reflection | None = None):
+    def __init__(
+        self, dataset, spec: LineoutSpec, reflection: Reflection | None = None
+    ):
         if dataset.info.dimension is not PlotDimension.TWO_D:
             raise InvalidSelectionError("Lineouts require a two-dimensional dump")
         self._dataset = dataset
@@ -177,8 +185,10 @@ class LineoutView:
         )
         edges = self._dataset.coordinate_edges(self._along)
         bounds = (float(np.nanmin(edges)), float(np.nanmax(edges)))
-        rows = [(index, np.asarray(coordinates[block], dtype=float), False)
-                for index, (block, _cell) in enumerate(self._cells)]
+        rows = [
+            (index, np.asarray(coordinates[block], dtype=float), False)
+            for index, (block, _cell) in enumerate(self._cells)
+        ]
         originals = list(rows)
         for flag, boundary in zip(flags, bounds):
             if flag:
@@ -195,7 +205,9 @@ class LineoutView:
         lines = []
         for block, cell in self._cells:
             data = fields[block]
-            lines.append(np.asarray(data[cell, :] if self._along == 0 else data[:, cell]))
+            lines.append(
+                np.asarray(data[cell, :] if self._along == 0 else data[:, cell])
+            )
         return tuple(
             lines[index][::-1] if mirrored else lines[index]
             for index, _x, mirrored in self._rows

@@ -113,8 +113,13 @@ class RobustnessTests(unittest.TestCase):
 
     def test_every_dimension_sequence_leaves_a_consistent_viewer(self):
         viewer = self.viewer()
-        names = ["one.out1.00000.phdf", "two.out1.00000.phdf", "one.out1.00000.phdf",
-                 "two_extra.out1.00000.phdf", "one.out1.00000.phdf"]
+        names = [
+            "one.out1.00000.phdf",
+            "two.out1.00000.phdf",
+            "one.out1.00000.phdf",
+            "two_extra.out1.00000.phdf",
+            "one.out1.00000.phdf",
+        ]
         for name in names:
             info = viewer.open(self.dump(name))
             self.assertEqual(viewer.dump_info.path, info.path)

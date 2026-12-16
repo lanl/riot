@@ -191,6 +191,4 @@ def build_plot_appearance(
             value = getattr(publication, name, None)
             if value is not None:
                 appearance_values[name] = value
-    return style_appearance(
-        rshow.PlotAppearance(**appearance_values), text_rendering
-    )
+    return style_appearance(rshow.PlotAppearance(**appearance_values), text_rendering)

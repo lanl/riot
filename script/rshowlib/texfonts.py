@@ -102,9 +102,7 @@ def available_text_rendering() -> tuple[tuple[str, str], ...]:
     """The modes usable here; LaTeX is listed only when TeX is installed."""
     usable = shutil.which("latex") is not None and shutil.which("dvipng") is not None
     return tuple(
-        (key, label)
-        for key, label in TEXT_RENDERING_MODES
-        if key != LATEX or usable
+        (key, label) for key, label in TEXT_RENDERING_MODES if key != LATEX or usable
     )
 
 
@@ -132,7 +130,9 @@ def activate_text_rendering(mode: str) -> tuple[str, str]:
     if mode == LATEX:
         usable, reason = check_latex()
         if not usable:
-            warning = "LaTeX text rendering is unavailable ({}); using Computer Modern.".format(reason)
+            warning = "LaTeX text rendering is unavailable ({}); using Computer Modern.".format(
+                reason
+            )
             mode = COMPUTER_MODERN
     apply_text_rendering(mode)
     return mode, warning

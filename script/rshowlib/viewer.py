@@ -138,10 +138,7 @@ class RshowViewer:
     @property
     def lineout_state(self) -> LineoutState | None:
         """Lineout position limits for a 2-D dump, or ``None`` for other dumps."""
-        if (
-            self.dataset is None
-            or self.dump_info.dimension is not PlotDimension.TWO_D
-        ):
+        if self.dataset is None or self.dump_info.dimension is not PlotDimension.TWO_D:
             return None
         low, high, step = lineout_bounds(self.dataset, self._lineout_spec.direction)
         position = self._lineout_spec.position
@@ -368,9 +365,13 @@ class RshowViewer:
         )
         return self.set_lineout(position=position)
 
-    def set_reflection(self, reflection: Reflection | None = None, **flags) -> Reflection:
+    def set_reflection(
+        self, reflection: Reflection | None = None, **flags
+    ) -> Reflection:
         """Set which domain boundaries a 2-D plot or lineout is mirrored across."""
-        selected = reflection if reflection is not None else replace(self._reflection, **flags)
+        selected = (
+            reflection if reflection is not None else replace(self._reflection, **flags)
+        )
         if selected != self._reflection:
             self.clear_locked_ranges()
         self._reflection = selected
@@ -506,9 +507,7 @@ class RshowViewer:
                 (limits.x_min, limits.x_max, limits.y_min, limits.y_max),
                 self._reflection,
             )
-            limits = replace(
-                limits, x_min=x_min, x_max=x_max, y_min=y_min, y_max=y_max
-            )
+            limits = replace(limits, x_min=x_min, x_max=x_max, y_min=y_min, y_max=y_max)
         if (
             self._render_mode is RenderMode.SCENE_3D
             and self.dump_info.dimension is PlotDimension.THREE_D

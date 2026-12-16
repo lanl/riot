@@ -307,13 +307,9 @@ class RshowRenderer:
                 raise RenderError("Compared dumps must have the same dimensionality")
             selections = (request.primary, *request.additional_panels)
             panel_runs = (
-                1
-                if dataset.info.dimension is PlotDimension.ONE_D
-                else len(datasets)
+                1 if dataset.info.dimension is PlotDimension.ONE_D else len(datasets)
             )
-            context = self._context(
-                request, canvas_size, panel_runs * len(selections)
-            )
+            context = self._context(request, canvas_size, panel_runs * len(selections))
             scene_mode = (
                 dataset.info.dimension is PlotDimension.THREE_D
                 and request.render_mode is RenderMode.SCENE_3D
@@ -970,10 +966,7 @@ class RshowRenderer:
             norm = self._norm(group_blocks, request, spec["primary"], selection)
             mesh = None
             edges = self._plane_edges(dataset, selection)
-            if (
-                request.reflection.any
-                and dataset.info.dimension is PlotDimension.TWO_D
-            ):
+            if request.reflection.any and dataset.info.dimension is PlotDimension.TWO_D:
                 blocks, edges = reflect_blocks(blocks, edges, request.reflection)
             for block_index, (data, (x_edges, y_edges)) in enumerate(
                 zip(blocks, edges)
@@ -1193,7 +1186,9 @@ class RshowRenderer:
             except TypeError:
                 axis.view_init(camera.elevation, camera.azimuth)
             if comparing and row == 0:
-                axis.set_title(typeset_text(self._run_header(spec["dataset"], spec["run"])))
+                axis.set_title(
+                    typeset_text(self._run_header(spec["dataset"], spec["run"]))
+                )
             if not comparing or spec["run"] == 1:
                 colorbar = figure.colorbar(
                     mappable,
@@ -1429,8 +1424,10 @@ class RshowRenderer:
             )
             is_3d = any(projection == "3d" for projection in projections)
             remembered = self._layout_memory.get(structure)
-            signature = None if is_3d else self._layout_signature(
-                figure, axes, colorbars, context
+            signature = (
+                None
+                if is_3d
+                else self._layout_signature(figure, axes, colorbars, context)
             )
             if (
                 signature is not None
@@ -1518,9 +1515,11 @@ class RshowRenderer:
                         axis.get_ylabel(),
                         axis.get_title(),
                         aspect,
-                        None
-                        if aspect == "auto"
-                        else (tuple(axis.get_xlim()), tuple(axis.get_ylim())),
+                        (
+                            None
+                            if aspect == "auto"
+                            else (tuple(axis.get_xlim()), tuple(axis.get_ylim()))
+                        ),
                         RshowRenderer._axis_label_text(axis.xaxis),
                         RshowRenderer._axis_label_text(axis.yaxis),
                     )

@@ -72,7 +72,8 @@ class AppearanceHelperTest(unittest.TestCase):
             preferences = Preferences(Path(directory) / "p.json")
             preferences.setValue("visualization/colormap", "not_a_map")
             preferences.setValue(
-                "visualization/colormapDefaultVersion", appearance.COLORMAP_DEFAULT_VERSION
+                "visualization/colormapDefaultVersion",
+                appearance.COLORMAP_DEFAULT_VERSION,
             )
             self.assertEqual(
                 appearance.restore_colormap_setting(preferences, "visualization"),
@@ -80,7 +81,8 @@ class AppearanceHelperTest(unittest.TestCase):
             )
             preferences.setValue("visualization/colormap", "viridis")
             self.assertEqual(
-                appearance.restore_colormap_setting(preferences, "visualization"), "viridis"
+                appearance.restore_colormap_setting(preferences, "visualization"),
+                "viridis",
             )
 
     def test_customizer_sets_labels_and_hides_grid_only_for_dark_images(self) -> None:

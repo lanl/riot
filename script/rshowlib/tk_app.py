@@ -199,7 +199,9 @@ class PhdfPlotGui(tk.Tk):
         self.fast_render_var = tk.BooleanVar(value=True)
         self.lock_colorscale_var = tk.BooleanVar(value=False)
         self.compare_var = tk.BooleanVar(value=False)
-        self.comparison_mode_var = tk.StringVar(value=dict(COMPARISON_MODE_LABELS)["time"])
+        self.comparison_mode_var = tk.StringVar(
+            value=dict(COMPARISON_MODE_LABELS)["time"]
+        )
         self.theme_var = tk.StringVar(value=dict(THEMES)[DEFAULT_THEME])
         self.y_labels_var = tk.StringVar()
         self.opacity_var = tk.StringVar(value="1.0")
@@ -321,9 +323,9 @@ class PhdfPlotGui(tk.Tk):
         comparison = ttk.LabelFrame(panel, text="Comparison run", padding=4)
         comparison.grid(row=row, column=0, columnspan=2, sticky="ew", pady=(8, 2))
         comparison.columnconfigure((0, 1), weight=1)
-        ttk.Button(
-            comparison, text="Open run B…", command=self.choose_comparison
-        ).grid(row=0, column=0, sticky="ew", padx=(0, 2))
+        ttk.Button(comparison, text="Open run B…", command=self.choose_comparison).grid(
+            row=0, column=0, sticky="ew", padx=(0, 2)
+        )
         ttk.Button(comparison, text="Clear", command=self.clear_comparison).grid(
             row=0, column=1, sticky="ew", padx=(2, 0)
         )
@@ -343,7 +345,9 @@ class PhdfPlotGui(tk.Tk):
             state="readonly",
         )
         self.comparison_mode_combo.grid(row=3, column=0, columnspan=2, sticky="ew")
-        self.comparison_mode_combo.bind("<<ComboboxSelected>>", self._comparison_toggled)
+        self.comparison_mode_combo.bind(
+            "<<ComboboxSelected>>", self._comparison_toggled
+        )
         row += 1
 
         ttk.Label(panel, text="Variable").grid(
@@ -495,7 +499,9 @@ class PhdfPlotGui(tk.Tk):
         row += 1
 
         self.lineout_frame = ttk.LabelFrame(panel, text="2-D lineout", padding=4)
-        self.lineout_frame.grid(row=row, column=0, columnspan=2, sticky="ew", pady=(6, 2))
+        self.lineout_frame.grid(
+            row=row, column=0, columnspan=2, sticky="ew", pady=(6, 2)
+        )
         self.lineout_frame.columnconfigure(1, weight=1)
         ttk.Checkbutton(
             self.lineout_frame,
@@ -503,7 +509,9 @@ class PhdfPlotGui(tk.Tk):
             variable=self.lineout_mode_var,
             command=self._lineout_mode_toggled,
         ).grid(row=0, column=0, columnspan=3, sticky="w")
-        ttk.Label(self.lineout_frame, text="Direction").grid(row=1, column=0, sticky="w")
+        ttk.Label(self.lineout_frame, text="Direction").grid(
+            row=1, column=0, sticky="w"
+        )
         self.lineout_direction_combo = ttk.Combobox(
             self.lineout_frame,
             textvariable=self.lineout_direction_var,
@@ -542,9 +550,16 @@ class PhdfPlotGui(tk.Tk):
         self.reflect_frame = ttk.LabelFrame(
             panel, text="Reflect across domain boundary", padding=4
         )
-        self.reflect_frame.grid(row=row, column=0, columnspan=2, sticky="ew", pady=(6, 2))
+        self.reflect_frame.grid(
+            row=row, column=0, columnspan=2, sticky="ew", pady=(6, 2)
+        )
         for index, (name, label) in enumerate(
-            (("x_min", "x min"), ("x_max", "x max"), ("y_min", "y min"), ("y_max", "y max"))
+            (
+                ("x_min", "x min"),
+                ("x_max", "x max"),
+                ("y_min", "y min"),
+                ("y_max", "y max"),
+            )
         ):
             ttk.Checkbutton(
                 self.reflect_frame,
@@ -596,7 +611,11 @@ class PhdfPlotGui(tk.Tk):
             if key != "dark" or supports_plot_appearance(self._rshow)
         ]
         self.theme_combo = ttk.Combobox(
-            panel, textvariable=self.theme_var, values=themes, state="readonly", width=16
+            panel,
+            textvariable=self.theme_var,
+            values=themes,
+            state="readonly",
+            width=16,
         )
         self.theme_combo.grid(row=row, column=1, sticky="ew", padx=2, pady=2)
         self.theme_combo.bind("<<ComboboxSelected>>", self._theme_changed)
@@ -627,7 +646,9 @@ class PhdfPlotGui(tk.Tk):
             width=16,
         )
         self.text_rendering_combo.grid(row=row, column=1, sticky="ew", padx=2, pady=2)
-        self.text_rendering_combo.bind("<<ComboboxSelected>>", self._text_rendering_changed)
+        self.text_rendering_combo.bind(
+            "<<ComboboxSelected>>", self._text_rendering_changed
+        )
         row += 1
         ttk.Label(panel, text="Font scale (%)").grid(row=row, column=0, sticky="w")
         font_scale = ttk.Spinbox(
@@ -943,9 +964,7 @@ class PhdfPlotGui(tk.Tk):
 
     def _open_comparison(self, path: Path, replot: bool) -> None:
         try:
-            self.viewer.set_comparison_mode(
-                self._comparison_mode()
-            )
+            self.viewer.set_comparison_mode(self._comparison_mode())
             info = self.viewer.open_comparison(path)
             self.compare_var.set(True)
             self.comparison_label_var.set(f"Run B: {info.path.name}")
@@ -969,9 +988,7 @@ class PhdfPlotGui(tk.Tk):
         if self.session.dataset is None:
             return
         try:
-            self.viewer.set_comparison_mode(
-                self._comparison_mode()
-            )
+            self.viewer.set_comparison_mode(self._comparison_mode())
             self.viewer.set_comparison_enabled(self.compare_var.get())
             if self.viewer.comparison_info is not None:
                 self.comparison_label_var.set(
@@ -1015,7 +1032,9 @@ class PhdfPlotGui(tk.Tk):
         def populate():
             self.dump_combo["values"] = [path.name for path in self.dump_paths]
             self.dump_var.set(info.path.name)
-            self.variable_combo["values"] = [variable.name for variable in info.variables]
+            self.variable_combo["values"] = [
+                variable.name for variable in info.variables
+            ]
             primary = self.viewer.primary_selection
             self.variable_var.set(primary.variable)
             self.indices_var.set(",".join(str(index) for index in primary.indices))
@@ -1199,7 +1218,9 @@ class PhdfPlotGui(tk.Tk):
         return LineoutDirection(labels.get(self.lineout_direction_var.get(), "x"))
 
     def _reflection(self) -> Reflection:
-        return Reflection(**{name: var.get() for name, var in self.reflect_vars.items()})
+        return Reflection(
+            **{name: var.get() for name, var in self.reflect_vars.items()}
+        )
 
     def _sync_lineout_controls(self) -> None:
         state = self.viewer.lineout_state
@@ -1510,7 +1531,9 @@ class PhdfPlotGui(tk.Tk):
 
     def _restore_preferences(self) -> None:
         self.cmap_var.set(restore_colormap_setting(self.prefs, SETTINGS_PREFIX))
-        default_theme = DEFAULT_THEME if supports_plot_appearance(self._rshow) else "classic"
+        default_theme = (
+            DEFAULT_THEME if supports_plot_appearance(self._rshow) else "classic"
+        )
         theme = normalize_theme(str(self._pref("theme", default_theme)))
         if theme == "dark" and not supports_plot_appearance(self._rshow):
             theme = "classic"

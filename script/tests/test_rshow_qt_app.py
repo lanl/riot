@@ -766,7 +766,6 @@ class ResultsViewerTest(unittest.TestCase):
                 viewer.status_label.setText.call_args.args[0],
             )
 
-
     def test_side_by_side_toggle_enables_and_disables_comparison(self) -> None:
         from rshowlib.qt_app import ResultsViewerWidget
 
