@@ -810,6 +810,11 @@ struct LaserPacks {
   DudtPack dudt;
 };
 
+// Aggregates get no deduced template arguments before C++20, which not every supported
+// compiler has
+template <typename VariablePack, typename DudtPack>
+LaserPacks(VariablePack, DudtPack) -> LaserPacks<VariablePack, DudtPack>;
+
 template <typename Pack>
 class LaserIntegrator : public RayTrace::IntegratorBase<Pack> {
  public:
