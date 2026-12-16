@@ -41,6 +41,7 @@
 #include <utils/error_checking.hpp>
 
 // Riot includes
+#include "microphysics/eos_riot.hpp"
 #include "microphysics/opacity_models.hpp"
 #include "radiation_transport/angular_grids/angular_grid_utils.hpp"
 #include "riot_utils/riot_loops.hpp"
@@ -78,12 +79,6 @@ DNAME(ubase);
 #undef DNAME
 
 //----------------------------------------------------------------------------------------
-// ...Flux stencils
-enum class FluxType { hll, upwind, null };
-// ...Mean types
-enum class StencilType { minimum, harmonic, arithmetic, null };
-
-//----------------------------------------------------------------------------------------
 //! \fn  int GI
 //  \brief Returns group index given group-angle index n
 KOKKOS_INLINE_FUNCTION
@@ -116,11 +111,6 @@ GetRadPackage(const parthenon::Packages_t &packages) {
 
 //----------------------------------------------------------------------------------------
 // Utility structs
-struct FluxUtils {
-  Real beta = 0.0;   // constant multiplying tauc for constructing Rusanov flux
-  Real taumax = 0.0; // tau max for Rusanov flux stability
-};
-
 struct RootUtils {
   Real tol = 0.0; // relative temperature tolerance for advanced temperature
   int titer = 0;  // max #iter for advanced temp root find
@@ -131,6 +121,27 @@ struct UnitUtils {
   Real planck = 0.0;    // planck's constant
   Real boltzmann = 0.0; // boltzmann's constant
   Real arad = 0.0;      // radiation constant
+};
+
+//----------------------------------------------------------------------------------------
+//! \struct CoupledFields
+//! \brief Fluid fields the radiation exchanges energy with, selected by the temperature
+//! type: the bulk temperature, internal energy and EOS without ionization, and the
+//! electron temperature, electron internal energy and electron EOS with ionization (the
+//! ions then only see the radiation through electron-ion coupling)
+template <class temperature>
+struct CoupledFields {
+  using bulk_temperature = cell_variables::cell_averaged::bulk::temperature;
+  using electron_temperature = cell_variables::cell_averaged::bulk::electron_temperature;
+  static_assert(std::is_same_v<temperature, bulk_temperature> ||
+                    std::is_same_v<temperature, electron_temperature>,
+                "Radiation couples to the bulk or the electron temperature");
+  static constexpr bool electrons = std::is_same_v<temperature, electron_temperature>;
+  using internal_energy =
+      std::conditional_t<electrons,
+                         cell_variables::cell_averaged::bulk::electron_internal_energy,
+                         cell_variables::cell_averaged::bulk::internal_energy>;
+  static constexpr const char *eos_name = electrons ? "d.d.electron_EOS" : "d.d.EOS";
 };
 
 //----------------------------------------------------------------------------------------
@@ -157,20 +168,115 @@ MMOpacity(const Opacity &opac, const Real rm, const Real rbarm, const Real vfrac
 }
 
 //----------------------------------------------------------------------------------------
-//! \fn  Real OpacityStencil
-//! \brief Combines two neighboring opacities into a face value (minimum, harmonic, or
-//! arithmetic mean) for the Rusanov flux optical-depth weighting
-template <StencilType ST = StencilType::minimum>
-KOKKOS_FORCEINLINE_FUNCTION static Real OpacityStencil(const Real val1, const Real val2) {
-  if constexpr (ST == StencilType::minimum) {
-    return std::min(val1, val2);
-  } else if constexpr (ST == StencilType::harmonic) {
-    const Real sum = val1 + val2;
-    return (sum == 0.0) ? 0.0 : 2.0 * val1 * val2 / sum;
-  } else if constexpr (ST == StencilType::arithmetic) {
-    return 0.5 * (val1 + val2);
+//! \fn  std::array<Real, 6> FaceTaus
+//! \brief Optical depths (cell width times the smaller total opacity) on the lower and
+//! upper faces of each active direction (zero without coupling, i.e., pure upwind)
+template <typename V1>
+KOKKOS_FORCEINLINE_FUNCTION static std::array<Real, 6>
+FaceTaus(V1 &pack, const parthenon::Coordinates_t &coords, const int ndim,
+         const bool &coupling, const int &gg, const int &b, const int &k, const int &j,
+         const int &i) {
+  namespace ccr = cell_variables::cell_averaged::rad;
+
+  std::array<Real, 6> tau = {0.0};
+  if (!(coupling)) return tau;
+  const Real sc = pack(b, ccr::aa(gg), k, j, i) + pack(b, ccr::ss(gg), k, j, i);
+  for (int dir = X1DIR; dir <= ndim; ++dir) {
+    const bool x1d = (dir == X1DIR);
+    const bool x2d = (dir == X2DIR);
+    const bool x3d = (dir == X3DIR);
+
+    // Total opacities
+    const Real dx = coords.CellWidth(dir, k, j, i);
+    const Real sl = pack(b, ccr::aa(gg), k - x3d, j - x2d, i - x1d) +
+                    pack(b, ccr::ss(gg), k - x3d, j - x2d, i - x1d);
+    const Real sr = pack(b, ccr::aa(gg), k + x3d, j + x2d, i + x1d) +
+                    pack(b, ccr::ss(gg), k + x3d, j + x2d, i + x1d);
+
+    tau[2 * (dir - 1)] = dx * std::min(sl, sc);
+    tau[2 * (dir - 1) + 1] = dx * std::min(sr, sc);
   }
-  return Null<Real>();
+
+  return tau;
+}
+
+//----------------------------------------------------------------------------------------
+//! \fn  std::array<Real, 2> FaceWeights
+//! \brief Upwind weight b = 2|n| / (2|n| + tau) and its complement 1 - b of the source
+//! flux, whose face intensity is the upwind intensity relaxed toward the source function
+//! S = (sigma_a B + sigma_s J) / sigma_t over the half cell to the face,
+//! I_face = b I_up + (1 - b) S, i.e., the face flux
+//! F = b n (I_L + I_R) / 2 - b |n| (I_R - I_L) / 2 + (1 - b) n (S_L + S_R) / 2.
+//! In the diffusion limit b (1 + tau / 2|n|) = 1 cancels the upwind bias exactly, so the
+//! flux is asymptotic preserving, and it is pure upwind in optically thin faces.
+KOKKOS_FORCEINLINE_FUNCTION static std::array<Real, 2> FaceWeights(const Real &nn,
+                                                                   const Real &tau) {
+  // (tau = 0 gives b = 1 for any n; n = 0 carries no flux, so b = 1 there is harmless)
+  const Real an2 = 2.0 * std::abs(nn);
+  const Real den = an2 + tau;
+  if (den > 0.0) return {an2 / den, tau / den};
+  return {1.0, 0.0};
+}
+
+//----------------------------------------------------------------------------------------
+//! \fn  Real AngularWeight
+//! \brief Upwind weight beta of the angular edge intensity beta I_up + (1 - beta) S on
+//! edge nb of angle aa (cf. FaceWeights).  The lat-lon angular flux edges chain
+//! consecutive angles (see LatLonGrid::chain_length), along which the edge coefficients
+//! gflux * arc_weights are running sums of w <n_r>, i.e., the unique conservative
+//! coefficients for which the angular flux divergence cancels the curvature term of the
+//! r face fluxes for uniform intensities.  The source flux splits the r face flux into
+//! b n I_up and (1 - b) n S parts, and the same construction for each part splits these
+//! running sums into those of w <n_r> b and w <n_r> (1 - b), with b the mean upwind
+//! weight of the two r faces, (b_l + b_r) / 2, i.e., beta is their ratio (blo and bhi on
+//! the edges to the chain neighbors aa - 1 and aa + 1, see ChainWeights).  The other
+//! edges (between chains or to aa itself) carry no angular flux (gflux = 0).
+KOKKOS_FORCEINLINE_FUNCTION static Real AngularWeight(const ParArrayND<int> &indn,
+                                                      const int &aa, const int &nb,
+                                                      const Real &blo, const Real &bhi) {
+  return (indn(aa, nb) < aa) ? blo : bhi;
+}
+
+//----------------------------------------------------------------------------------------
+//! \fn  std::array<Real, 2> ChainTerm
+//! \brief Terms {w <n_r>, w <n_r> b} of angle kk in the running sums along its chain
+//! (see AngularWeight)
+KOKKOS_FORCEINLINE_FUNCTION static std::array<Real, 2>
+ChainTerm(const ParArrayND<Real> &cp, const std::array<int, 3> &NDIR,
+          const ParArrayND<Real> &wght, const std::array<Real, 6> &tau, const int &kk) {
+  const Real &nn = cp(kk, NDIR[X1DIR - 1]);
+  const Real fl = FaceWeights(nn, tau[0])[0];
+  const Real fr = FaceWeights(nn, tau[1])[0];
+  const Real tw = wght(kk) * nn;
+  return {tw, tw * 0.5 * (fl + fr)};
+}
+
+//----------------------------------------------------------------------------------------
+//! \fn  std::array<Real, 2> ChainWeights
+//! \brief Upwind weights {blo, bhi} (see AngularWeight) of angle aa from a single walk
+//! over its chain from the nearer end (the chain sums vanish by symmetry), whose terms
+//! share the sign of <n_r>, so that beta is a mean of the r face weights
+KOKKOS_FORCEINLINE_FUNCTION static std::array<Real, 2>
+ChainWeights(const ParArrayND<Real> &cp, const std::array<int, 3> &NDIR,
+             const ParArrayND<Real> &wght, const int &nchain,
+             const std::array<Real, 6> &tau, const int &aa) {
+  // Running sums from the nearer chain end up to (excluding) aa
+  const int a0 = (aa / nchain) * nchain;
+  const int a1 = a0 + nchain - 1;
+  const bool left = (aa - a0 <= a1 - aa);
+  Real sw = 0.0, sb = 0.0;
+  for (int kk = (left ? a0 : aa + 1); kk <= (left ? aa - 1 : a1); ++kk) {
+    const auto [tw, tb] = ChainTerm(cp, NDIR, wght, tau, kk);
+    sw += tw;
+    sb += tb;
+  }
+
+  // Edges toward (bn) and away from (bf) the nearer chain end
+  const auto [tw, tb] = ChainTerm(cp, NDIR, wght, tau, aa);
+  const Real bn = (sw != 0.0) ? sb / sw : 1.0;
+  const Real bf = (sw + tw != 0.0) ? (sb + tb) / (sw + tw) : 1.0;
+  if (left) return {bn, bf};
+  return {bf, bn};
 }
 
 //----------------------------------------------------------------------------------------
@@ -560,7 +666,10 @@ EmissivityDT(const int gg, const Real temp, const parthenon::ParArray1D<Real> fb
 
 //----------------------------------------------------------------------------------------
 //! \fn  Real InternalEnergy
-//! \brief Computes bulk material energy from material densities and material sies
+//! \brief Computes bulk material energy from material densities and material sies.  This
+//! is the same sum the stored bulk (electron) energy is set from (and the electron
+//! temperature is inverted from), so the lambda carries the material's ionization state
+//! and masked materials are skipped.
 template <typename EOS, typename EOSMAP, typename V1>
 KOKKOS_FORCEINLINE_FUNCTION static Real
 InternalEnergy(const Real temp, const int nm1, const EOS eos, const EOSMAP map,
@@ -572,8 +681,13 @@ InternalEnergy(const Real temp, const int nm1, const EOS eos, const EOSMAP map,
   for (int m = 0; m <= nm1; ++m) {
     const Real &rhom = vu(b, cm::rho(m), k, j, i);
     const Real &rhob = vu(b, ccmat::rho(m), k, j, i);
-    auto &eosm = eos(map(vu(b, ccmat::rho(m)).sparse_id));
-    ubulk += rhob * eosm.InternalEnergyFromDensityTemperature(rhom, temp);
+    if (rhob > 0.0) {
+      RiotEOS::LambdaIndexerSingleCoord lambda(vu, b, m, k, j, i);
+      const int mat_id = vu(b, ccmat::rho(m)).sparse_id;
+      const int phase_id = vu(b, ccmat::rho(m)).v;
+      auto &eosm = eos(map(mat_id) + phase_id);
+      ubulk += rhob * eosm.InternalEnergyFromDensityTemperature(rhom, temp, lambda);
+    }
   }
   return ubulk;
 }
@@ -629,29 +743,21 @@ PolyRoot(const Real tp1, const Real ubulk, const UnitUtils uu, const Real cdt,
 
 //----------------------------------------------------------------------------------------
 //! \fn  Real AdvancedTemperature
-//! \brief Computes advanced temperature for radiation source term
-template <bool jacobi = true, typename V1, typename EOS, typename EOSMAP, typename V2>
-KOKKOS_FORCEINLINE_FUNCTION static bool
-AdvancedTemperature(Real &temp, const Real &tbase, const bool &verbose, const Real &tflr,
-                    // Utils and timestep
-                    const RootUtils ru, const UnitUtils uu, const Real cdt,
-                    // Radiation
-                    const int ngroups, const parthenon::ParArray1D<Real> fbnd,
-                    const V1 vr,
-                    // Fluid
-                    const int nm1, const EOS eos, const EOSMAP map, const V2 vu,
-                    // Indexing
-                    const int b, const int k, const int j, const int i) {
-  namespace ccbulk = cell_variables::cell_averaged::bulk;
-
-  // Internal energy at T^m
-  Real ubase = Null<Real>();
-  [[maybe_unused]] auto &vu_ = vu;
-  if constexpr (jacobi) {
-    ubase = vu_(b, ccbulk::internal_energy(), k, j, i);
-  } else {
-    ubase = InternalEnergy(tbase, nm1, eos, map, vu, b, k, j, i);
-  }
+//! \brief Computes advanced temperature for radiation source term, the root of the
+//! energy exchange with the stored internal energy field (see CoupledFields)
+template <class internal_energy, typename V1, typename EOS, typename EOSMAP, typename V2>
+KOKKOS_FORCEINLINE_FUNCTION static bool AdvancedTemperature(
+    Real &temp, [[maybe_unused]] const Real &tbase, const bool &verbose, const Real &tflr,
+    // Utils and timestep
+    const RootUtils ru, const UnitUtils uu, const Real cdt,
+    // Radiation
+    const int ngroups, const parthenon::ParArray1D<Real> fbnd, const V1 vr,
+    // Fluid
+    const int nm1, const EOS eos, const EOSMAP map, const V2 vu,
+    // Indexing
+    const int b, const int k, const int j, const int i) {
+  // Stored internal energy, which the feedback updates
+  const Real ubase = vu(b, internal_energy(), k, j, i);
 
   // Residual at temperature tt
   auto residual = [&](const Real tt) -> RootResidual {
