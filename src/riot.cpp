@@ -12,6 +12,11 @@
 //========================================================================================
 // This file was made in part with generative AI.
 
+#include <string>
+#include <type_traits>
+
+#include <coordinates/coordinates.hpp>
+
 // Local Includes
 #include "diagnostics/diagnostics.hpp"
 #include "gravity/gravity.hpp"
@@ -39,6 +44,17 @@
 #include "variables.hpp"
 
 namespace riot {
+
+namespace {
+// Name of the coordinate system parthenon was configured with
+std::string CompiledCoordinates() {
+  using namespace parthenon;
+  if constexpr (std::is_same_v<Coordinates_t, UniformCartesian>) return "cartesian";
+  if constexpr (std::is_same_v<Coordinates_t, UniformCylindrical>) return "cylindrical";
+  if constexpr (std::is_same_v<Coordinates_t, UniformSpherical>) return "spherical";
+  return "unknown";
+}
+} // namespace
 
 // need this because it's static
 std::vector<TaskCollectionFnPtr> RiotDriver::OperatorSplitTasks;
@@ -164,6 +180,18 @@ Packages_t RiotDriver::ProcessPackages(std::unique_ptr<ParameterInput> &pin) {
   riot->AddParam("do_prescribed_sources", do_prescribed_sources);
   riot->AddParam("do_tracers", do_tracers);
   riot->AddParam("do_resistivity", do_resistivity);
+
+  // The coordinate system is fixed at compile time. Make sure the input (or restart
+  // file) agrees with the one this executable was built for.
+  const std::string coordinates = pin->GetOrAddString(
+      "riot", "coordinates", "cartesian",
+      "Coordinate system: cartesian, cylindrical, or spherical");
+  PARTHENON_REQUIRE_THROWS(
+      coordinates == CompiledCoordinates(),
+      "<riot>/coordinates = " + coordinates + " but this executable was built for " +
+          CompiledCoordinates() + " coordinates. Run via the `riot` launcher, or use "
+          "the matching riot-<coordinates> executable.");
+  riot->AddParam("coordinates", coordinates);
 
   // determine riot verbosity
   const bool verbose = pin->GetOrAddBoolean("riot", "verbose", true);
