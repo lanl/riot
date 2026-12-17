@@ -22,6 +22,7 @@ add_executable(
   test_table_utils.cpp
   test_riemann.cpp
   test_reconstruction.cpp
+  test_laser_energy.cpp
   test_laser_path.cpp
 )
 
