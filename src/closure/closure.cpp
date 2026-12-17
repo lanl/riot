@@ -204,11 +204,16 @@ parthenon::TaskID AddPostSplitTask(parthenon::TaskList &tl, parthenon::TaskID de
 //! \fn  TaskStatus Closure::ExchangeSource
 //! \brief The exchange terms of alpha_m and E_m from the incoming stage state and the
 //! corrected fluxes: the compression -alpha_m div u, the mass share of the work flux
-//! divergence, and the pdV exchange. The stage update adds the flux divergences.
+//! divergence, and the pdV exchange. The stage update adds the flux divergences. When E_m
+//! holds the ion energy alone, the work excludes the electron energy flux and the
+//! electron pdV source S_e of u_e (read from ion_src), and the pdV exchange uses the ion
+//! pressures p_m - p_e,m, with p_e,m as the derived fill evaluated it, so that
+//! sum_m E_m + u_e sees the bulk work.
 template <bool mhd>
 static TaskStatus ExchangeSource(MeshData<Real> *umd, MeshData<Real> *u0md,
-                                 MeshData<Real> *src, const Real gamma0,
-                                 const Real gamma1, const Real beta_dt_stage) {
+                                 MeshData<Real> *src, MeshData<Real> *ion_src,
+                                 const Real gamma0, const Real gamma1,
+                                 const Real beta_dt_stage) {
   namespace ffbulk = face_variables::face_averaged::bulk;
   using parthenon::X1DIR;
   using parthenon::X2DIR;
@@ -217,15 +222,20 @@ static TaskStatus ExchangeSource(MeshData<Real> *umd, MeshData<Real> *u0md,
   auto pm = umd->GetParentPointer();
   const bool multi_d = (pm->ndim > 1);
   const bool three_d = (pm->ndim > 2);
+  const bool ion_energies = IonMaterialEnergies(pm);
 
   const std::set<parthenon::PDOpt> with_fluxes{parthenon::PDOpt::WithFluxes};
   auto v =
       riot::MakePack<ccmat::volume_fraction, ccmat::rho, ccmat::total_material_energy,
-                     cm::pressure, ccbulk::total_energy, ccbulk::bfield,
-                     ccbulk::magnetic_energy, ffbulk::bfield>(umd, std::vector<int>{},
-                                                              with_fluxes);
+                     cm::pressure, cm::electron_pressure, ccbulk::total_energy,
+                     ccbulk::electron_internal_energy, ccbulk::bfield,
+                     ccbulk::magnetic_energy, ffbulk::bfield>(
+          umd, std::vector<int>{}, with_fluxes);
   const auto v0 = riot::MakePack<ffbulk::bfield, ccbulk::magnetic_energy>(u0md);
   auto vs = riot::MakePack<ccmat::volume_fraction, ccmat::total_material_energy>(src);
+  // Without ion energies the closure dudt stands in; S_e is then never read
+  const auto ve =
+      riot::MakePack<ccbulk::electron_internal_energy>(ion_energies ? ion_src : src);
   const int nblocks = v.GetNBlocks();
   if (nblocks == 0) return TaskStatus::complete;
 
@@ -288,7 +298,18 @@ static TaskStatus ExchangeSource(MeshData<Real> *umd, MeshData<Real> *u0md,
         idx_range.TeamBarrier();
         for (int m = 0; m < nmat; m++) {
           auto u = RiotLoop::make_sparse_pack_view(idx_range, v, m);
+          auto s = RiotLoop::make_sparse_pack_view(idx_range, vs, m);
           auto f = material_fluxes(m);
+          if (ion_energies) {
+            // The source holds alpha_m p_i,m until the exchange below. The ionization
+            // fill updates zbar after p_e,m was evaluated, so use the stored p_e,m.
+            RiotLoop::inner(idx_range, [&](const auto kji) {
+              s(ccmat::total_material_energy(), kji) =
+                  u(ccmat::volume_fraction(), kji) *
+                  (u(cm::pressure(), kji) - u(cm::electron_pressure(), kji));
+            });
+            idx_range.TeamBarrier();
+          }
           RiotLoop::inner(idx_range, [&](const auto kji) {
             const auto [k, j, i] = idx_range.GetKJI(kji);
             const Real ivol = 1.0 / coords.CellVolume(k, j, i);
@@ -296,7 +317,11 @@ static TaskStatus ExchangeSource(MeshData<Real> *umd, MeshData<Real> *u0md,
                 ivol * flux_difference(f, ccmat::volume_fraction(), kji, k, j, i);
             work(kji) += flux_difference(f, ccmat::total_material_energy(), kji, k, j, i);
             rsum(kji) += u(ccmat::rho(), kji);
-            psum(kji) += u(ccmat::volume_fraction(), kji) * u(cm::pressure(), kji);
+            if (ion_energies) {
+              psum(kji) += s(ccmat::total_material_energy(), kji);
+            } else {
+              psum(kji) += u(ccmat::volume_fraction(), kji) * u(cm::pressure(), kji);
+            }
           });
           idx_range.TeamBarrier();
         }
@@ -308,7 +333,14 @@ static TaskStatus ExchangeSource(MeshData<Real> *umd, MeshData<Real> *u0md,
           const Real ivol = 1.0 / coords.CellVolume(k, j, i);
           const Real bulk =
               flux_difference(bulk_flux, ccbulk::total_energy(), kji, k, j, i);
-          work(kji) = ivol * (bulk - work(kji));
+          if (ion_energies) {
+            const Real electron = flux_difference(
+                bulk_flux, ccbulk::electron_internal_energy(), kji, k, j, i);
+            work(kji) = ivol * (bulk - work(kji) - electron) -
+                        ve(b, ccbulk::electron_internal_energy(), k, j, i);
+          } else {
+            work(kji) = ivol * (bulk - work(kji));
+          }
           if constexpr (mhd) {
             auto pv = RiotLoop::make_pack_view(idx_range, v);
             const Real dmag =
@@ -324,9 +356,15 @@ static TaskStatus ExchangeSource(MeshData<Real> *umd, MeshData<Real> *u0md,
             const Real alpha = u(ccmat::volume_fraction(), kji);
             const Real y = u(ccmat::rho(), kji) / rsum(kji);
             s(ccmat::volume_fraction(), kji) = -alpha * ndivu(kji);
-            s(ccmat::total_material_energy(), kji) =
-                y * work(kji) +
-                (alpha * u(cm::pressure(), kji) - y * psum(kji)) * ndivu(kji);
+            if (ion_energies) {
+              const Real ap = s(ccmat::total_material_energy(), kji);
+              s(ccmat::total_material_energy(), kji) =
+                  y * work(kji) + (ap - y * psum(kji)) * ndivu(kji);
+            } else {
+              s(ccmat::total_material_energy(), kji) =
+                  y * work(kji) +
+                  (alpha * u(cm::pressure(), kji) - y * psum(kji)) * ndivu(kji);
+            }
           });
         }
       });
@@ -356,19 +394,26 @@ parthenon::TaskID AddExchangeSourceTasks(parthenon::TaskList &tl,
   auto *dudt = RiotUtils::GetOrAddSubsetPartition(pm, pm->packages.Get("closure"), "dudt",
                                                   partition)
                    .get();
+  // The electron pdV source of u_e, from Ionization::CalculateElectronPDVWork
+  MeshData<Real> *ion_dudt =
+      IonMaterialEnergies(pm)
+          ? RiotUtils::GetOrAddSubsetPartition(pm, pm->packages.Get("ionization"),
+                                               "dudt", partition)
+                .get()
+          : nullptr;
   const bool mhd = pm->packages.Get("hydro")->Param<bool>("do_mhd");
   return tl.AddTask(before_update, mhd ? ExchangeSource<true> : ExchangeSource<false>,
-                    umd, u0md, dudt, gam0, gam1, beta_dt);
+                    umd, u0md, dudt, ion_dudt, gam0, gam1, beta_dt);
 }
 
 //----------------------------------------------------------------------------------------
 //! \fn  void Closure::FillMaterialStates
 //! \brief The material states of relaxation mode, the counterpart of ApplyPTE. Before
 //! communication, normalize volumes, mask trace materials and recover the interior
-//! material temperatures and pressures from E_m. With ionization, subtract the electron
-//! share before evaluating the ion EOS; temperatures and pressures are ion values. The
-//! bulk temperature is the heat capacity weighted material temperature and the bulk
-//! pressure the volume weighted one, which masked materials take.
+//! material temperatures and pressures from E_m. With ionization E_m holds only the ion
+//! energy, so temperatures and pressures are ion values. The bulk temperature is the heat
+//! capacity weighted material temperature and the bulk pressure the volume weighted one,
+//! which masked materials take.
 static void FillMaterialStates(MeshData<Real> *md) {
   using RiotEOS::EOS_Array_t;
   auto pm = md->GetParentPointer();
@@ -382,23 +427,11 @@ static void FillMaterialStates(MeshData<Real> *md) {
   const Real mass_frac_thresh = hydro->Param<Real>("mass_frac_thresh");
   const Real vol_frac_thresh = hydro->Param<Real>("vol_frac_thresh");
 
-  // The electrons, with ionization
-  const bool electrons = pm->packages.Get("riot")->Param<bool>("do_ionization");
-  EOS_Array_t electron_eos;
-  parthenon::ParArray1D<int> nphase;
-  Real Te_root_tol = 0.0;
-  if (electrons) {
-    electron_eos = materials->Param<EOS_Array_t>("d.d.electron_EOS");
-    nphase = materials->Param<parthenon::ParArray1D<int>>("d.nphase");
-    Te_root_tol = pm->packages.Get("ionization")->Param<Real>("Te_root_tol");
-  }
-
   auto v =
       riot::MakePack<ccmat::total_material_energy, ccmat::rho, ccmat::volume_fraction,
                      cm::rho, cm::sie, cm::temperature, cm::pressure, ccbulk::pressure,
                      cm::specific_heat, cm::lr_cache, cm::lT_cache, cm::ionization_zbar,
-                     cm::electron_sie, ccbulk::rho, ccbulk::velocity, ccbulk::temperature,
-                     ccbulk::electron_internal_energy, ccbulk::electron_temperature>(md);
+                     ccbulk::rho, ccbulk::velocity, ccbulk::temperature>(md);
   if (v.GetNBlocks() == 0) return;
 
   using lt = RiotUtils::LoopType<LoopConstraint::NoGhost>;
@@ -435,40 +468,6 @@ static void FillMaterialStates(MeshData<Real> *md) {
         }
         idx_range.TeamBarrier();
 
-        // The electron share of each material
-        if (electrons) {
-          std::array<int, MAX_MATERIALS> eos_map;
-          RiotEOS::FillEosMap<ccmat::rho>(v, b, nmat, eos_from_matid, nphase, eos_map);
-          RiotLoop::inner(idx_range, [&](const auto kji) {
-            const auto [k, j, i] = idx_range.GetKJI(kji);
-            std::array<int, MAX_MATERIALS> slice;
-            MaterialArray rhobar_s, alpha_s, s_s;
-            int ns = 0;
-            for (int n = 0; n < nmat; n++) {
-              v(b, cm::electron_sie(n), k, j, i) = 0.0;
-              if (v(b, ccmat::rho(n), k, j, i) > 0.0) {
-                slice[ns] = n;
-                rhobar_s[ns] = v(b, ccmat::rho(n), k, j, i);
-                alpha_s[ns] = v(b, ccmat::volume_fraction(n), k, j, i);
-                ns++;
-              }
-            }
-            closure_impl::LocalEosIndexer<RiotEOS::EOS> eos_e(
-                slice.data(), eos_map.data(), electron_eos);
-            RiotEOS::LambdaIndexerMultiCoord<decltype(v)> lambda(v, slice.data(), b, k, j,
-                                                                 i);
-            Real &T_e = pv(ccbulk::electron_temperature(), kji);
-            T_e = Ionization::ElectronShares(
-                ns, eos_e, lambda, rhobar_s.data(), alpha_s.data(),
-                pv(ccbulk::electron_internal_energy(), kji), T_e,
-                pv(ccbulk::temperature(), kji), Te_root_tol, s_s.data());
-            for (int q = 0; q < ns; q++) {
-              v(b, cm::electron_sie(slice[q]), k, j, i) = s_s[q] / rhobar_s[q];
-            }
-          });
-          idx_range.TeamBarrier();
-        }
-
         // The ion temperature, pressure and specific heat of each present material
         for (int n = 0; n < nmat; n++) {
           auto pv_n = RiotLoop::make_sparse_pack_view(idx_range, v, n);
@@ -481,17 +480,15 @@ static void FillMaterialStates(MeshData<Real> *md) {
               const Real rho_val = pv_n(cm::rho(), kji);
               const Real sie = pv_n(cm::sie(), kji);
               const bool present = (rho_val > 0.0);
-              const Real sie_i = electrons ? sie - pv_n(cm::electron_sie(), kji) : sie;
               pv_n(cm::temperature(), kji) =
-                  present ? eosm_c.TemperatureFromDensityInternalEnergy(rho_val, sie_i,
+                  present ? eosm_c.TemperatureFromDensityInternalEnergy(rho_val, sie,
                                                                         lambda)
                           : 0.0;
               pv_n(cm::pressure(), kji) =
-                  present
-                      ? eosm_c.PressureFromDensityInternalEnergy(rho_val, sie_i, lambda)
-                      : 0.0;
+                  present ? eosm_c.PressureFromDensityInternalEnergy(rho_val, sie, lambda)
+                          : 0.0;
               pv_n(cm::specific_heat(), kji) =
-                  present ? eosm_c.SpecificHeatFromDensityInternalEnergy(rho_val, sie_i,
+                  present ? eosm_c.SpecificHeatFromDensityInternalEnergy(rho_val, sie,
                                                                          lambda)
                           : 0.0;
             });

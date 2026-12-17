@@ -642,7 +642,7 @@ void MultiGroup<temperature>::MeshPostInitialization(parthenon::Mesh *mesh,
 
   if (pack.GetNBlocks() == 0) return;
 
-  Multiphysics::FillInteriorDerived(md);
+  Multiphysics::FillInteriorDerived<false>(md);
 
   BlackBodyHelper bb_helper(md->GetMeshPointer());
   const int ngroup = pack.GetSizeHost(0, Egroup());

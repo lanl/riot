@@ -659,6 +659,8 @@ class BlockInitData {
   int num_mask, num_state;
   parthenon::Coordinates_t *coords;
   bool do_3t, fully_ionized;
+  // E_m holds the ion energy alone (Closure::IonMaterialEnergies)
+  bool ion_energies = false;
 
   inline auto coordinate_velocities(Real *v) {
     if constexpr (parthenon::IsCoord<parthenon::UniformCylindrical>()) {
@@ -774,7 +776,7 @@ class BlockInitData {
     my += rho_cont * v2;
     mz += rho_cont * v3;
     const Real ske = 0.5 * (v[ivx] * v[ivx] + v[ivy] * v[ivy] + v[ivz] * v[ivz]);
-    material_energy += rho_cont * (sie + sie_e + ske);
+    material_energy += rho_cont * (sie + (ion_energies ? 0.0 : sie_e) + ske);
     electron_energy += rho_cont * sie_e;
     rhozbar += rho_cont * zbar;
   }

@@ -258,6 +258,7 @@ void BlockInitData::InitBlock(MeshBlock *pmb, ParameterInput *pin) {
   auto rc = pmb->meshblock_data.Get();
   auto pmesh = pmb->pmy_mesh;
   ndim = pmesh->ndim;
+  ion_energies = Closure::IonMaterialEnergies(pmesh);
 
   coords = &pmb->coords;
 
@@ -278,12 +279,6 @@ void BlockInitData::InitBlock(MeshBlock *pmb, ParameterInput *pin) {
     independent_init_vars.erase(ccmat::ionization_zbar::name());
     independent_init_vars.erase(ccmat::electron_internal_energy::name());
   }
-
-  // The regions set E_m. Without the closure of the initial state (relaxation mode
-  // only), the material states the regions set are evolved as given
-  const bool apply_closure = pin->GetOrAddBoolean("regions", "apply_closure", true);
-  PARTHENON_REQUIRE_THROWS(apply_closure || Closure::RelaxationMode(pmesh),
-                           "regions/apply_closure = false needs closure relaxation mode");
 
   block_loop<mask>([&](const int k, const int j, const int i) {
     region_id(k, j, i) = -1;
@@ -376,16 +371,6 @@ void BlockInitData::InitBlock(MeshBlock *pmb, ParameterInput *pin) {
     }
   }
   var_mirror_map.clear();
-
-  // close the initial state in PTE and set E_m from it
-  if (apply_closure) {
-    parthenon::BlockList_t block_list{rc->GetBlockSharedPointer()};
-    MeshData<Real> md("regions::closure", block_list, pmesh);
-    md.GetBlockData(0) = rc;
-    Multiphysics::FillInteriorFields(&md);
-    Closure::ApplyPTE(&md);
-    Multiphysics::PostCommsFillDerived(&md);
-  }
 }
 
 //----------------------------------------------------------------------------------------

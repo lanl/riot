@@ -312,7 +312,7 @@ Packages_t RiotDriver::ProcessPackages(std::unique_ptr<ParameterInput> &pin) {
 
   // set FillDerived functions where necessary
   if (do_hydro) {
-    riot->PreCommFillDerivedMesh = Multiphysics::FillInteriorDerived;
+    riot->PreCommFillDerivedMesh = Multiphysics::FillInteriorDerived<true>;
     riot->PreFillDerivedMesh = Multiphysics::PostCommsFillDerived;
   }
 

@@ -88,7 +88,7 @@ def make_input():
 
     riot.input("physics", hydro=True, mhd=True)
 
-    riot.input("hydro", recon="plm", cfl=0.4)
+    riot.input("hydro", recon="plm", cfl=0.4, temp_floor=1.0e-10)
 
     if args.amr:
         # Refine where B_r > 0 or B_z > 0, so fine/coarse boundaries cut through the loop

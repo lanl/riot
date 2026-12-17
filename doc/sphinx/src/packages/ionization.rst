@@ -54,7 +54,7 @@ Alternatively the package can instead advance a conserved electron *entropy* den
 
      \frac{\partial s_e}{\partial t} + \nabla\!\cdot\!\left(s_e\vec{v}\right) = 0 ,
 
-converting between :math:`s_e` and :math:`u_e` as needed. The choice is controlled by ``advect_electron_entropy``.
+converting between :math:`s_e` and :math:`u_e` as needed. The choice is controlled by ``advect_electron_entropy``. In closure relaxation mode, where the material energies exclude the electrons, the materials give up the change of :math:`u_e` that the entropy sets beyond its flux update, in proportion to their mass, so that the total energy is conserved.
 
 Electron–Ion Energy Exchange
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~

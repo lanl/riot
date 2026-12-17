@@ -12,6 +12,7 @@
 //========================================================================================
 // This file was made in part with generative AI.
 
+#include "closure/closure.hpp"
 #include "riot_pgen/pgen.hpp"
 
 #include <utils/constants.hpp>
@@ -66,11 +67,13 @@ void ProblemGenerator(MeshBlock *pmb, ParameterInput *pin) {
       ccmat::volume_fraction, ccmat::total_material_energy, ccbulk::momentum,
       ccbulk::temperature, ccbulk::electron_temperature, ccbulk::electron_internal_energy,
       ccbulk::electron_pressure, ccbulk::pressure, ccbulk::electron_number_density,
-      cm::ionization_zbar>((pmb->resolved_packages).get());
+      cm::ionization_zbar, ccmat::ionization_zbar>((pmb->resolved_packages).get());
   auto pack = desc.GetPack(rc.get());
 
   constexpr int mat_id = 0;
 
+  // E_m holds the ion energy alone in relaxation mode
+  const bool ion_energies = Closure::IonMaterialEnergies(pmb->pmy_mesh);
   pmb->par_for(
       "ProblemGenerator::conduction_analytic", kb.s, kb.e, jb.s, jb.e, ib.s, ib.e,
       KOKKOS_LAMBDA(const int k, const int j, const int i) {
@@ -106,6 +109,7 @@ void ProblemGenerator(MeshBlock *pmb, ParameterInput *pin) {
         // assume fully ionized
         const Real ne = rho0 / abar / 1.66054e-24 * zbar;
         pack(0, ccbulk::electron_number_density(), k, j, i) = ne;
+        pack(0, ccmat::ionization_zbar(mat_id), k, j, i) = rho0 * zbar;
         pack(0, cm::ionization_zbar(mat_id), k, j, i) = zbar;
 
         // internal energy density
@@ -116,7 +120,7 @@ void ProblemGenerator(MeshBlock *pmb, ParameterInput *pin) {
         const Real ue = sie_e * rho0;
         const Real ui = sie_i * rho0;
         pack(0, ccbulk::electron_internal_energy(), k, j, i) = ue;
-        pack(0, ccmat::total_material_energy(0), k, j, i) = ui + ue;
+        pack(0, ccmat::total_material_energy(0), k, j, i) = ion_energies ? ui : ui + ue;
 
         // electron and total pressure
         const Real pe = eose.PressureFromDensityTemperature(rho0, Te, lambda[mat_id]);

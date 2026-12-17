@@ -35,7 +35,9 @@ Heaviside–Lorentz fields (so :math:`\nabla\!\times\!\vec{B} =
 
 Each ``ccmat::total_material_energy`` contains internal energy and the
 material's share of kinetic energy. RIOT derives ``ccbulk::total_energy``
-by summing those energies and adding the cell's magnetic energy once.
+by summing those energies and adding the cell's magnetic energy once
+(and, in relaxation mode with ionization, the electron energy, which
+belongs to the cell).
 That magnetic energy is its own cell field :math:`e_B`
 (``ccbulk::magnetic_energy``), so remeshing conserves
 :math:`\sum_m E_m + e_B`. Each stage, and the implicit resistivity, set

@@ -803,6 +803,8 @@ TaskStatus ApplyRHS(MeshData<Real> *md, const Real dt) {
 
   const bool material_temperatures =
       !CoupledFields<temperature>::electrons && Materials::SeparateTemperatures(pm);
+  // In relaxation mode the electrons belong to the cell rather than to the E_m
+  const bool share_electrons = !Closure::RelaxationMode(pm);
 
   // Apply explicit source term
   auto idx_space =
@@ -918,8 +920,9 @@ TaskStatus ApplyRHS(MeshData<Real> *md, const Real dt) {
             tbase = tadv; // overwritten upon PTE
             if constexpr (coupled::electrons) {
               pack(b, internal_energy(), k, j, i) += delta_er;
-              RadiationShared::ShareElectronFeedback(eos, eos_map, delta_er, pack, b, k,
-                                                     j, i);
+              if (share_electrons)
+                RadiationShared::ShareElectronFeedback(eos, eos_map, delta_er, pack, b,
+                                                       k, j, i);
             } else {
               // Into E_m, from the temperatures of this substep to the advanced ones.
               // The first starts from the material temperatures, the next from the

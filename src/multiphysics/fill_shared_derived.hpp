@@ -25,7 +25,8 @@ using namespace parthenon::package::prelude;
 namespace Multiphysics {
 
 void PostCommsFillDerived(MeshData<Real> *rc);
-void FillInteriorDerived(MeshData<Real> *rc);
+template <bool relax>
+TaskStatus FillInteriorDerived(MeshData<Real> *md);
 void FillInteriorFields(MeshData<Real> *md);
 
 // Helpers shared by the state fills (PostCommsFillDerived and

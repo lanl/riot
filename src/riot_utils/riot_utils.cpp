@@ -28,6 +28,7 @@
 #include <parthenon/package.hpp>
 
 #include "closure/closure.hpp"
+#include "multiphysics/fill_shared_derived.hpp"
 #include "riot_utils.hpp"
 #include "variables.hpp"
 
@@ -42,10 +43,9 @@ parthenon::TaskID AddDerivedTasks(parthenon::TaskList &tl, parthenon::TaskID dep
                                   std::shared_ptr<MeshData<Real>> &md_derived,
                                   std::shared_ptr<MeshData<Real>> &md_comm) {
   using parthenon::Update::FillDerived;
-  using parthenon::Update::PreCommFillDerived;
   auto *pmesh = md_derived->GetMeshPointer();
   auto int_derived =
-      tl.AddTask(dependency, PreCommFillDerived<MeshData<Real>>, md_derived.get());
+      tl.AddTask(dependency, Multiphysics::FillInteriorDerived<false>, md_derived.get());
   auto set_bc = parthenon::AddBoundaryExchangeTasks<parthenon::BoundaryType::any>(
       int_derived, tl, md_comm, pmesh->multilevel);
   return tl.AddTask(set_bc, FillDerived<MeshData<Real>>, md_derived.get());

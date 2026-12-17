@@ -143,7 +143,7 @@ def make_input():
 
     riot.input("physics", hydro=True, strength=True)
 
-    riot.input("hydro", recon="ppm4", cfl=0.9, amr_interface=True)
+    riot.input("hydro", recon="ppm4", cfl=0.9, amr_interface=True, temp_floor=1.0e-10)
 
 
 class Be_shell:

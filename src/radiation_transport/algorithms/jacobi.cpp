@@ -1497,7 +1497,9 @@ TaskStatus JacobiFeedback(MeshData<Real> *rbase, MeshData<Real> *riter,
           if (relaxation)
             vu(b, temperature(), k, j, i) = vg(b, ccr::temperature(), k, j, i);
           vu(b, internal_energy(), k, j, i) += dE;
-          RadiationShared::ShareElectronFeedback(eos_, eos_map_, dE, vu, b, k, j, i);
+          // In relaxation mode the electrons belong to the cell rather than to the E_m
+          if (!relaxation)
+            RadiationShared::ShareElectronFeedback(eos_, eos_map_, dE, vu, b, k, j, i);
         } else {
           // Into E_m, from the temperatures before the solve to the advanced ones
           std::array<int, RiotLimits::MAX_MATERIALS> map;

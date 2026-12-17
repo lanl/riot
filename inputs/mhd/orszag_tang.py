@@ -104,7 +104,7 @@ def make_input():
 
     riot.input("physics", hydro=True, mhd=True)
 
-    riot.input("hydro", recon="plm", cfl=0.4)
+    riot.input("hydro", recon="plm", cfl=0.4, temp_floor=1.0e-10)
 
     riot.input("regions", file=__file__, name="orszag_tang")
 

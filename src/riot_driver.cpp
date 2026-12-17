@@ -456,7 +456,8 @@ TaskCollection RiotDriver::RiotStepTasks() {
         // Keep the advected guesses, repairing any newly active materials.
         ready = tl.AddTask(ready, Hydro::GuessCellVolumeFractions, mu0.get());
       }
-      auto int_derived = tl.AddTask(ready, PreCommFillDerived<MeshData<Real>>, mu0.get());
+      auto int_derived =
+          tl.AddTask(ready, Multiphysics::FillInteriorDerived<false>, mu0.get());
 
       // communicate boundaries
       auto set_bc = parthenon::AddBoundaryExchangeTasks(int_derived | max_signal, tl, mu0,

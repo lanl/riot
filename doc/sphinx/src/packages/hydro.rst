@@ -161,23 +161,33 @@ The settings ``closure/pressure`` and ``closure/thermal`` each accept
   temperature for the implicit solve. With ionization it couples to
   the electron temperature.
 
-After each operator-split fluid update, RIOT applies the closure once
-before exchanging boundary data. Full PTE uses the direct closure.
-All other modes use a zero-duration stage. Pressure equilibrium alone
-allows pressure work without additional heat exchange. Thermal equilibrium
-alone redistributes energy at fixed material volumes. When neither
-constraint is instantaneous, RIOT skips the coupled solve and checks the
-updated state for any needed repairs. Finite-rate exchange advances only
-during the integration stages.
+After each operator-split fluid update, and after initialization,
+restart and mesh refinement, RIOT applies a zero-duration relaxation
+before exchanging boundary data. It enforces the closures set to
+equilibrium. Pressure equilibrium alone allows pressure work without
+additional heat exchange. Thermal equilibrium alone redistributes energy
+at fixed material volumes. When neither is in equilibrium, RIOT skips the
+coupled solve and checks the state for any needed repairs. Finite-rate
+exchange advances only during the integration stages, so finite-rate
+components of an initial state start as given. Full PTE instead applies
+the direct closure in every derived fill.
 
 With ionization, the all-equilibrium PTE closure uses ion energies
 and the ion EOS to enforce common ion pressure and temperature. In
 relaxation mode, ``closure/thermal`` must be ``frozen`` because electrons
-mediate heat exchange. Pressure relaxation acts on the ions alone. The
-bulk electron internal energy density stays fixed during relaxation.
-RIOT recomputes electron shares at the new densities and subtracts the
-share of each material removed from the cell. Equal ion pressures can
-leave different total material pressures when electron pressures differ.
+mediate heat exchange. The electrons belong to the cell rather than to
+the materials: each material energy holds its ion and kinetic energy,
+and the bulk energy adds the electron internal energy density. Pressure
+relaxation acts on the ions alone. The bulk electron internal energy
+density stays fixed during relaxation, also when a material is removed
+from the cell. Equal ion pressures can leave different total material
+pressures when electron pressures differ. In the integration stages each
+material receives its mass share of the bulk work less the electron
+work, and the ion pressure work of its volume change. With electron
+entropy advection, the electron work is the change of the electron
+energy that the entropy sets. Split electron
+heating, such as conduction, radiation, burn products and the laser,
+changes the electron energy alone.
 
 For material mass per cell volume :math:`b_m`, volume fraction :math:`a_m`,
 specific energy :math:`e_m` and bulk modulus :math:`K_m`, the local

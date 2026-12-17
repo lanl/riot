@@ -20,6 +20,7 @@
 #include <kokkos_abstraction.hpp>
 
 // Riot incldues
+#include "closure/closure.hpp"
 #include "closure/deposit.hpp"
 #include "ionization/ionization.hpp"
 #include "materials/materials.hpp"
@@ -703,8 +704,8 @@ Real IntegratedReactionCount(MeshData<Real> *md, const int mat, const int reacti
 //! materials that hold the mass. The material dudt carries the reactant losses and the
 //! kinetic energy of the mass sources. Without ionization the products are shared by
 //! heat capacity at the updated masses (DepositEnergy). With ionization they heat the
-//! electrons: UpdateToNextStage has added the dudt u_e, and the E_m share that energy by
-//! electron heat capacity.
+//! electrons: UpdateToNextStage has added the dudt u_e, and in pte mode the E_m share that
+//! energy by electron heat capacity. In relaxation mode the electrons belong to the cell.
 TaskStatus AddReactionEnergy(MeshData<Real> *umd, MeshData<Real> *src,
                              const Real beta_dt) {
   namespace ccbulk = cell_variables::cell_averaged::bulk;
@@ -712,6 +713,7 @@ TaskStatus AddReactionEnergy(MeshData<Real> *umd, MeshData<Real> *src,
   namespace cm = cell_variables::material_averaged;
   auto pm = umd->GetParentPointer();
   const bool electrons = pm->packages.Get("riot")->Param<bool>("do_ionization");
+  if (Closure::IonMaterialEnergies(pm)) return TaskStatus::complete;
   auto &materials = pm->packages.Get("materials");
   const auto &eos =
       materials->Param<RiotEOS::EOS_Array_t>(electrons ? "d.d.electron_EOS" : "d.d.EOS");

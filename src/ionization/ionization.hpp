@@ -238,8 +238,8 @@ EquilibrateElectronIons(BulkIons, const RiotEOS::EOS_Array_t &ion_eos,
 // / tau_ei,m, by linearized backward Euler.  With C_m = rhobar_m c_v,i,m, T_i,m' = (C_m
 // T_i,m + k_m dt T_e') / (C_m + k_m dt), and T_e' = (C_e T_e + sum a_m T_i,m) / (C_e +
 // sum a_m), a_m = C_m k_m dt / (C_m + k_m dt), C_e = sum rhobar_m c_v,e,m.  The ions of m
-// give Q_m = a_m (T_i,m - T_e') to u_e, and E_m changes by -Q_m + (rhobar_m c_v,e,m /
-// C_e) sum Q_n, the electron share of the gain, so that sum E_m is unchanged.
+// give Q_m = a_m (T_i,m - T_e') to u_e: E_m, which holds the ions alone, changes by -Q_m
+// and u_e by sum Q_m.
 template <typename Lambda_t, class pack_t, typename EosMap_t>
 KOKKOS_FORCEINLINE_FUNCTION void
 EquilibrateElectronIons(MaterialIons, const RiotEOS::EOS_Array_t &ion_eos,
@@ -287,9 +287,6 @@ EquilibrateElectronIons(MaterialIons, const RiotEOS::EOS_Array_t &ion_eos,
     const Real q = a[m] * (v(b, cm::temperature(m), k, j, i) - tele1);
     v(b, ccmat::total_material_energy(m), k, j, i) -= q;
     q_sum += q;
-  }
-  for (int m = 0; m < nmat; m++) {
-    v(b, ccmat::total_material_energy(m), k, j, i) += q_sum * ce[m] / ce_sum;
   }
   v(b, ccbulk::electron_temperature(), k, j, i) = tele1;
   v(b, ccbulk::electron_internal_energy(), k, j, i) += q_sum;
@@ -365,6 +362,8 @@ IonShares(const pack_t &v, const int b, const int k, const int j, const int i,
 // Shares the energy de_e given to the electrons of a cell among S(m), by default the
 // E_m, by rhobar_m c_v,e,m(rho_m, T_e), so that every material's electron temperature
 // rises by the same amount to first order.  Without heat capacity the shares are by mass.
+// Only pte mode shares: in relaxation mode the electrons belong to the cell (see
+// Closure::IonMaterialEnergies).
 template <typename Lambda_t, class pack_t, typename EosMap_t, typename Target_t>
 KOKKOS_FORCEINLINE_FUNCTION void
 SplitEnergyToMaterials(const RiotEOS::EOS_Array_t &electron_eos, const EosMap_t &eos_map,
@@ -528,6 +527,7 @@ KOKKOS_FORCEINLINE_FUNCTION void PerMaterialEnergyPressureBmod(
         // For consistency, update per material total pressure to include electron
         // pressure
         pv_n(cm::pressure(), kji) += mask * P_e_m;
+        pv_n(cm::electron_pressure(), kji) = P_e_m;
 
         // compute bulk electron bulk modulus and electron gruneisen parameter
         pv(ccbulk::electron_bulk_modulus(), kji) =

@@ -471,6 +471,8 @@ TaskStatus SplitToMaterials(MeshData<Real> *md, MeshData<Real> *target,
   namespace ccmat = cell_variables::cell_averaged::mat;
   namespace cm = cell_variables::material_averaged;
   auto pm = md->GetParentPointer();
+  // The electrons belong to the cell rather than to the E_m
+  if (Closure::IonMaterialEnergies(pm)) return TaskStatus::complete;
   auto &materials = pm->packages.Get("materials");
   const auto &electron_eos = materials->Param<RiotEOS::EOS_Array_t>("d.d.electron_EOS");
   const auto &eos_from_matid =
@@ -613,10 +615,15 @@ void ConvertElectronEnergyEntropyWork(MeshData<Real> *md, const EntropyDirection
   // if ((!advect_electron_entropy) && (dir == EntropyDirection::ToEnergy)) return;
   if (!advect_electron_entropy) return;
 
+  // When E_m excludes the electrons, the materials give up the electron energy that
+  // the entropy sets beyond the flux update of u_e, by mass share as the exchange
+  // source does with the pdV work of the energy equation
+  const bool ion_energies = Closure::IonMaterialEnergies(pm);
   auto v =
       riot::MakePack<ccbulk::electron_pressure, ccbulk::rho, ccbulk::electron_entropy,
                      ccbulk::electron_internal_energy, ccmat::rho,
-                     ccbulk::electron_temperature, ccbulk::electron_bulk_modulus,
+                     ccmat::total_material_energy, ccbulk::electron_temperature,
+                     ccbulk::electron_bulk_modulus,
                      ccbulk::electron_gruneisen_parameter>(md);
   const int nblocks = v.GetNBlocks();
 
@@ -658,7 +665,16 @@ void ConvertElectronEnergyEntropyWork(MeshData<Real> *md, const EntropyDirection
           RiotLoop::inner(idx_range, [&](const auto kji) {
             const Real gam = bmod_e(kji) / (p_e(kji) + 1e-16);
             s_e(kji) /= rho(kji); // convert to specific
-            uu_e(kji) = s_e(kji) * std::pow(rho(kji), gam) / Gamma_e(kji);
+            const Real u_e = s_e(kji) * std::pow(rho(kji), gam) / Gamma_e(kji);
+            if (ion_energies) {
+              const Real de_share = (u_e - uu_e(kji)) / rho(kji);
+              const auto [k, j, i] = idx_range.GetKJI(kji);
+              for (int m = 0; m < nmat; m++) {
+                v(b, ccmat::total_material_energy(m), k, j, i) -=
+                    v(b, ccmat::rho(m), k, j, i) * de_share;
+              }
+            }
+            uu_e(kji) = u_e;
           });
         }
       });
@@ -1048,9 +1064,11 @@ TaskStatus SetLocal(MeshData<Real> *md, MeshData<Real> *md_out) {
       materials->Param<parthenon::ParArray1D<int>>("d.EOS_from_matid");
   const auto &nphase = materials->Param<parthenon::ParArray1D<int>>("d.nphase");
 
+  // Each material's ion heat capacity is taken at its own temperature, as in the bulk
+  // temperature of the derived fill
   auto v = riot::MakePack<cm::lT_cache, cm::lr_cache, cm::rho, ccmat::rho, ccbulk::rho,
                           ccbulk::electron_temperature, ccbulk::temperature,
-                          cm::ionization_zbar, ccmat::volume_fraction,
+                          cm::temperature, cm::ionization_zbar, ccmat::volume_fraction,
                           Ionization::temperature_old>(md);
   auto v_out = riot::MakePack<Ionization::diag_loc>(md_out);
   const int nblocks = v.GetNBlocks();
@@ -1089,15 +1107,14 @@ TaskStatus SetLocal(MeshData<Real> *md, MeshData<Real> *md_out) {
           RiotEOS::FillEosMap<ccmat::rho>(v, b, nmat, eos_from_matid, nphase, eos_map);
 
           RiotLoop::inner(idx_range, [&](const int k, const int j, const int i) {
-            const Real tion = v(b, ccbulk::temperature(), k, j, i);
             Real rhocvi_sum = 0.0;
             RiotEOS::LambdaIndexerMulti<decltype(v)> lambda(v, b, k, j, i);
             for (int m = 0; m < nmat; ++m) {
               auto &eosi = ion_eos(eos_map[m]);
               const Real rhom = v(b, cm::rho(m), k, j, i);
               const Real fvm = v(b, ccmat::volume_fraction(m), k, j, i);
-              const Real cvim =
-                  eosi.SpecificHeatFromDensityTemperature(rhom, tion, lambda[m]);
+              const Real cvim = eosi.SpecificHeatFromDensityTemperature(
+                  rhom, v(b, cm::temperature(m), k, j, i), lambda[m]);
 
               rhocvi_sum += rhom * cvim * fvm;
             }
@@ -1164,6 +1181,9 @@ TaskStatus UpdateStateFromConduction(MeshData<Real> *md_base, MeshData<Real> *md
       materials->Param<parthenon::ParArray1D<int>>("d.EOS_from_matid");
   const auto &nphase = materials->Param<parthenon::ParArray1D<int>>("d.nphase");
 
+  // In relaxation mode the electrons belong to the cell rather than to the E_m
+  const bool share_electrons = !Closure::RelaxationMode(pm);
+
   auto v = riot::MakePack<Ionization::delta>(md_u);
   auto v_base =
       riot::MakePack<cm::lT_cache, cm::lr_cache, cm::rho, ccmat::rho, ccbulk::rho,
@@ -1171,7 +1191,7 @@ TaskStatus UpdateStateFromConduction(MeshData<Real> *md_base, MeshData<Real> *md
                      cm::ionization_zbar, ccmat::volume_fraction,
                      ccbulk::electron_internal_energy, Ionization::delta,
                      Ionization::temperature_old, Ionization::temp_tstep_criterion,
-                     ccmat::total_material_energy>(md_base);
+                     ccmat::total_material_energy, cm::temperature>(md_base);
   const int nblocks = v.GetNBlocks();
 
   using lt = RiotUtils::LoopType<>;
@@ -1201,8 +1221,9 @@ TaskStatus UpdateStateFromConduction(MeshData<Real> *md_base, MeshData<Real> *md
 
               rhocve_sum += fvm * rhom * cvem;
               // Share the electron energy change by heat capacity.
-              v_base(b, ccmat::total_material_energy(m), k, j, i) -=
-                  fvm * rhom * cvem * delta;
+              if (share_electrons)
+                v_base(b, ccmat::total_material_energy(m), k, j, i) -=
+                    fvm * rhom * cvem * delta;
             }
             tele -= delta;
             const Real dE = -rhocve_sum * delta;
@@ -1236,8 +1257,9 @@ TaskStatus UpdateStateFromConduction(MeshData<Real> *md_base, MeshData<Real> *md
               const Real rhom =
                   v_base(b, cm::rho(m), k, j, i); // physical density (not cell averaged)
               const Real fvm = v_base(b, ccmat::volume_fraction(m), k, j, i);
-              const Real cvim =
-                  eosi.SpecificHeatFromDensityTemperature(rhom, tion, lambda[m]);
+              // The ion heat capacities of SetLocal
+              const Real cvim = eosi.SpecificHeatFromDensityTemperature(
+                  rhom, v_base(b, cm::temperature(m), k, j, i), lambda[m]);
 
               // Each material's ion temperature moves by delta.
               v_base(b, ccmat::total_material_energy(m), k, j, i) -=

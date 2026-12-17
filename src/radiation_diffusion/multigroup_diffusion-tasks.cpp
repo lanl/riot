@@ -493,6 +493,8 @@ parthenon::TaskStatus MultiGroupTasks<temperature>::CorrectTotalEnergy(
   const auto &eos_from_matid =
       materials->Param<parthenon::ParArray1D<int>>("d.EOS_from_matid");
   const auto &nphase = materials->Param<parthenon::ParArray1D<int>>("d.nphase");
+  // In relaxation mode the electrons belong to the cell rather than to the E_m
+  const bool share_electrons = !Closure::RelaxationMode(pmesh);
 
   // The electron internal energy over the interior plus one ghost layer, matching the old
   // RawMemoryIndexer halo of 1, and E_m over the same cells.
@@ -515,10 +517,12 @@ parthenon::TaskStatus MultiGroupTasks<temperature>::CorrectTotalEnergy(
           Real &eint = pack_base(b, internal_energy(), k, j, i);
           const Real dE = eint_new(k, j, i) - eint;
           if constexpr (split_electrons) {
-            RiotEOS::LambdaIndexerMulti<decltype(pack_base)> lambda(pack_base, b, k, j,
-                                                                    i);
-            Ionization::SplitEnergyToMaterials(eos, eos_map, lambda, dE, pack_base, b, k,
-                                               j, i);
+            if (share_electrons) {
+              RiotEOS::LambdaIndexerMulti<decltype(pack_base)> lambda(pack_base, b, k,
+                                                                      j, i);
+              Ionization::SplitEnergyToMaterials(eos, eos_map, lambda, dE, pack_base, b,
+                                                 k, j, i);
+            }
             eint = eint_new(k, j, i);
           } else {
             Closure::DepositEnergy(

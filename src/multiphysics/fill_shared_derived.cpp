@@ -48,6 +48,7 @@ void FillInteriorFields(MeshData<Real> *md) {
   auto pm = md->GetParentPointer();
   auto riot = pm->packages.Get("riot");
   const bool do_ionization = riot->Param<bool>("do_ionization");
+  const bool ion_energies = Closure::IonMaterialEnergies(pm);
   const bool do_mhd =
       riot->Param<bool>("do_hydro") && pm->packages.Get("hydro")->Param<bool>("do_mhd");
 
@@ -83,6 +84,13 @@ void FillInteriorFields(MeshData<Real> *md) {
                     : pv(ccbulk::rho(), kji) + std::max(pv_sp(ccmat::rho(), kji), 0.0);
             Real &E = pv(ccbulk::total_energy(), kji);
             E = (m == 0 ? Real(0) : E) + pv_sp(ccmat::total_material_energy(), kji);
+          });
+          idx_range.TeamBarrier();
+        }
+        // The electrons belong to the cell rather than to the E_m
+        if (ion_energies) {
+          RiotLoop::inner(idx_range, [&](const auto kji) {
+            pv(ccbulk::total_energy(), kji) += pv(ccbulk::electron_internal_energy(), kji);
           });
           idx_range.TeamBarrier();
         }
@@ -126,13 +134,24 @@ void FillInteriorFields(MeshData<Real> *md) {
       });
 }
 
-// Fill the interior before communication after a stage or remesh. The closure of each
-// mode sets the masked material densities and volume fractions and the temperature and
-// ion pressure of every allocated material, which is all the modes differ by.
-void FillInteriorDerived(MeshData<Real> *md) {
+// Fill the interior before communication. The closure of each mode sets the masked
+// material densities and volume fractions and the temperature and ion pressure of every
+// allocated material, which is all the modes differ by. With relax, relaxation mode first
+// relaxes over zero duration, which the fills Parthenon runs at initialization, restart
+// and remesh need. The stage and split tasks have already relaxed.
+template <bool relax>
+TaskStatus FillInteriorDerived(MeshData<Real> *md) {
+  if constexpr (relax) {
+    if (Closure::RelaxationMode(md->GetParentPointer())) {
+      Closure::Relax(md, Closure::Stage{});
+    }
+  }
   FillInteriorFields(md);
   Closure::FillInteriorDerived(md);
+  return TaskStatus::complete;
 }
+template TaskStatus FillInteriorDerived<true>(MeshData<Real> *md);
+template TaskStatus FillInteriorDerived<false>(MeshData<Real> *md);
 
 //----------------------------------------------------------------------------------------
 //! \fn  void Multiphysics::PostCommsFillDerived
@@ -160,6 +179,7 @@ void PostCommsFillDerived(MeshData<Real> *md) {
       materials->Param<parthenon::ParArray1D<int>>("d.EOS_from_matid");
 
   const bool do_ionization = riot->Param<bool>("do_ionization");
+  const bool ion_energies = Closure::IonMaterialEnergies(pm);
   EOS_Array_t electron_eos;
   Real Te_root_tol;
   if (do_ionization) {
@@ -181,6 +201,7 @@ void PostCommsFillDerived(MeshData<Real> *md) {
       ccmat::total_material_energy, ccmat::electron_internal_energy, cm::ionization_zbar,
       cm::rho, cm::sie, cm::internal_energy, cm::temperature, cm::pressure,
       cm::bulk_modulus, cm::specific_heat, cm::electron_sie, cm::electron_internal_energy,
+      cm::electron_pressure,
       cm::lT_cache, cm::lr_cache, ccbulk::rho, ccbulk::momentum, ccbulk::total_energy,
       ccbulk::velocity, ccbulk::internal_energy, ccbulk::pressure, ccbulk::bulk_modulus,
       ccbulk::temperature, ccbulk::electron_internal_energy, ccbulk::electron_temperature,
@@ -275,8 +296,9 @@ void PostCommsFillDerived(MeshData<Real> *md) {
       // Resets bulk pressure and energy to totals, rather than ion-only
       Ionization::ConvertEnergyPressureBulkIon<Ionization::ToTotal>(idx_range, v, b);
 
-      // Set per-material internal energy by volume to be total
-      for (int n = 0; n < nmat; ++n) {
+      // Set per-material internal energy by volume to be total, unless the electrons
+      // belong to the cell and E_m holds the ion energy alone
+      for (int n = 0; n < nmat && !ion_energies; ++n) {
         auto pv_n = RiotLoop::make_sparse_pack_view(idx_range, v, n);
         RiotLoop::inner(idx_range, [&](const auto kji) {
           pv_n(ccmat::internal_energy(), kji) +=

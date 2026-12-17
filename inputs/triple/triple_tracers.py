@@ -128,7 +128,7 @@ def make_input():
     riot.input("physics", hydro=True, tracers=True)
 
     # Hydro configuration
-    riot.input("hydro", recon="plm", cfl=0.9, amr_interface=True)
+    riot.input("hydro", recon="plm", cfl=0.9, amr_interface=True, temp_floor=1.0e-10)
 
     # Tracer configuration - two swarms
     import numpy as np

@@ -1484,7 +1484,7 @@ TaskStatus Relax(MeshData<Real> *md, const Stage stage) {
 
   const bool sparse_physics = pm->packages.Get("riot")->Param<bool>("sparse_physics");
 
-  // With ionization the relaxation acts on the ions: E_m less the electron share s_m
+  // With ionization E_m holds the ion energy alone; the electrons belong to the cell
   const bool electrons = pm->packages.Get("riot")->Param<bool>("do_ionization");
   RiotEOS::EOS_Array_t electron_eos;
   Real Te_root_tol = 0.0;
@@ -1497,8 +1497,8 @@ TaskStatus Relax(MeshData<Real> *md, const Stage stage) {
       riot::MakePack<ccmat::volume_fraction, ccmat::rho, ccmat::total_material_energy,
                      ccbulk::momentum, ccbulk::temperature,
                      ccbulk::electron_internal_energy, ccbulk::electron_temperature,
-                     ccbulk::cell_delta, cm::lr_cache, cm::lT_cache, cm::ionization_zbar>(
-          md);
+                     ccbulk::cell_delta, cm::lr_cache, cm::lT_cache, cm::ionization_zbar,
+                     ccmat::ionization_zbar>(md);
   const int nblocks = v.GetNBlocks();
   if (nblocks == 0) return TaskStatus::complete;
   using LambdaIndexer_t = RiotEOS::LambdaIndexerMultiCoord<decltype(v)>;
@@ -1542,11 +1542,20 @@ TaskStatus Relax(MeshData<Real> *md, const Stage stage) {
           const Real uz = pv(ccbulk::momentum(2), kji) * irho;
           const Real ke = 0.5 * (ux * ux + uy * uy + uz * uz);
 
-          // The electron shares s_m of u_e, over the materials present
-          MaterialArray share;
-          Real u_e = 0.0, T_e = 0.0;
+          // The ionization state after the update, as FillInteriorFields sets it next
           if (electrons) {
-            u_e = pv(ccbulk::electron_internal_energy(), kji);
+            for (int m = 0; m < nmat; m++) {
+              mat[m](cm::ionization_zbar(), kji) =
+                  (mat[m](ccmat::rho(), kji) > 0.0) *
+                  mat[m](ccmat::ionization_zbar(), kji) /
+                  (mat[m](ccmat::rho(), kji) + 1.e-100);
+            }
+          }
+
+          // The electron shares s_m of u_e, for the electron moduli of the sound speeds
+          MaterialArray share{};
+          if (electrons && (need_acoustic || need_pandare)) {
+            const Real u_e = pv(ccbulk::electron_internal_energy(), kji);
             std::array<int, MAX_MATERIALS> present;
             MaterialArray rb_p, a_p, s_p;
             int np = 0;
@@ -1562,21 +1571,17 @@ TaskStatus Relax(MeshData<Real> *md, const Stage stage) {
             LocalEosIndexer<RiotEOS::EOS> eos_p(present.data(), eos_map.data(),
                                                 electron_eos);
             LambdaIndexer_t lambda_p(v, present.data(), b, k, j, i);
-            T_e = Ionization::ElectronShares(np, eos_p, lambda_p, rb_p.data(), a_p.data(),
-                                             u_e, pv(ccbulk::electron_temperature(), kji),
-                                             pv(ccbulk::temperature(), kji), Te_root_tol,
-                                             s_p.data());
+            Ionization::ElectronShares(np, eos_p, lambda_p, rb_p.data(), a_p.data(), u_e,
+                                       pv(ccbulk::electron_temperature(), kji),
+                                       pv(ccbulk::temperature(), kji), Te_root_tol,
+                                       s_p.data());
             for (int q = 0; q < np; q++)
               share[present[q]] = s_p[q];
           }
 
-          // Removes material m from the cell (and its electron share from u_e)
+          // Removes material m from the cell. The electrons stay with the cell.
           bool removed = false;
           auto remove = [&](const int m) {
-            if (electrons) {
-              u_e -= share[m];
-              share[m] = 0.0;
-            }
             removed = removed || S(m, comp::rhobar) != 0.0 || S(m, comp::energy) != 0.0;
             S(m, comp::alpha) = 0.0;
             S(m, comp::rhobar) = 0.0;
@@ -1672,7 +1677,6 @@ TaskStatus Relax(MeshData<Real> *md, const Stage stage) {
               valid_advected = valid_advected && ValidVolumeFraction(a_star_s[s]);
               // Match the arithmetic in FillMaterialStates.
               e_star_s[s] = S(m, comp::energy) / rhobar_s[s] - ke;
-              if (electrons) e_star_s[s] -= share[m] / rhobar_s[s];
             }
 
             const Real Tguess = std::max(pv(ccbulk::temperature(), kji), tfloor);
@@ -1706,9 +1710,9 @@ TaskStatus Relax(MeshData<Real> *md, const Stage stage) {
               }
               if (w_p == 0. && w_T == 0.) return false;
 
-              // Stage the total energies locally. Adding kinetic energy and
-              // electron shares, or renormalizing the fractions in FillDerived,
-              // can erase a cold root even when its specific energy passed.
+              // Stage the total energies locally. Adding kinetic energy, or
+              // renormalizing the fractions in FillDerived, can erase a cold root
+              // even when its specific energy passed.
               const auto result = relaxation_impl::SolveCoupledImpl(
                   n, eos_c, lambda_c, rhobar_s.data(), a_star_s.data(), e_star_s.data(),
                   w_p, w_T, tol, max_iter, alpha_s.data(), sie_s.data(), table_only);
@@ -1716,21 +1720,14 @@ TaskStatus Relax(MeshData<Real> *md, const Stage stage) {
               Real sum = 0.;
               for (int s = 0; s < n; ++s)
                 sum += alpha_s[s];
-              MaterialArray normalized, s_new;
+              MaterialArray normalized;
               for (int s = 0; s < n; ++s)
                 normalized[s] = alpha_s[s] / sum;
-              Real new_T_e = T_e;
-              if (electrons) {
-                new_T_e = Ionization::ElectronShares(
-                    n, eos_e, lambda_c, rhobar_s.data(), normalized.data(), u_e, T_e,
-                    pv(ccbulk::temperature(), kji), Te_root_tol, s_new.data());
-                if (!(new_T_e > 0 && Kokkos::isfinite(new_T_e))) return false;
-              }
               bool changed = sum != 1.;
               for (int s = 0; s < n; ++s) {
-                const Real rb = rhobar_s[s], ee = electrons ? s_new[s] : 0.;
-                de_s[s] = rb * (sie_s[s] + ke) + ee;
-                const Real recovered = de_s[s] / rb - ke - ee / rb;
+                const Real rb = rhobar_s[s];
+                de_s[s] = rb * (sie_s[s] + ke);
+                const Real recovered = de_s[s] / rb - ke;
                 changed = changed || recovered != sie_s[s];
                 sie_s[s] = recovered;
                 if (!Kokkos::isfinite(recovered)) return false;
@@ -1757,11 +1754,6 @@ TaskStatus Relax(MeshData<Real> *md, const Stage stage) {
                         normalized.data(), sie_s.data(), nullptr, table_only,
                         scratch.data(), offset))
                   return false;
-              }
-              if (electrons) {
-                T_e = new_T_e;
-                for (int s = 0; s < n; ++s)
-                  share[slice[s]] = s_new[s];
               }
               return true;
             };
@@ -1795,18 +1787,16 @@ TaskStatus Relax(MeshData<Real> *md, const Stage stage) {
               auto &stored = de_s;
               auto &minimum = T_s;
               for (int s = 0; s < n; ++s) {
-                const int m = slice[s];
-                const Real rb = rhobar_s[s], ee = electrons ? share[m] : 0.0;
-                minimum[s] = Fallback::StoredFloor(C_s[s], rb, ke, ee);
-                stored[s] = std::max(rb * (sie_s[s] + ke) + ee, minimum[s]);
+                const Real rb = rhobar_s[s];
+                minimum[s] = Fallback::StoredFloor(C_s[s], rb, ke, 0.0);
+                stored[s] = std::max(rb * (sie_s[s] + ke), minimum[s]);
               }
               auto original = [&](const int s) { return S(slice[s], comp::energy); };
               accepted = !conservative || Fallback::BalanceStoredRepair(
                                               n, original, minimum.data(), stored.data());
               for (int s = 0; s < n && accepted; ++s) {
-                const int m = slice[s];
-                const Real rb = rhobar_s[s], ee = electrons ? share[m] : 0.0;
-                const Real sie = stored[s] / rb - ke - ee / rb;
+                const Real rb = rhobar_s[s];
+                const Real sie = stored[s] / rb - ke;
                 const Real T = eos_c[s].TemperatureFromDensityInternalEnergy(
                     rb / alpha_s[s], sie, lambda_c[s]);
                 accepted = Fallback::MeetsTemperatureFloor(T, tfloor, sie, C_s[s]);
@@ -1847,11 +1837,6 @@ TaskStatus Relax(MeshData<Real> *md, const Stage stage) {
           if (n_kept < n) {
             for (int s = 0; s < n_kept; s++)
               S(slice[s], comp::alpha) /= asum;
-          }
-
-          if (electrons) {
-            pv(ccbulk::electron_internal_energy(), kji) = u_e;
-            pv(ccbulk::electron_temperature(), kji) = T_e;
           }
 
           // Removing mass carries away its momentum at the common velocity.

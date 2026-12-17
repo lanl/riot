@@ -25,6 +25,7 @@
 #include <kokkos_abstraction.hpp>
 #include <parthenon/package.hpp>
 
+#include "closure/closure.hpp"
 #include "hydro/hydro.hpp"
 #include "ionization/ionization.hpp"
 #include "microphysics/eos_riot.hpp"
@@ -273,8 +274,11 @@ TaskStatus ImplicitMaterialHeating(MeshData<Real> *md, const Conductivity &model
   auto v = riot::MakePack<ccmat::total_material_energy, ccmat::volume_fraction,
                           ccbulk::total_energy, ccbulk::bfield, ccmat::rho,
                           ccbulk::electron_temperature, cm::temperature, cm::rho,
-                          cm::ionization_zbar, ccbulk::magnetic_energy>(md);
+                          cm::ionization_zbar, ccbulk::magnetic_energy,
+                          ccbulk::electron_internal_energy>(md);
   if (v.GetNBlocks() == 0) return TaskStatus::complete;
+  // The electrons belong to the cell rather than to the E_m
+  const bool ion_energies = Closure::IonMaterialEnergies(md->GetParentPointer());
   using lt = RiotUtils::LoopType<>;
   auto idx_space =
       lt::GetIndexSpace(IndexDomain::interior, 0, v.GetNBlocks(), md, TE::CC);
@@ -292,6 +296,7 @@ TaskStatus ImplicitMaterialHeating(MeshData<Real> *md, const Conductivity &model
           Real heat = v(b, ccbulk::total_energy(), c.k, c.j, c.i) - magnetic;
           for (int m = 0; m < nmat; ++m)
             heat -= v(b, ccmat::total_material_energy(m), c.k, c.j, c.i);
+          if (ion_energies) heat -= v(b, ccbulk::electron_internal_energy(), c.k, c.j, c.i);
 
           shares.ForEach(c, [&](int m, Real share) {
             v(b, ccmat::total_material_energy(m), c.k, c.j, c.i) += share * heat;
