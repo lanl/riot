@@ -29,6 +29,7 @@ nz = 2 * (ndim > 2)
 
 nblock = 4
 err_tol = 1e-4
+energy_tol = 1e-12
 tlim = 1.0e-4
 dt = 1e-6
 max_ranks = 8
@@ -79,6 +80,12 @@ def run(**kwargs):
             f"parthenon/meshblock/nx1={blockresx}",
             f"parthenon/meshblock/nx2={blockresy}",
             f"parthenon/meshblock/nx3={blockresz}",
+            "parthenon/static_refinement0/x1min=-2.5",
+            "parthenon/static_refinement0/x1max=0.0",
+            f"parthenon/static_refinement0/x2min={-ylim / 2}",
+            f"parthenon/static_refinement0/x2max={ylim / 2}",
+            f"parthenon/static_refinement0/x3min={-zlim / 2}",
+            f"parthenon/static_refinement0/x3max={zlim / 2}",
             f"parthenon/time/tlim={tlim}",
             f"parthenon/time/dt_force={dt_use}",
             "parthenon/time/ncycle_out=100",
@@ -97,14 +104,30 @@ def analyze():
     logger.debug("Analyzing test " + __name__)
     analyze_status = True
     # Load data
-    nx, err = np.loadtxt(
-        "build/src/conduction_analytic-errs.dat", dtype=np.float64, usecols=[0, 4]
+    nx, err, electron_energy_err, total_energy_err = np.loadtxt(
+        "build/src/conduction_analytic-errs.dat",
+        dtype=np.float64,
+        usecols=[0, 4, 5, 6],
     ).T
     if isinstance(err, np.ndarray):
         err = err[-1]
+        electron_energy_err = electron_energy_err[-1]
+        total_energy_err = total_energy_err[-1]
     if err > err_tol:
         logger.warning(
             f"error tolerance exceeded in conduction_analytic 3d verification; err = {err:23.15e}"
+        )
+        analyze_status = False
+    if electron_energy_err > energy_tol:
+        logger.warning(
+            "electron energy conservation tolerance exceeded in conduction_analytic; "
+            f"err = {electron_energy_err:23.15e}"
+        )
+        analyze_status = False
+    if total_energy_err > energy_tol:
+        logger.warning(
+            "total energy conservation tolerance exceeded in conduction_analytic; "
+            f"err = {total_energy_err:23.15e}"
         )
         analyze_status = False
     return analyze_status

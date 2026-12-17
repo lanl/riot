@@ -888,10 +888,11 @@ void CalculateFluxesImpl(MeshData<Real> *md, const Pack_t &v, const StrPack_t &v
         if (do_electrons) {
           auto fv = RiotLoop::make_flux_pack_view(idx_range, v, DIR);
           RiotLoop::inner(idx_range, [&](auto kji) {
-            const Real vel = riemann_vel(kji);
+            const Real adv_vel = riemann_vel(kji);
+            const Real upwind_vel = face_vel(kji);
             fv(ccbulk::electron_internal_energy(), kji) =
-                vel *
-                ((vel > 0.0)
+                adv_vel *
+                ((upwind_vel >= 0.0)
                      ? sum_bulk_plus(ccbulk::electron_internal_energy(), kji - delta)
                      : sum_bulk_minus(ccbulk::electron_internal_energy(), kji));
           });

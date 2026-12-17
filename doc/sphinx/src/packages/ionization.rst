@@ -95,7 +95,7 @@ Optionally, electron and/or ion heat conduction are solved as implicit diffusion
 
      \rho c_v\,\frac{\partial T}{\partial t} = \nabla\!\cdot\!\left(\kappa\,\nabla T\right) ,
 
-using a BiCGSTAB linear solve. In a mixed cell the effective conductivity is a volume-fraction average (arithmetic or harmonic, selectable) of the per-material conductivities :math:`\kappa_m`, each evaluated at the shared bulk temperature with that material’s :math:`\rho_m` and :math:`\bar{Z}_m`. The per-material electron conductivity :math:`\kappa_{e,m}` defaults to the Spitzer–Härm form (Molvig, Simakov & Vold, *Phys. Plasmas* **21**, 092709, 2014),
+where :math:`c_v` is the specific heat of the conducting species (electrons or ions; see below for the actual discrete form). In a mixed cell the effective conductivity is a volume-fraction average (arithmetic or harmonic, selectable) of the per-material conductivities :math:`\kappa_m`, each evaluated at the shared bulk temperature with that material’s :math:`\rho_m` and :math:`\bar{Z}_m`. The per-material electron conductivity :math:`\kappa_{e,m}` defaults to the Spitzer–Härm form (Molvig, Simakov & Vold, *Phys. Plasmas* **21**, 092709, 2014),
 
 .. math::
 
@@ -104,6 +104,25 @@ using a BiCGSTAB linear solve. In a mixed cell the effective conductivity is a v
      \qquad \alpha(\bar{Z}_m) = \frac{1}{1 + 3.3/\bar{Z}_m},
 
 and the per-material ion conductivity :math:`\kappa_{i,m}` to the Braginskii form. Either may instead be set to a constant.
+
+The electron and ion equations are solved by separate operator-split steps, in the order hydro, electron–ion coupling, electron conduction, ion conduction. The two paths share the same implementation and differ only in the temperature they act on (:math:`T_e` or :math:`T_i`), in the energy they update (the electron internal energy, or the total material energy minus the electron internal energy), and in the conductivity model. After each conduction step the derived thermodynamic state (pressures, per-material energies, ionization state, :math:`T_e`) is recomputed and exchanged, since conduction changes the conserved energies but not quantities derived from them and the next hydro stage reads those directly.
+
+Discretization and nonlinear solve
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Let :math:`E(T)` be the energy of the conducting species at temperature :math:`T` from the equation of state (with :math:`\bar{Z}` evaluated at that temperature), :math:`E^*` its value at the start of the step, and :math:`\mathbf{F} = -\kappa\nabla T` the conductive flux, evaluated with face conductivities equal to the arithmetic mean of the adjacent cell values (with flux correction at refinement boundaries). The backward-Euler update is the nonlinear residual equation
+
+.. math::
+
+     R(T) = E(T) - E^* + \Delta t\,\nabla\!\cdot\!\mathbf{F}(T) = 0 .
+
+It is solved by Newton's method, :math:`J\,\delta = -R`, with an analytic Jacobian: the diagonal contains the local :math:`\partial E/\partial T` from the equation of state, and the flux terms contain both the usual :math:`\kappa` stencil and the response of the face conductivity to the temperature change, :math:`\partial\kappa/\partial T`, which for the strongly nonlinear conductivities (:math:`\kappa\propto T^{5/2}`) is essential to quadratic convergence. :math:`\partial\kappa/\partial T` and the :math:`\bar{Z}` response are obtained from one-sided finite differences whose step is chosen from the local temperature change, so the ionization state is not re-evaluated more than necessary. Each linear system is solved with BiCGSTAB preconditioned by geometric multigrid (``<ionization/linear_solver_params>``). Optionally (``conduction_linear_forcing``) the linear tolerance is chosen adaptively at each Newton step (inexact Newton, Eisenstat–Walker choice 2), which avoids over-solving early iterations.
+
+Each Newton step is damped by a backtracking line search on the residual norm (``conduction_line_search*``), and is limited so that the temperature remains positive (``conduction_positivity_safety``). The solve converges when the RMS of the relative residual falls below ``conduction_nonlinear_tolerance``. If it fails to converge, the step is restored to its starting state and retried as ``conduction_retry_substep_divisor`` equal substeps, recursively up to ``conduction_retry_max_depth`` levels, before the failure is reported.
+
+Energy is updated *conservatively*: once the temperature has converged, the conserved energy is set to :math:`E^* - \Delta t\,\nabla\!\cdot\!\mathbf{F}(T)` using the converged fluxes, rather than :math:`E(T)` from the equation of state. The two agree to the nonlinear tolerance, but the flux form telescopes exactly, so total energy is conserved to roundoff (including at refinement boundaries) regardless of the solver tolerance. In a moving fluid the kinetic energy is excluded from the species energy that is updated.
+
+Debug builds only (when ``NDEBUG`` is not defined), setting ``ionization/conduction_check_jacobian=true`` compares, at the start of every conduction solve, the analytic Jacobian applied to a rough perturbation of the temperature with the finite-difference directional derivative of the residual, prints the relative difference, and warns if it exceeds 5%. The nonlinear solve then proceeds from the unperturbed state. This is intended for validating the derivatives when adding or modifying a conductivity or equation-of-state model.
 
 Plasma Viscosity
 ~~~~~~~~~~~~~~~~
@@ -228,6 +247,66 @@ Ionization is enabled with the ``ionization`` toggle in the ``<physics>`` block 
      - Real
      - ``0.1``
      - Allowed fractional :math:`T_e` change per conduction step.
+   * - conduction_nonlinear_max_iterations
+     - int
+     - ``50``
+     - Maximum Newton iterations per conduction solve.
+   * - conduction_nonlinear_tolerance
+     - Real
+     - ``1e-6``
+     - RMS relative-residual tolerance for the nonlinear solve.
+   * - conduction_print_nonlinear
+     - bool
+     - ``false``
+     - Print Newton convergence information.
+   * - conduction_linear_forcing
+     - bool
+     - ``false``
+     - Choose the linear-solve tolerance of each Newton step adaptively (inexact Newton) instead of using the ``linear_solver_params`` tolerance.
+   * - conduction_linear_forcing_min, conduction_linear_forcing_max
+     - Real
+     - ``1e-4``, ``1e-2``
+     - Smallest and largest relative linear tolerance chosen by the forcing (the maximum is also used on the first step).
+   * - conduction_linear_forcing_gamma, conduction_linear_forcing_exponent
+     - Real
+     - ``0.9``, ``2.0``
+     - Eisenstat–Walker parameters :math:`\gamma,\alpha` in :math:`\eta_k = \gamma\,(|R_k|/|R_{k-1}|)^\alpha`.
+   * - conduction_line_search
+     - bool
+     - ``true``
+     - Backtrack Newton steps on the residual norm.
+   * - conduction_line_search_max_backtracks
+     - int
+     - ``30``
+     - Maximum number of backtracking reductions.
+   * - conduction_line_search_contraction
+     - Real
+     - ``0.5``
+     - Step contraction factor per backtrack.
+   * - conduction_line_search_sufficient_decrease
+     - Real
+     - ``1e-4``
+     - Required fractional decrease of the residual norm.
+   * - conduction_line_search_min_step
+     - Real
+     - ``1/64``
+     - Smallest damping factor accepted.
+   * - conduction_positivity_safety
+     - Real
+     - ``0.99``
+     - Fraction of the largest temperature-positive Newton step that is allowed.
+   * - conduction_retry_substep_divisor
+     - int
+     - ``2``
+     - Number of equal substeps used to retry a failed solve.
+   * - conduction_retry_max_depth
+     - int
+     - ``4``
+     - Maximum recursion depth of failed-solve retries.
+   * - conduction_check_jacobian
+     - bool
+     - ``false``
+     - Debug builds only: check the analytic Jacobian against finite differences (see above).
    * - zbar_floor
      - Real
      - ``1e-6``
@@ -240,7 +319,7 @@ Ionization is enabled with the ``ionization`` toggle in the ``<physics>`` block 
 Registered Fields
 -----------------
 
-The ionization package registers the bulk electron fields in the table below, and (through the materials package) the per-material :math:`\bar{Z}` and electron-energy fields. The transported electron quantity is either ``electron_internal_energy`` (the default) or, when ``advect_electron_entropy`` is set, ``electron_entropy``; the remaining bulk electron fields are derived. The implicit conduction solve additionally allocates operator-split auxiliary fields (diffusion coefficients, temperature deltas) that are internal to the solver and omitted here.
+The ionization package registers the bulk electron fields in the table below, and (through the materials package) the per-material :math:`\bar{Z}` and electron-energy fields. The transported electron quantity is either ``electron_internal_energy`` (the default) or, when ``advect_electron_entropy`` is set, ``electron_entropy``; the remaining bulk electron fields are derived. The implicit conduction solve additionally allocates operator-split auxiliary fields (diffusion coefficients and their temperature responses, Newton residuals and iterates, temperature deltas) that are internal to the solver and omitted here.
 
 .. list-table:: Principal fields registered by the ionization package.
    :class: wraptable

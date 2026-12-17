@@ -286,7 +286,11 @@ Packages_t RiotDriver::ProcessPackages(std::unique_ptr<ParameterInput> &pin) {
     OperatorSplitTasks.push_back(
         Ionization::ConductionStep<Ionization::TransportSpecies::Electron>);
     OperatorSplitTasks.push_back(
+        Ionization::RefreshDerivedStep<Ionization::TransportSpecies::Electron>);
+    OperatorSplitTasks.push_back(
         Ionization::ConductionStep<Ionization::TransportSpecies::Ion>);
+    OperatorSplitTasks.push_back(
+        Ionization::RefreshDerivedStep<Ionization::TransportSpecies::Ion>);
   }
   if (do_prescribed_sources) {
     packages.Add(PrescribedSources::Initialize(pin.get()));

@@ -12,7 +12,11 @@
 //========================================================================================
 // This file was made in part with generative AI.
 
+#include <algorithm>
+#include <cmath>
+#include <limits>
 #include <memory>
+#include <sstream>
 
 #include <ports-of-call/robust_utils.hpp>
 
@@ -25,6 +29,7 @@
 
 #include "hydro/hydro.hpp"
 #include "ionization.hpp"
+#include "ionization/conduction_solver.hpp"
 #include "ionization_base.hpp"
 #include "materials/materials.hpp"
 #include "microphysics/eos_riot.hpp"
@@ -151,6 +156,115 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
                         "calculations including Spitzer-Harm conductivities.");
   physics->AddParam("ion_number_density_floor", ion_number_density_floor);
 
+  const int conduction_nonlinear_max_iterations = pin->GetOrAddInteger(
+      "ionization", "conduction_nonlinear_max_iterations", 50,
+      "Maximum number of Newton iterations for nonlinear conduction");
+  const Real conduction_nonlinear_tolerance =
+      pin->GetOrAddReal("ionization", "conduction_nonlinear_tolerance", 1.e-6,
+                        "RMS relative residual tolerance for nonlinear conduction");
+  const bool conduction_linear_forcing = pin->GetOrAddBoolean(
+      "ionization", "conduction_linear_forcing", false,
+      "Choose the linear-solve tolerance of each Newton step adaptively (inexact Newton, "
+      "Eisenstat-Walker choice 2) instead of using linear_solver_params tolerances");
+  const Real conduction_linear_forcing_min = pin->GetOrAddReal(
+      "ionization", "conduction_linear_forcing_min", 1.e-4,
+      "Smallest relative linear-solve tolerance chosen by the inexact-Newton forcing");
+  const Real conduction_linear_forcing_max = pin->GetOrAddReal(
+      "ionization", "conduction_linear_forcing_max", 1.e-2,
+      "Largest relative linear-solve tolerance chosen by the inexact-Newton forcing "
+      "(also used for the first Newton step)");
+  const Real conduction_linear_forcing_gamma =
+      pin->GetOrAddReal("ionization", "conduction_linear_forcing_gamma", 0.9,
+                        "Eisenstat-Walker gamma: eta_k = gamma (|F_k|/|F_{k-1}|)^alpha");
+  const Real conduction_linear_forcing_exponent =
+      pin->GetOrAddReal("ionization", "conduction_linear_forcing_exponent", 2.0,
+                        "Eisenstat-Walker alpha: eta_k = gamma (|F_k|/|F_{k-1}|)^alpha");
+  PARTHENON_REQUIRE(conduction_linear_forcing_min > 0.0 &&
+                        conduction_linear_forcing_min <= conduction_linear_forcing_max &&
+                        conduction_linear_forcing_max < 1.0,
+                    "Require 0 < conduction_linear_forcing_min <= "
+                    "conduction_linear_forcing_max < 1");
+  PARTHENON_REQUIRE(conduction_linear_forcing_gamma > 0.0 &&
+                        conduction_linear_forcing_exponent > 0.0,
+                    "conduction_linear_forcing_gamma and _exponent must be positive");
+  const bool conduction_print_nonlinear =
+      pin->GetOrAddBoolean("ionization", "conduction_print_nonlinear", false,
+                           "Print nonlinear conduction convergence information");
+  const bool conduction_line_search =
+      pin->GetOrAddBoolean("ionization", "conduction_line_search", true,
+                           "Apply conservative backtracking to Newton updates");
+  const int conduction_line_search_max_backtracks =
+      pin->GetOrAddInteger("ionization", "conduction_line_search_max_backtracks", 30,
+                           "Maximum number of Newton backtracking reductions");
+  const Real conduction_line_search_contraction =
+      pin->GetOrAddReal("ionization", "conduction_line_search_contraction", 0.5,
+                        "Newton backtracking step contraction factor");
+  const Real conduction_line_search_sufficient_decrease =
+      pin->GetOrAddReal("ionization", "conduction_line_search_sufficient_decrease", 1.e-4,
+                        "Required fractional decrease in the nonlinear residual");
+  const Real conduction_line_search_min_step =
+      pin->GetOrAddReal("ionization", "conduction_line_search_min_step", 1.0 / 64.0,
+                        "Minimum conservative Newton damping step");
+  const Real conduction_positivity_safety =
+      pin->GetOrAddReal("ionization", "conduction_positivity_safety", 0.99,
+                        "Fraction of the temperature-positive Newton step to allow");
+#ifndef NDEBUG
+  const bool conduction_check_jacobian = pin->GetOrAddBoolean(
+      "ionization", "conduction_check_jacobian", false,
+      "(debug builds) Compare the analytic conduction Jacobian with a finite-difference "
+      "directional derivative of the residual at the start of every solve");
+  physics->AddParam("conduction_check_jacobian", conduction_check_jacobian);
+#endif
+  const int conduction_retry_substep_divisor = pin->GetOrAddInteger(
+      "ionization", "conduction_retry_substep_divisor", 2,
+      "Number of equal conduction substeps used after a failed nonlinear solve");
+  const int conduction_retry_max_depth = pin->GetOrAddInteger(
+      "ionization", "conduction_retry_max_depth", 4,
+      "Maximum recursive depth for retrying failed conduction solves");
+  PARTHENON_REQUIRE(conduction_nonlinear_max_iterations > 0,
+                    "Conduction Newton maximum iterations must be positive");
+  PARTHENON_REQUIRE(conduction_nonlinear_tolerance > 0.0,
+                    "Conduction Newton tolerance must be positive");
+  PARTHENON_REQUIRE(conduction_line_search_max_backtracks >= 0,
+                    "Conduction line-search maximum backtracks must be nonnegative");
+  PARTHENON_REQUIRE(conduction_line_search_contraction > 0.0 &&
+                        conduction_line_search_contraction < 1.0,
+                    "Conduction line-search contraction must be in (0, 1)");
+  PARTHENON_REQUIRE(conduction_line_search_sufficient_decrease >= 0.0 &&
+                        conduction_line_search_sufficient_decrease < 1.0,
+                    "Conduction line-search sufficient decrease must be in [0, 1)");
+  PARTHENON_REQUIRE(conduction_line_search_min_step > 0.0 &&
+                        conduction_line_search_min_step <= 1.0,
+                    "Conduction line-search minimum step must be in (0, 1]");
+  PARTHENON_REQUIRE(conduction_positivity_safety > 0.0 &&
+                        conduction_positivity_safety < 1.0,
+                    "Conduction positivity safety factor must be in (0, 1)");
+  PARTHENON_REQUIRE(conduction_retry_substep_divisor >= 2,
+                    "Conduction retry substep divisor must be at least two");
+  PARTHENON_REQUIRE(conduction_retry_max_depth >= 0,
+                    "Conduction retry maximum depth must be nonnegative");
+  physics->AddParam("conduction_nonlinear_max_iterations",
+                    conduction_nonlinear_max_iterations);
+  physics->AddParam("conduction_nonlinear_tolerance", conduction_nonlinear_tolerance);
+  physics->AddParam("conduction_print_nonlinear", conduction_print_nonlinear);
+  physics->AddParam("conduction_linear_forcing", conduction_linear_forcing);
+  physics->AddParam("conduction_linear_forcing_min", conduction_linear_forcing_min);
+  physics->AddParam("conduction_linear_forcing_max", conduction_linear_forcing_max);
+  physics->AddParam("conduction_linear_forcing_gamma", conduction_linear_forcing_gamma);
+  physics->AddParam("conduction_linear_forcing_exponent",
+                    conduction_linear_forcing_exponent);
+  physics->AddParam("conduction_line_search", conduction_line_search);
+  physics->AddParam("conduction_line_search_max_backtracks",
+                    conduction_line_search_max_backtracks);
+  physics->AddParam("conduction_line_search_contraction",
+                    conduction_line_search_contraction);
+  physics->AddParam("conduction_line_search_sufficient_decrease",
+                    conduction_line_search_sufficient_decrease);
+  physics->AddParam("conduction_line_search_min_step", conduction_line_search_min_step);
+  physics->AddParam("conduction_positivity_safety", conduction_positivity_safety);
+  physics->AddParam("conduction_retry_substep_divisor", conduction_retry_substep_divisor);
+  physics->AddParam("conduction_retry_max_depth", conduction_retry_max_depth);
+
   // plasma viscosity
   const bool plasma_viscosity =
       pin->GetOrAddBoolean("ionization", "plasma_viscosity", false,
@@ -180,6 +294,10 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
       conduction_base_container, conduction_u_container, conduction_rhs_container, pin,
       "ionization/linear_solver_params");
   physics->AddParam<>("MGBiCGSTABsolver", bicg_solver);
+  if (electron_thermal_conduction || ion_thermal_conduction) {
+    physics->AddParam<>("conduction_reductions",
+                        std::make_shared<ConductionReductions>());
+  }
 
   // Store the previous timestep, since for 'relative' timestep control,
   // the updated timestep change is based on the size of the previous timestep.
@@ -198,11 +316,14 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
   auto m_Dcell =
       Metadata({Metadata::Derived, Metadata::OneCopy, Metadata::Cell, OperatorSplit});
   physics->AddField<Dcell>(m_Dcell);
+  physics->AddField<Dcell_dT>(m_Dcell);
 
   auto m_D = Metadata({Metadata::Derived, Metadata::OneCopy, Metadata::Face,
                        Metadata::GMGRestrict, Metadata::CellMemAligned, OperatorSplit});
   m_D.RegisterRefinementOps<ProlongateSharedLinear, RestrictAverage>();
   physics->AddField<D>(m_D);
+  physics->AddField<Dresponse_low>(m_D);
+  physics->AddField<Dresponse_high>(m_D);
 
   auto m_c = Metadata({Metadata::Derived, Metadata::OneCopy, Metadata::Cell,
                        Metadata::GMGRestrict, OperatorSplit});
@@ -225,9 +346,9 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
                 Metadata::Conserved});
   physics->AddField<ccbulk::electron_entropy>(m);
 
-  m = Metadata(
-      {Metadata::Cell, Metadata::Intensive, Metadata::Derived, Metadata::OneCopy});
   // JMM: electron temperature is computed in post-comms fill derived
+  m = Metadata({Metadata::Cell, Metadata::Intensive, Metadata::Derived, Metadata::OneCopy,
+                Metadata::FillGhost});
   physics->AddField<ccbulk::electron_temperature>(m);
 
   // JMM: electron bulk number density. materials.cpp will also
@@ -237,6 +358,8 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
   // not needed for the EOS, which incorporates ionization implicitly.
   // We may wish to change this in the future and pass in ionization
   // as a lambda.
+  m = Metadata(
+      {Metadata::Cell, Metadata::Intensive, Metadata::Derived, Metadata::OneCopy});
   physics->AddField<ccbulk::electron_number_density>(m);
   physics->AddField<ccbulk::electron_pressure>(m);
   physics->AddField<ccbulk::electron_bulk_modulus>(m);
@@ -254,6 +377,10 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
       Metadata({Metadata::Cell, Metadata::Derived, Metadata::OneCopy, OperatorSplit});
   physics->AddField<temperature_old>(m);
   physics->AddField<temp_tstep_criterion>(m);
+  physics->AddField<conduction_energy_star>(m_no_ghost);
+  physics->AddField<conduction_temperature_star>(m_no_ghost);
+  physics->AddField<conduction_temperature_iterate>(m_no_ghost);
+  physics->AddField<conduction_nonlinear_residual>(m_no_ghost);
 
   // JMM: Ionization state can be computed after comms
   physics->FillDerivedMesh = FillDerivedIonization;
@@ -618,696 +745,6 @@ TaskStatus ConvertElectronEntropyToEnergy(MeshData<Real> *u0, const IndexDomain 
 }
 
 //----------------------------------------------------------------------------------------
-//! \fn  parthenon::TaskCollection Ionization::ConductionStep
-//! \brief thermal conduction
-template <TransportSpecies Species>
-parthenon::TaskCollection ConductionStep(Mesh *pmesh, parthenon::SimTime &tm,
-                                         const Real dt) {
-
-  parthenon::TaskCollection tc;
-  parthenon::TaskID none(0);
-
-  auto &pkg = pmesh->packages.Get("ionization");
-
-  if (Species == TransportSpecies::Electron) {
-    const bool electron_thermal_conduction =
-        pkg->Param<bool>("electron_thermal_conduction");
-    if (!electron_thermal_conduction) return tc;
-  } else {
-    const bool ion_thermal_conduction = pkg->Param<bool>("ion_thermal_conduction");
-    if (!ion_thermal_conduction) return tc;
-  }
-
-  namespace ccbulk = cell_variables::cell_averaged::bulk;
-  const std::string conduction_base_container = "conduction_base";
-  const std::string conduction_u_container = "conduction_u";
-  const std::string conduction_rhs_container = "conduction_rhs";
-
-  using solver_t = parthenon::solvers::BiCGSTABSolver<LinearizedDiffusionEquation<delta>>;
-  using conduction_aux_vars_tl = parthenon::TypeList<D, diag_loc, delta>;
-
-  using all_vars_tl = parthenon::concatenate_type_lists_t<
-      parthenon::TypeList<ccbulk::electron_temperature, ccbulk::temperature>,
-      conduction_aux_vars_tl>;
-
-  std::shared_ptr<solver_t> bicgstab_solver =
-      pkg->Param<std::shared_ptr<solver_t>>("MGBiCGSTABsolver");
-
-  const int num_partitions = pmesh->DefaultNumPartitions();
-  parthenon::TaskRegion &tr = tc.AddRegion(num_partitions);
-
-  for (int i = 0; i < num_partitions; i++) {
-    auto &tl = tr[i];
-    auto &md_base = pmesh->mesh_data.GetOrAdd("base", i);
-
-    // core container used by solver
-    auto &md = pmesh->mesh_data.Add(conduction_base_container, md_base,
-                                    parthenon::GetNames<all_vars_tl>());
-    auto &md_u = pmesh->mesh_data.Add(conduction_u_container, md, {delta::name()});
-
-    // holds solution
-    auto &md_rhs = pmesh->mesh_data.Add(conduction_rhs_container, md, {delta::name()});
-
-    // Build the solver base container from base on the multigrid partitions too
-    RiotUtils::AddMultigridSolverContainers(pmesh, i, conduction_base_container,
-                                            parthenon::GetNames<all_vars_tl>());
-
-    parthenon::TaskID compute_conductivity;
-    if constexpr (Species == TransportSpecies::Electron) {
-      compute_conductivity =
-          tl.AddTask(none, CalculateElectronThermalDiffusionCoefficient, md_base.get(),
-                     md.get(), dt);
-    } else {
-      compute_conductivity = tl.AddTask(none, CalculateIonThermalDiffusionCoefficient,
-                                        md_base.get(), md.get(), dt);
-    }
-
-    auto set_local = tl.AddTask(none, SetLocal<Species>, md_base.get(), md.get());
-
-    // add flux divergence to rhs
-    parthenon::TaskID calc_flux;
-    if constexpr (Species == TransportSpecies::Electron) {
-      calc_flux = tl.AddTask(set_local | compute_conductivity,
-                             CalculateRHSFluxes<ccbulk::electron_temperature, D, delta>,
-                             md, md_rhs);
-    } else {
-      calc_flux =
-          tl.AddTask(set_local | compute_conductivity,
-                     CalculateRHSFluxes<ccbulk::temperature, D, delta>, md, md_rhs);
-    }
-
-    auto zero_rhs = tl.AddTask(
-        calc_flux, parthenon::solvers::utils::SetToZero<parthenon::TypeList<delta>>,
-        md_rhs);
-    auto flx_res = AddFluxContribution<delta>(tl, zero_rhs, md, md_rhs);
-
-    // Solve the matrix equation for \delta T = T^{n+1} - T^{n}
-    auto init_solve = bicgstab_solver->AddSetupTasks(tl, flx_res, i, pmesh);
-    auto solve = bicgstab_solver->AddTasks(tl, init_solve, i, pmesh);
-
-    // Update electron temperature and energy
-    auto update = tl.AddTask(solve, UpdateStateFromConduction<Species>, md_base.get(),
-                             md_u.get(), dt);
-    RiotUtils::AddOperatorSplitFinalizeTasks(tl, update, md_base);
-  }
-
-  return tc;
-} // ConductionStep
-
-template parthenon::TaskCollection
-ConductionStep<TransportSpecies::Electron>(Mesh *pmesh, parthenon::SimTime &tm,
-                                           const Real dt);
-
-template parthenon::TaskCollection
-ConductionStep<TransportSpecies::Ion>(Mesh *pmesh, parthenon::SimTime &tm, const Real dt);
-
-//----------------------------------------------------------------------------------------
-//! \fn  TaskStatus Ionization::CalculateElectronThermalDiffusionCoefficient
-//! \brief Electron thermal diffusion coefficient
-TaskStatus CalculateElectronThermalDiffusionCoefficient(MeshData<Real> *md,
-                                                        MeshData<Real> *md_out,
-                                                        const Real dt) {
-  using TE = parthenon::TopologicalElement;
-  namespace ccbulk = cell_variables::cell_averaged::bulk;
-  namespace ccmat = cell_variables::cell_averaged::mat;
-  namespace cm = cell_variables::material_averaged;
-
-  auto pm = md->GetParentPointer();
-  auto &options = pm->packages.Get("ionization");
-  const Real k_e_const = options->Param<Real>("electron_conductivity");
-  const std::string electron_conductivity_model =
-      options->Param<std::string>("electron_conductivity_model");
-  const ElectronThermalConductivityModel electron_model =
-      ElectronConductivityModelEnumFromString(electron_conductivity_model);
-  const std::string coulomb_logarithm = options->Param<std::string>("coulomb_logarithm");
-  const Real zbar_floor = options->Param<Real>("zbar_floor");
-  const Real ion_number_density_floor = options->Param<Real>("ion_number_density_floor");
-
-  auto &materials = pm->packages.Get("materials");
-  const auto &ion_eos = materials->Param<RiotEOS::EOS_Array_t>("d.d.EOS");
-  const auto &eos_from_matid =
-      materials->Param<parthenon::ParArray1D<int>>("d.EOS_from_matid");
-  const auto &nphase = materials->Param<parthenon::ParArray1D<int>>("d.nphase");
-
-  auto v = riot::MakePack<cm::lT_cache, cm::lr_cache, cm::rho, ccmat::rho, ccbulk::rho,
-                          ccbulk::electron_temperature, ccbulk::temperature,
-                          cm::ionization_zbar, ccmat::volume_fraction,
-                          ccbulk::electron_number_density, Ionization::Dcell>(md);
-  auto v_out = riot::MakePack<Ionization::D>(md_out);
-  const int nblocks = v.GetNBlocks();
-  const int ndim = pm->ndim;
-
-  CoulombLogarithmKind logKind = ParseCoulombLogarithmKind(coulomb_logarithm);
-
-  using lt = RiotUtils::LoopType<>;
-  auto idx_space = lt::GetIndexSpace(IndexDomain::entire, 0, nblocks, md, TE::CC);
-  RiotLoop::outer(
-      idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
-        const int nmat = v.GetSize(b, ccmat::rho());
-        std::array<int, MAX_MATERIALS> eos_map;
-        RiotEOS::FillEosMap<ccmat::rho>(v, b, nmat, eos_from_matid, nphase, eos_map);
-
-        auto pv = RiotLoop::make_pack_view(idx_range, v);
-        auto d_cell = RiotLoop::make_var_view(idx_range, v, Ionization::Dcell());
-        auto tele = RiotLoop::make_var_view(idx_range, v, ccbulk::electron_temperature());
-        auto tion = RiotLoop::make_var_view(idx_range, v, ccbulk::temperature());
-        auto ccbulk_ne =
-            RiotLoop::make_var_view(idx_range, v, ccbulk::electron_number_density());
-
-        // Compute conductivity for each material and accumulate
-        for (int m = 0; m < nmat; ++m) {
-          auto rhom = RiotLoop::make_var_view(idx_range, v, cm::rho(m));
-          auto fvm = RiotLoop::make_var_view(idx_range, v, ccmat::volume_fraction(m));
-          auto zbarm = RiotLoop::make_var_view(idx_range, v, cm::ionization_zbar(m));
-          const Real mu_m = ion_eos(eos_map[m]).MeanAtomicMass();
-          const Real mi = CouplingModelConstants::amu * mu_m;
-
-          if (electron_model ==
-              ElectronThermalConductivityModel::SpitzerVolumeAverageHarmonic) {
-            RiotLoop::inner(idx_range, [&](const auto kji) {
-              const Real ni = rhom(kji) / mi;
-              const Real nem = rhom(kji) * zbarm(kji);
-              const Real k_mat =
-                  SpitzerHarmConductivity(tele(kji), tion(kji), nem, ni, mi, zbarm(kji),
-                                          logKind, zbar_floor, ion_number_density_floor);
-              d_cell(kji) =
-                  (m == 0) ? (fvm(kji) / k_mat) : (d_cell(kji) + fvm(kji) / k_mat);
-            });
-          } else if (electron_model ==
-                     ElectronThermalConductivityModel::SpitzerVolumeAverageArithmetic) {
-            RiotLoop::inner(idx_range, [&](const auto kji) {
-              const Real ni = rhom(kji) / mi;
-              const Real nem = zbarm(kji) * ni;
-              const Real k_mat =
-                  SpitzerHarmConductivity(tele(kji), tion(kji), nem, ni, mi, zbarm(kji),
-                                          logKind, zbar_floor, ion_number_density_floor);
-              d_cell(kji) = (m == 0) ? (dt * fvm(kji) * k_mat)
-                                     : (d_cell(kji) + dt * fvm(kji) * k_mat);
-            });
-          } else if (electron_model == ElectronThermalConductivityModel::
-                                           SpitzerElectronNumberDensityAverage) {
-            RiotLoop::inner(idx_range, [&](const auto kji) {
-              const Real ni = rhom(kji) / mi;
-              const Real nem = zbarm(kji) * ni;
-              const Real k_mat =
-                  SpitzerHarmConductivity(tele(kji), tion(kji), nem, ni, mi, zbarm(kji),
-                                          logKind, zbar_floor, ion_number_density_floor);
-              d_cell(kji) =
-                  (m == 0) ? (dt * fvm(kji) * nem * k_mat / ccbulk_ne(kji))
-                           : (d_cell(kji) + dt * fvm(kji) * nem * k_mat / ccbulk_ne(kji));
-            });
-          } else { // constant
-            RiotLoop::inner(idx_range, [&](const auto kji) {
-              d_cell(kji) = (m == 0) ? (dt * fvm(kji) * k_e_const) // folding dt in here
-                                     : (d_cell(kji) + dt * fvm(kji) * k_e_const);
-            });
-          } // electron conductivity model
-          idx_range.TeamBarrier();
-        } // nmat
-
-        // Finalize harmonic average
-        if (electron_model ==
-            ElectronThermalConductivityModel::SpitzerVolumeAverageHarmonic) {
-          RiotLoop::inner(idx_range,
-                          [&](const auto kji) { d_cell(kji) = dt / d_cell(kji); });
-        }
-      });
-
-  // --- Average kcell to faces. Dcell is cell-centered while D lives on faces, and the
-  // stencil reaches the low-side neighbor, so this loop uses (k, j, i).
-  for (int dim = 0; dim < ndim; ++dim) {
-    const auto te = dim == 0 ? TE::F1 : (dim == 1 ? TE::F2 : TE::F3);
-    const int ioff = dim == 0;
-    const int joff = dim == 1;
-    const int koff = dim == 2;
-    using lt = RiotUtils::LoopType<>;
-    auto idx_space_face = lt::GetIndexSpace(IndexDomain::interior, 0, nblocks, md, te);
-    RiotLoop::outer(
-        idx_space_face, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
-          RiotLoop::inner(idx_range, [&](const int k, const int j, const int i) {
-            v_out(b, te, Ionization::D(), k, j, i) =
-                0.5 * (v(b, Ionization::Dcell(), k, j, i) +
-                       v(b, Ionization::Dcell(), k - koff, j - joff, i - ioff));
-          });
-        });
-  }
-  return TaskStatus::complete;
-} // CalculateElectronThermalDiffusionCoefficient
-
-//----------------------------------------------------------------------------------------
-//! \fn  TaskStatus Ionization::CalculateIonThermalDiffusionCoefficient
-//! \brief Sets the local diagonal for the solve and stores the old temperature
-//! for the timestep control.
-//! Ion thermal diffusion coefficient
-TaskStatus CalculateIonThermalDiffusionCoefficient(MeshData<Real> *md,
-                                                   MeshData<Real> *md_out,
-                                                   const Real dt) {
-  using TE = parthenon::TopologicalElement;
-  namespace ccbulk = cell_variables::cell_averaged::bulk;
-  namespace ccmat = cell_variables::cell_averaged::mat;
-  namespace cm = cell_variables::material_averaged;
-
-  auto pm = md->GetParentPointer();
-  auto &options = pm->packages.Get("ionization");
-  const Real k_i_const = options->Param<Real>("ion_conductivity");
-  const std::string ion_conductivity_model =
-      options->Param<std::string>("ion_conductivity_model");
-  const IonThermalConductivityModel ion_model =
-      IonConductivityModelEnumFromString(ion_conductivity_model);
-  const std::string coulomb_logarithm = options->Param<std::string>("coulomb_logarithm");
-  const Real zbar_floor = options->Param<Real>("zbar_floor");
-  const Real ion_number_density_floor = options->Param<Real>("ion_number_density_floor");
-
-  auto &materials = pm->packages.Get("materials");
-  const auto &ion_eos = materials->Param<RiotEOS::EOS_Array_t>("d.d.EOS");
-  const auto &eos_from_matid =
-      materials->Param<parthenon::ParArray1D<int>>("d.EOS_from_matid");
-  const auto &nphase = materials->Param<parthenon::ParArray1D<int>>("d.nphase");
-
-  auto v = riot::MakePack<cm::lT_cache, cm::lr_cache, cm::rho, ccmat::rho, ccbulk::rho,
-                          ccbulk::electron_temperature, ccbulk::temperature,
-                          cm::ionization_zbar, ccmat::volume_fraction,
-                          ccbulk::electron_number_density, Ionization::Dcell>(md);
-  auto v_out = riot::MakePack<Ionization::D>(md_out);
-  const int nblocks = v.GetNBlocks();
-  const int ndim = pm->ndim;
-
-  CoulombLogarithmKind logKind = ParseCoulombLogarithmKind(coulomb_logarithm);
-
-  // ion thermal conductivities
-  using lt = RiotUtils::LoopType<>;
-  auto idx_space = lt::GetIndexSpace(IndexDomain::entire, 0, nblocks, md, TE::CC);
-  RiotLoop::outer(
-      idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
-        const int nmat = v.GetSize(b, ccmat::rho());
-        std::array<int, MAX_MATERIALS> eos_map;
-        RiotEOS::FillEosMap<ccmat::rho>(v, b, nmat, eos_from_matid, nphase, eos_map);
-
-        auto d_cell = RiotLoop::make_var_view(idx_range, v, Ionization::Dcell());
-        auto tion = RiotLoop::make_var_view(idx_range, v, ccbulk::temperature());
-        auto tele = RiotLoop::make_var_view(idx_range, v, ccbulk::electron_temperature());
-
-        for (int m = 0; m < nmat; ++m) {
-          auto rhom = RiotLoop::make_var_view(idx_range, v, cm::rho(m));
-          auto fvm = RiotLoop::make_var_view(idx_range, v, ccmat::volume_fraction(m));
-          auto zbarm = RiotLoop::make_var_view(idx_range, v, cm::ionization_zbar(m));
-          const Real mu_m = ion_eos(eos_map[m]).MeanAtomicMass();
-          const Real mi = CouplingModelConstants::amu * mu_m;
-
-          if (ion_model == IonThermalConductivityModel::Braginskii) {
-            RiotLoop::inner(idx_range, [&](const auto kji) {
-              const Real ni = rhom(kji) / mi;
-              const Real nem = zbarm(kji) * ni;
-              const Real k_mat =
-                  BraginskiiConductivity(tele(kji), nem, tion(kji), ni, mi, zbarm(kji),
-                                         zbar_floor, ion_number_density_floor);
-              d_cell(kji) = (m == 0) ? (fvm(kji) * dt * k_mat) // folding dt in here
-                                     : (d_cell(kji) + fvm(kji) * dt * k_mat);
-            });
-          } else { // constant
-            RiotLoop::inner(idx_range, [&](const auto kji) {
-              d_cell(kji) = (m == 0) ? (fvm(kji) * dt * k_i_const) // folding dt in here
-                                     : (d_cell(kji) + fvm(kji) * dt * k_i_const);
-            });
-          }
-          idx_range.TeamBarrier();
-        }
-      });
-
-  // --- Average kcell to faces. Dcell is cell-centered while D lives on faces, and the
-  // stencil reaches the low-side neighbor, so this loop uses (k, j, i).
-  for (int dim = 0; dim < ndim; ++dim) {
-    const auto te = dim == 0 ? TE::F1 : (dim == 1 ? TE::F2 : TE::F3);
-    const int ioff = dim == 0;
-    const int joff = dim == 1;
-    const int koff = dim == 2;
-    using lt = RiotUtils::LoopType<>;
-    auto idx_space_face = lt::GetIndexSpace(IndexDomain::interior, 0, nblocks, md, te);
-    RiotLoop::outer(
-        idx_space_face, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
-          RiotLoop::inner(idx_range, [&](const int k, const int j, const int i) {
-            v_out(b, te, Ionization::D(), k, j, i) =
-                0.5 * (v(b, Ionization::Dcell(), k, j, i) +
-                       v(b, Ionization::Dcell(), k - koff, j - joff, i - ioff));
-          });
-        });
-  }
-  return TaskStatus::complete;
-} // CalculateIonThermalDiffusionCoefficient
-
-//----------------------------------------------------------------------------------------
-//! \fn  TaskStatus Ionization::SetLocal
-//! \brief
-template <TransportSpecies Species>
-TaskStatus SetLocal(MeshData<Real> *md, MeshData<Real> *md_out) {
-  using TE = parthenon::TopologicalElement;
-  namespace ccbulk = cell_variables::cell_averaged::bulk;
-  namespace ccmat = cell_variables::cell_averaged::mat;
-  namespace cm = cell_variables::material_averaged;
-
-  auto pm = md->GetParentPointer();
-  auto &options = pm->packages.Get("ionization");
-
-  auto &materials = pm->packages.Get("materials");
-  const auto &electron_eos = materials->Param<RiotEOS::EOS_Array_t>("d.d.electron_EOS");
-  const auto &ion_eos = materials->Param<RiotEOS::EOS_Array_t>("d.d.EOS");
-  const auto &eos_from_matid =
-      materials->Param<parthenon::ParArray1D<int>>("d.EOS_from_matid");
-  const auto &nphase = materials->Param<parthenon::ParArray1D<int>>("d.nphase");
-
-  auto v = riot::MakePack<cm::lT_cache, cm::lr_cache, cm::rho, ccmat::rho, ccbulk::rho,
-                          ccbulk::electron_temperature, ccbulk::temperature,
-                          cm::ionization_zbar, ccmat::volume_fraction,
-                          Ionization::temperature_old>(md);
-  auto v_out = riot::MakePack<Ionization::diag_loc>(md_out);
-  const int nblocks = v.GetNBlocks();
-
-  using lt = RiotUtils::LoopType<>;
-  auto idx_space = lt::GetIndexSpace(IndexDomain::entire, 0, nblocks, md, TE::CC);
-  if (Species == TransportSpecies::Electron) {
-    RiotLoop::outer(
-        idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
-          const int nmat = v.GetSize(b, ccmat::rho());
-          std::array<int, MAX_MATERIALS> eos_map;
-          RiotEOS::FillEosMap<ccmat::rho>(v, b, nmat, eos_from_matid, nphase, eos_map);
-
-          RiotLoop::inner(idx_range, [&](const int k, const int j, const int i) {
-            const Real tele = v(b, ccbulk::electron_temperature(), k, j, i);
-            Real rhocve_sum = 0.0;
-            RiotEOS::LambdaIndexerMulti<decltype(v)> lambda(v, b, k, j, i);
-            for (int m = 0; m < nmat; ++m) {
-              auto &eose = electron_eos(eos_map[m]);
-              const Real rhom = v(b, cm::rho(m), k, j, i);
-              const Real fvm = v(b, ccmat::volume_fraction(m), k, j, i);
-              const Real cvem =
-                  eose.SpecificHeatFromDensityTemperature(rhom, tele, lambda[m]);
-
-              rhocve_sum += rhom * cvem * fvm;
-            }
-            v_out(b, Ionization::diag_loc(), k, j, i) = rhocve_sum;
-            v(b, Ionization::temperature_old(), k, j, i) = tele;
-          });
-        });
-  } else {
-    RiotLoop::outer(
-        idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
-          const int nmat = v.GetSize(b, ccmat::rho());
-          std::array<int, MAX_MATERIALS> eos_map;
-          RiotEOS::FillEosMap<ccmat::rho>(v, b, nmat, eos_from_matid, nphase, eos_map);
-
-          RiotLoop::inner(idx_range, [&](const int k, const int j, const int i) {
-            const Real tion = v(b, ccbulk::temperature(), k, j, i);
-            Real rhocvi_sum = 0.0;
-            RiotEOS::LambdaIndexerMulti<decltype(v)> lambda(v, b, k, j, i);
-            for (int m = 0; m < nmat; ++m) {
-              auto &eosi = ion_eos(eos_map[m]);
-              const Real rhom = v(b, cm::rho(m), k, j, i);
-              const Real fvm = v(b, ccmat::volume_fraction(m), k, j, i);
-              const Real cvim =
-                  eosi.SpecificHeatFromDensityTemperature(rhom, tion, lambda[m]);
-
-              rhocvi_sum += rhom * cvim * fvm;
-            }
-            v_out(b, Ionization::diag_loc(), k, j, i) = rhocvi_sum;
-          });
-        });
-  }
-  return TaskStatus::complete;
-} // SetLocal
-
-template TaskStatus SetLocal<TransportSpecies::Electron>(MeshData<Real> *md,
-                                                         MeshData<Real> *md_out);
-template TaskStatus SetLocal<TransportSpecies::Ion>(MeshData<Real> *md,
-                                                    MeshData<Real> *md_out);
-
-//----------------------------------------------------------------------------------------
-//! \fn  TaskStatus Ionization::InitializeConductionQuantities
-//! \brief
-TaskStatus InitializeConductionQuantities(MeshData<Real> *md_base, MeshData<Real> *md) {
-  namespace ccbulk = cell_variables::cell_averaged::bulk;
-  auto pm = md->GetParentPointer();
-
-  auto v_base = riot::MakePack<ccbulk::electron_temperature>(md_base);
-  auto v = riot::MakePack<ccbulk::electron_temperature>(md);
-  const int nblocks = v.GetNBlocks();
-
-  using lt = RiotUtils::LoopType<>;
-  auto idx_space = lt::GetIndexSpace(IndexDomain::entire, 0, nblocks, md,
-                                     parthenon::TopologicalElement::CC);
-  RiotLoop::outer(
-      idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
-        auto tele_base =
-            RiotLoop::make_var_view(idx_range, v_base, ccbulk::electron_temperature());
-        auto tele_out =
-            RiotLoop::make_var_view(idx_range, v, ccbulk::electron_temperature());
-        RiotLoop::inner(idx_range,
-                        [&](const auto kji) { tele_out(kji) = tele_base(kji); });
-      });
-  return TaskStatus::complete;
-} // InitializeConductionQuantities
-
-//----------------------------------------------------------------------------------------
-//! \fn  TaskStatus Ionization::UpdateStateFromConduction
-//! \brief
-template <TransportSpecies Species>
-TaskStatus UpdateStateFromConduction(MeshData<Real> *md_base, MeshData<Real> *md_u,
-                                     const Real dt) {
-  using TE = parthenon::TopologicalElement;
-  namespace ccbulk = cell_variables::cell_averaged::bulk;
-  namespace ccmat = cell_variables::cell_averaged::mat;
-  namespace cm = cell_variables::material_averaged;
-
-  auto pm = md_base->GetParentPointer();
-  auto &options = pm->packages.Get("ionization");
-
-  // timestep controls
-  const Real T_scale_floor = options->Param<Real>("T_scale_floor");
-  const auto fractional_change_scale = options->Param<Real>("fractional_change_scale");
-
-  auto &materials = pm->packages.Get("materials");
-  const auto &electron_eos = materials->Param<RiotEOS::EOS_Array_t>("d.d.electron_EOS");
-  const auto &ion_eos = materials->Param<RiotEOS::EOS_Array_t>("d.d.EOS");
-  const auto &eos_from_matid =
-      materials->Param<parthenon::ParArray1D<int>>("d.EOS_from_matid");
-  const auto &nphase = materials->Param<parthenon::ParArray1D<int>>("d.nphase");
-
-  auto v = riot::MakePack<Ionization::delta>(md_u);
-  auto v_base =
-      riot::MakePack<cm::lT_cache, cm::lr_cache, cm::rho, ccmat::rho, ccbulk::rho,
-                     ccbulk::electron_temperature, ccbulk::temperature,
-                     cm::ionization_zbar, ccmat::volume_fraction,
-                     ccbulk::total_material_energy, ccbulk::electron_internal_energy,
-                     Ionization::delta, Ionization::temperature_old,
-                     Ionization::temp_tstep_criterion>(md_base);
-  const int nblocks = v.GetNBlocks();
-
-  using lt = RiotUtils::LoopType<>;
-  auto idx_space = lt::GetIndexSpace(IndexDomain::entire, 0, nblocks, md_base, TE::CC);
-  if (Species == TransportSpecies::Electron) {
-    // electron conduction
-    RiotLoop::outer(
-        idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
-          const int nmat = v_base.GetSize(b, ccmat::rho());
-          std::array<int, MAX_MATERIALS> eos_map;
-          RiotEOS::FillEosMap<ccmat::rho>(v_base, b, nmat, eos_from_matid, nphase,
-                                          eos_map);
-
-          RiotLoop::inner(idx_range, [&](const int k, const int j, const int i) {
-            const Real delta = v(b, Ionization::delta(), k, j, i);
-            Real tele = v_base(b, ccbulk::electron_temperature(), k, j, i);
-            const Real tele_old = v_base(b, Ionization::temperature_old(), k, j, i);
-            Real rhocve_sum = 0.0;
-            RiotEOS::LambdaIndexerMulti<decltype(v_base)> lambda(v_base, b, k, j, i);
-            for (int m = 0; m < nmat; m++) {
-              auto &eose = electron_eos(eos_map[m]);
-              const Real rhom =
-                  v_base(b, cm::rho(m), k, j, i); // physical density (not cell averaged)
-              const Real fvm = v_base(b, ccmat::volume_fraction(m), k, j, i);
-              const Real cvem =
-                  eose.SpecificHeatFromDensityTemperature(rhom, tele, lambda[m]);
-
-              rhocve_sum += fvm * rhom * cvem;
-            }
-            tele -= delta;
-            const Real dE = -rhocve_sum * delta;
-            v_base(b, ccbulk::electron_temperature(), k, j, i) = tele;
-            v_base(b, ccbulk::electron_internal_energy(), k, j, i) += dE;
-            v_base(b, ccbulk::total_material_energy(), k, j, i) += dE;
-            // Store the ~logarithmic derivative in del for timestep control
-            const Real Tscale = std::max(tele, tele_old);
-            Real del = Tscale > T_scale_floor
-                           ? std::abs(tele - tele_old) /
-                                 ((Tscale + T_scale_floor) * fractional_change_scale)
-                           : 0.0;
-            v_base(b, Ionization::temp_tstep_criterion(), k, j, i) =
-                std::min(del, 2.0) / dt;
-          });
-        });
-  } else {
-    // ion conduction
-    RiotLoop::outer(
-        idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
-          const int nmat = v_base.GetSize(b, ccmat::rho());
-          std::array<int, MAX_MATERIALS> eos_map;
-          RiotEOS::FillEosMap<ccmat::rho>(v_base, b, nmat, eos_from_matid, nphase,
-                                          eos_map);
-
-          RiotLoop::inner(idx_range, [&](const int k, const int j, const int i) {
-            const Real delta = v(b, Ionization::delta(), k, j, i);
-            Real tion = v_base(b, ccbulk::temperature(), k, j, i);
-            Real rhocvi_sum = 0.0;
-            RiotEOS::LambdaIndexerMulti<decltype(v_base)> lambda(v_base, b, k, j, i);
-            for (int m = 0; m < nmat; m++) {
-              auto &eosi = ion_eos(eos_map[m]);
-              const Real rhom =
-                  v_base(b, cm::rho(m), k, j, i); // physical density (not cell averaged)
-              const Real fvm = v_base(b, ccmat::volume_fraction(m), k, j, i);
-              const Real cvim =
-                  eosi.SpecificHeatFromDensityTemperature(rhom, tion, lambda[m]);
-
-              rhocvi_sum += fvm * rhom * cvim;
-            }
-            tion -= delta;
-            const Real dE = -rhocvi_sum * delta;
-            v_base(b, ccbulk::temperature(), k, j, i) = tion;
-            v_base(b, ccbulk::total_material_energy(), k, j, i) += dE;
-          });
-        });
-  }
-
-  return TaskStatus::complete;
-} // UpdateStateFromConduction
-
-template TaskStatus UpdateStateFromConduction<TransportSpecies::Electron>(
-    MeshData<Real> *md_base, MeshData<Real> *md_u, const Real dt);
-template TaskStatus
-UpdateStateFromConduction<TransportSpecies::Ion>(MeshData<Real> *md_base,
-                                                 MeshData<Real> *md_u, const Real dt);
-
-// Plasma viscosity calculation
-// See Arnault (2013), High Energy Density Physics
-// Volume 9, Issue 4, December 2013, Pages 711-721
-// and
-// E. L. Vold, R. M. Rauenzahn, C. H. Aldrich, K. Molvig, A. N. Simakov, and B.
-// M. Haines. Plasma transport in an Eulerian AMR code. Physics of Plasmas,
-// 24(4):042702, April 2017. ISSN 1070-664X. doi: 10.1063/1.4979171. URL
-// https://doi.org/10.1063/1.4979171.
-void CalculatePlasmaViscosity(MeshData<Real> *md) {
-  using parthenon::ScratchPad1D;
-  using namespace CouplingModelConstants;
-  namespace ccbulk = cell_variables::cell_averaged::bulk;
-  namespace ccmat = cell_variables::cell_averaged::mat;
-  namespace cm = cell_variables::material_averaged;
-
-  auto pm = md->GetParentPointer();
-  auto &options = pm->packages.Get("ionization");
-  const Real ion_shear_viscosity = options->Param<Real>("ion_shear_viscosity");
-  const Real ion_bulk_viscosity = options->Param<Real>("ion_bulk_viscosity");
-  const std::string ion_viscosity_model =
-      options->Param<std::string>("ion_viscosity_model");
-  const PlasmaViscosityModel viscosity_model =
-      PlasmaViscosityEnumFromString(ion_viscosity_model);
-  const Real zbar_floor = options->Param<Real>("zbar_floor");
-  const Real ion_number_density_floor = options->Param<Real>("ion_number_density_floor");
-
-  auto v =
-      riot::MakePack<cm::lT_cache, cm::lr_cache, cm::rho, ccmat::rho, ccbulk::rho,
-                     ccbulk::electron_temperature, ccbulk::temperature,
-                     cm::ionization_zbar, ccmat::volume_fraction,
-                     ccbulk::electron_number_density, ccbulk::ion_shear_viscosity>(md);
-  const int nblocks = v.GetNBlocks();
-
-  auto &materials = pm->packages.Get("materials");
-  const auto &ion_eos = materials->Param<RiotEOS::EOS_Array_t>("d.d.EOS");
-  const int max_array_size = materials->Param<int>("max_array_size");
-  const auto &eos_from_matid =
-      materials->Param<parthenon::ParArray1D<int>>("d.EOS_from_matid");
-  const auto &nphase = materials->Param<parthenon::ParArray1D<int>>("d.nphase");
-
-  using lt = RiotUtils::LoopType<>;
-  const int nhalo = 1;
-  auto idx_space = lt::GetIndexSpace(IndexDomain::interior, nhalo, nblocks, md,
-                                     parthenon::TopologicalElement::CC);
-  idx_space.template AddPerPointScratch<Real>(1);
-
-  const Real alpha_ij = 1.0;  // viscosity transport coefficients
-  const Real R_alpha = 0.965; // Arnault's relaxation correction factors
-
-  RiotLoop::outer(
-      idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
-        auto nui = RiotLoop::GetPerPointScratch<Real>(idx_range);
-        const int nmat = v.GetSize(b, ccmat::rho());
-        std::array<int, MAX_MATERIALS> eos_map;
-        RiotEOS::FillEosMap<ccmat::rho>(v, b, nmat, eos_from_matid, nphase, eos_map);
-
-        // zero out eta
-        RiotLoop::inner(idx_range, [&](const auto k, const auto j, const auto i) {
-          v(b, ccbulk::ion_shear_viscosity(), k, j, i) = 0.0;
-        });
-        idx_range.TeamBarrier();
-
-        if (viscosity_model == PlasmaViscosityModel::FokkerPlanckLandau) {
-          for (int m1 = 0; m1 < nmat; ++m1) {
-            // zero out nui
-            RiotLoop::inner(idx_range, [&](const auto k, const auto j, const auto i) {
-              nui(k, j, i) = 0.0;
-            });
-            idx_range.TeamBarrier();
-
-            // species 1 mass
-            const Real mu_m1 = ion_eos(eos_map[m1]).MeanAtomicMass();
-            const Real mi1 = CouplingModelConstants::amu * mu_m1;
-
-            // here we calculate nui = sum_j(alpha_ij^V * nu_ij)
-            for (int m2 = 0; m2 < nmat; ++m2) {
-
-              // species 2 mass
-              const Real mu_m2 = ion_eos(eos_map[m2]).MeanAtomicMass();
-              const Real mi2 = CouplingModelConstants::amu * mu_m2;
-
-              RiotLoop::inner(idx_range, [&](const auto k, const auto j, const auto i) {
-                // species 1
-                const Real rhom1 = v(b, ccmat::rho(m1), k, j, i);
-                const Real fvm1 = v(b, ccmat::volume_fraction(m1), k, j, i);
-                const Real zbarm1 = v(b, cm::ionization_zbar(m1), k, j, i);
-
-                // species 2
-                const Real rhom2 = v(b, ccmat::rho(m2), k, j, i);
-                const Real fvm2 = v(b, ccmat::volume_fraction(m2), k, j, i);
-                const Real zbarm2 = v(b, cm::ionization_zbar(m2), k, j, i);
-
-                // bulk
-                const Real tele = v(b, ccbulk::electron_temperature(), k, j, i);
-                const Real tion = v(b, ccbulk::temperature(), k, j, i);
-                const Real ccbulk_ne = v(b, ccbulk::electron_number_density(), k, j, i);
-
-                const Real ni1 = rhom1 / mi1;
-                const Real ni2 = rhom2 / mi2;
-                const Real nu12 = IonIonMomentumExchangeRate(
-                    tele, tion, ccbulk_ne, ni1, ni2, mi1, mi2, zbarm1, zbarm2, zbar_floor,
-                    ion_number_density_floor);
-                nui(k, j, i) += nu12;
-              }); // inner
-              idx_range.TeamBarrier();
-            } // nmat2
-
-            RiotLoop::inner(idx_range, [&](const auto k, const auto j, const auto i) {
-              const Real rhom1 = v(b, ccmat::rho(m1), k, j, i);
-              const Real ni1 = rhom1 / mi1;
-              const Real tion = v(b, ccbulk::temperature(), k, j, i);
-              v(b, ccbulk::ion_shear_viscosity(), k, j, i) +=
-                  alpha_ij * ni1 * kberg * tion / (nui(k, j, i) + 1e-100);
-            }); // inner
-          } // nmat1
-        } else { // constant viscosity
-          RiotLoop::inner(idx_range, [&](const auto k, const auto j, const auto i) {
-            v(b, ccbulk::ion_shear_viscosity(), k, j, i) = ion_shear_viscosity;
-          });
-        } // viscosity model
-      }); // outer
-} // CalculatePlasmaViscosity
-
-//----------------------------------------------------------------------------------------
 //! \fn  Real Ionization::EstimateTimestepMesh
 //! \brief Calculates the numerical timestep associated with electron thermal conduction
 Real EstimateTimestepMesh(MeshData<Real> *md) {
@@ -1410,196 +847,6 @@ Real EstimateTimestepMesh(MeshData<Real> *md) {
 
   return std::min(dt_conduction, dt_viscosity);
 }
-
-// Compute fluxes to momentum and energy from plasma viscosity
-TaskStatus ComputePlasmaViscousFluxes(MeshData<Real> *md) {
-  namespace ccbulk = cell_variables::cell_averaged::bulk;
-  namespace ccmat = cell_variables::cell_averaged::mat;
-  namespace cm = cell_variables::material_averaged;
-
-  auto pm = md->GetParentPointer();
-
-  auto &ionization_pkg = pm->packages.Get("ionization");
-  auto &ionization_params = ionization_pkg->AllParams();
-
-  const bool plasma_viscosity = ionization_params.Get<bool>("plasma_viscosity");
-  if (!plasma_viscosity) return TaskStatus::complete;
-
-  // Pack up fields
-  std::set<parthenon::PDOpt> opts = {parthenon::PDOpt::WithFluxes};
-  auto vb = riot::MakePack<ccbulk::momentum, ccbulk::total_material_energy,
-                           ccbulk::face_velocity, ccbulk::strain_rate,
-                           ccbulk::ion_shear_viscosity>(md, std::vector<int>{}, opts);
-
-  // don't launch kernel if there are no blocks
-  const int nblocks = vb.GetNBlocks();
-  if (nblocks == 0) return TaskStatus::complete;
-
-  const Real bulk_viscosity = ionization_params.Get<Real>("ion_bulk_viscosity");
-
-  // Calculate the strain rate tensor.
-  Hydro::CalculateStrainRate(md, vb);
-
-  const int ndim = pm->ndim;
-
-  using lt = RiotUtils::LoopType<>;
-  const int nhalo = 1;
-  auto idx_space = lt::GetIndexSpace(IndexDomain::interior, nhalo, nblocks, md,
-                                     parthenon::TopologicalElement::CC);
-
-  // TODO(@SWJ): This currently only works for planar geometries
-  // X1 fluxes
-  RiotLoop::outer(
-      idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
-        auto pvb = RiotLoop::make_pack_view(idx_range, vb);
-        RiotLoop::inner(idx_range, [&](const auto k, const auto j, const auto i) {
-          Real &eta = pvb(ccbulk::ion_shear_viscosity(), k, j, i);
-          Real &etam = pvb(ccbulk::ion_shear_viscosity(), k, j, i - 1);
-
-          Real &vxx = pvb(ccbulk::face_velocity(0), k, j, i);
-          Real &vyx = pvb(ccbulk::face_velocity(1), k, j, i);
-          Real &vzx = pvb(ccbulk::face_velocity(2), k, j, i);
-
-          Real &exx = pvb(ccbulk::strain_rate(0), k, j, i);
-          Real &exxm = pvb(ccbulk::strain_rate(0), k, j, i - 1);
-          Real &exy = pvb(ccbulk::strain_rate(1), k, j, i);
-          Real &exym = pvb(ccbulk::strain_rate(1), k, j, i - 1);
-          Real &exz = pvb(ccbulk::strain_rate(2), k, j, i);
-          Real &exzm = pvb(ccbulk::strain_rate(2), k, j, i - 1);
-          Real &eyy = pvb(ccbulk::strain_rate(3), k, j, i);
-          Real &eyym = pvb(ccbulk::strain_rate(3), k, j, i - 1);
-          Real &eyz = pvb(ccbulk::strain_rate(4), k, j, i);
-          Real &ezz = pvb(ccbulk::strain_rate(5), k, j, i);
-          Real &ezzm = pvb(ccbulk::strain_rate(5), k, j, i - 1);
-
-          // these should use Riot::MakeFluxPack objects
-          Real &fmomxx = vb.flux(b, X1DIR, ccbulk::momentum(0), k, j, i);
-          Real &fmomyx = vb.flux(b, X1DIR, ccbulk::momentum(1), k, j, i);
-          Real &fmomzx = vb.flux(b, X1DIR, ccbulk::momentum(2), k, j, i);
-          Real &fEx = vb.flux(b, X1DIR, ccbulk::total_material_energy(), k, j, i);
-
-          // stress tensor components (assuming no bulk viscosity)
-          const Real sxx = 2.0 * eta * exx;
-          const Real sxxm = 2.0 * etam * exxm;
-          const Real syx = 2.0 * eta * exy;
-          const Real syxm = 2.0 * etam * exym;
-          const Real szx = 2.0 * eta * exz;
-          const Real szxm = 2.0 * etam * exzm;
-          // add the viscous fluxes
-          // momentum
-          fmomxx -= 0.5 * (sxx + sxxm);
-          fmomyx -= 0.5 * (syx + syxm);
-          fmomzx -= 0.5 * (szx + szxm);
-          // total energy
-          fEx -= 0.5 * (sxx + sxxm) * vxx + 0.5 * (syx + syxm) * vyx +
-                 0.5 * (szx + szxm) * vzx;
-        }); // inner
-      });   // outer X1 fluxes
-
-  if (ndim > 1) {
-    // X2 fluxes
-    RiotLoop::outer(
-        idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
-          auto pvb = RiotLoop::make_pack_view(idx_range, vb);
-          RiotLoop::inner(idx_range, [&](const auto k, const auto j, const auto i) {
-            Real &eta = pvb(ccbulk::ion_shear_viscosity(), k, j, i);
-            Real &etam = pvb(ccbulk::ion_shear_viscosity(), k, j - 1, i);
-
-            Real &vxy = pvb(ccbulk::face_velocity(3), k, j, i);
-            Real &vyy = pvb(ccbulk::face_velocity(4), k, j, i);
-            Real &vzy = pvb(ccbulk::face_velocity(5), k, j, i);
-
-            Real &exx = pvb(ccbulk::strain_rate(0), k, j, i);
-            Real &exxm = pvb(ccbulk::strain_rate(0), k, j - 1, i);
-            Real &exy = pvb(ccbulk::strain_rate(1), k, j, i);
-            Real &exym = pvb(ccbulk::strain_rate(1), k, j - 1, i);
-            Real &exz = pvb(ccbulk::strain_rate(2), k, j, i);
-            Real &exzm = pvb(ccbulk::strain_rate(2), k, j - 1, i);
-            Real &eyy = pvb(ccbulk::strain_rate(3), k, j, i);
-            Real &eyym = pvb(ccbulk::strain_rate(3), k, j - 1, i);
-            Real &eyz = pvb(ccbulk::strain_rate(4), k, j, i);
-            Real &eyzm = pvb(ccbulk::strain_rate(4), k, j - 1, i);
-            Real &ezz = pvb(ccbulk::strain_rate(5), k, j, i);
-            Real &ezzm = pvb(ccbulk::strain_rate(5), k, j - 1, i);
-
-            // these should use Riot::MakeFluxPack objects
-            Real &fmomxy = vb.flux(b, X2DIR, ccbulk::momentum(0), k, j, i);
-            Real &fmomyy = vb.flux(b, X2DIR, ccbulk::momentum(1), k, j, i);
-            Real &fmomzy = vb.flux(b, X2DIR, ccbulk::momentum(2), k, j, i);
-            Real &fEy = vb.flux(b, X2DIR, ccbulk::total_material_energy(), k, j, i);
-
-            // stress tensor components (assuming no bulk viscosity)
-            const Real syy = 2.0 * eta * eyy;
-            const Real syym = 2.0 * etam * eyym;
-            const Real sxy = 2.0 * eta * exy;
-            const Real sxym = 2.0 * etam * exym;
-            const Real szy = 2.0 * eta * eyz;
-            const Real szym = 2.0 * etam * eyzm;
-            // add the viscous fluxes
-            // momentum
-            fmomxy -= 0.5 * (sxy + sxym);
-            fmomyy -= 0.5 * (syy + syym);
-            fmomzy -= 0.5 * (szy + szym);
-            // total energy
-            fEy -= 0.5 * (sxy + sxym) * vxy + 0.5 * (syy + syym) * vyy +
-                   0.5 * (szy + szym) * vzy;
-          }); // inner
-        });   // Outer X2 fluxes
-  } // if (ndim > 1)
-
-  if (ndim > 2) {
-    // X3 fluxes
-    RiotLoop::outer(
-        idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
-          auto pvb = RiotLoop::make_pack_view(idx_range, vb);
-          RiotLoop::inner(idx_range, [&](const auto k, const auto j, const auto i) {
-            Real &eta = pvb(ccbulk::ion_shear_viscosity(), k, j, i);
-            Real &etam = pvb(ccbulk::ion_shear_viscosity(), k - 1, j, i);
-
-            Real &vxz = pvb(ccbulk::face_velocity(6), k, j, i);
-            Real &vyz = pvb(ccbulk::face_velocity(7), k, j, i);
-            Real &vzz = pvb(ccbulk::face_velocity(8), k, j, i);
-
-            Real &exx = pvb(ccbulk::strain_rate(0), k, j, i);
-            Real &exxm = pvb(ccbulk::strain_rate(0), k - 1, j, i);
-            Real &exy = pvb(ccbulk::strain_rate(1), k, j, i);
-            Real &exym = pvb(ccbulk::strain_rate(1), k - 1, j, i);
-            Real &exz = pvb(ccbulk::strain_rate(2), k, j, i);
-            Real &exzm = pvb(ccbulk::strain_rate(2), k - 1, j, i);
-            Real &eyy = pvb(ccbulk::strain_rate(3), k, j, i);
-            Real &eyym = pvb(ccbulk::strain_rate(3), k - 1, j, i);
-            Real &eyz = pvb(ccbulk::strain_rate(4), k, j, i);
-            Real &eyzm = pvb(ccbulk::strain_rate(4), k - 1, j, i);
-            Real &ezz = pvb(ccbulk::strain_rate(5), k, j, i);
-            Real &ezzm = pvb(ccbulk::strain_rate(5), k - 1, j, i);
-
-            // these should use Riot::MakeFluxPack objects
-            Real &fmomxz = vb.flux(b, X3DIR, ccbulk::momentum(0), k, j, i);
-            Real &fmomyz = vb.flux(b, X3DIR, ccbulk::momentum(1), k, j, i);
-            Real &fmomzz = vb.flux(b, X3DIR, ccbulk::momentum(2), k, j, i);
-            Real &fEz = vb.flux(b, X3DIR, ccbulk::total_material_energy(), k, j, i);
-
-            // stress tensor components (assuming no bulk viscosity)
-            const Real szz = 2.0 * eta * ezz;
-            const Real szzm = 2.0 * etam * ezzm;
-            const Real sxz = 2.0 * eta * exz;
-            const Real sxzm = 2.0 * etam * exzm;
-            const Real syz = 2.0 * eta * eyz;
-            const Real syzm = 2.0 * etam * eyzm;
-            // add the viscous fluxes
-            // momentum
-            fmomxz -= 0.5 * (sxz + sxzm);
-            fmomyz -= 0.5 * (syz + syzm);
-            fmomzz -= 0.5 * (szz + szzm);
-            // total energy
-            fEz -= 0.5 * (sxz + sxzm) * vxz + 0.5 * (syz + syzm) * vyz +
-                   0.5 * (szz + szzm) * vzz;
-          }); // inner
-        });   // outer X3 fluxes
-  } // if (ndim > 2)
-
-  return TaskStatus::complete;
-} // ComputeViscousFluxes
 
 //----------------------------------------------------------------------------------------
 //! \fn  ElectronThermalConductivityModel

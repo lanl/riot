@@ -344,11 +344,18 @@ VARIABLE_FACE(rmg, DeltaX, false);
 namespace Ionization {
 VARIABLE_FACE(ion, D, false);
 VARIABLE_SCALAR(ion, Dcell, false);
+VARIABLE_SCALAR(ion, Dcell_dT, false);
+VARIABLE_FACE(ion, Dresponse_low, false);
+VARIABLE_FACE(ion, Dresponse_high, false);
 VARIABLE_SCALAR(ion, diag_loc, false);
 VARIABLE_SCALAR(ion, delta, false);
 
 VARIABLE_SCALAR(ion, temperature_old, false);
 VARIABLE_SCALAR(ion, temp_tstep_criterion, false);
+VARIABLE_SCALAR(ion, conduction_energy_star, false);
+VARIABLE_SCALAR(ion, conduction_temperature_star, false);
+VARIABLE_SCALAR(ion, conduction_temperature_iterate, false);
+VARIABLE_SCALAR(ion, conduction_nonlinear_residual, false);
 } // namespace Ionization
 
 namespace Levelsets {

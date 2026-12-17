@@ -30,6 +30,8 @@
 #include "variables.hpp"
 
 namespace Ionization {
+
+struct ConductionNewtonControl;
 using namespace parthenon::package::prelude;
 
 ElectronThermalConductivityModel
@@ -44,6 +46,19 @@ void ComputeFreeElectronNumberDensity(MeshData<Real> *md);
 parthenon::TaskCollection ElectronIonCouplingStep(Mesh *pm, parthenon::SimTime &tm,
                                                   const Real dt);
 parthenon::TaskStatus ElectronIonEquilibration(MeshData<Real> *md, Real dt);
+
+// Refresh the derived thermodynamic state (electron temperature, pressures, bulk modulus,
+// per-material energies, ...) after an operator-split step has changed the conserved
+// energies. Does nothing if the conduction step for Species is disabled.
+template <TransportSpecies Species>
+parthenon::TaskCollection RefreshDerivedStep(Mesh *pm, parthenon::SimTime &tm,
+                                             const Real dt);
+extern template parthenon::TaskCollection
+RefreshDerivedStep<TransportSpecies::Electron>(Mesh *pm, parthenon::SimTime &tm,
+                                               const Real dt);
+extern template parthenon::TaskCollection
+RefreshDerivedStep<TransportSpecies::Ion>(Mesh *pm, parthenon::SimTime &tm,
+                                          const Real dt);
 
 void ConvertElectronEnergyEntropyWork(MeshData<Real> *u0, const EntropyDirection dir,
                                       const IndexDomain domain);
@@ -71,8 +86,32 @@ TaskStatus CalculateIonThermalDiffusionCoefficient(MeshData<Real> *md_base,
                                                    MeshData<Real> *md, Real dt);
 
 template <TransportSpecies Species>
-TaskStatus UpdateStateFromConduction(MeshData<Real> *md_base, MeshData<Real> *md_u,
-                                     const Real dt);
+TaskStatus SaveConductionNewtonState(MeshData<Real> *md_base, MeshData<Real> *md);
+
+template <TransportSpecies Species>
+TaskStatus RestoreConductionStarTemperature(MeshData<Real> *md_base, MeshData<Real> *md);
+
+template <TransportSpecies Species>
+TaskStatus
+ApplyConductionNewtonTemperature(MeshData<Real> *md_base, MeshData<Real> *md,
+                                 MeshData<Real> *md_u,
+                                 std::shared_ptr<ConductionNewtonControl> control);
+
+template <TransportSpecies Species>
+TaskStatus AddConductionEnergyResidual(MeshData<Real> *md_base, MeshData<Real> *md,
+                                       MeshData<Real> *md_rhs);
+
+template <TransportSpecies Species>
+TaskStatus ReplaceEnergyFromConductionFlux(MeshData<Real> *md_base, MeshData<Real> *md,
+                                           MeshData<Real> *md_flux_divergence);
+
+template <TransportSpecies Species>
+TaskStatus SaveConductionNewtonIterate(MeshData<Real> *md_base, MeshData<Real> *md);
+
+template <TransportSpecies Species>
+TaskStatus FinalizeConductionTimestepCriterion(MeshData<Real> *md_base,
+                                               MeshData<Real> *md, Real dt,
+                                               bool accumulate);
 
 template <TransportSpecies Species>
 TaskStatus SetLocal(MeshData<Real> *md, MeshData<Real> *md_out);
@@ -94,27 +133,25 @@ CalculateRHSFluxes(std::shared_ptr<parthenon::MeshData<Real>> &md,
   auto pack_rhs = desc_rhs.GetPack(md_rhs.get());
 
   // The face-centered flux/D live on face elements while the state var_t is
-  // cell-centered, and the gradient reaches the low-side neighbor, so this uses (k, j,
-  // i).
+  // cell-centered; all of them share the cell memory layout, so one flat index addresses
+  // them and the low-side neighbor is a unit offset.
   for (int dim = 0; dim < ndim; ++dim) {
     const auto te = dim == 0 ? TE::F1 : (dim == 1 ? TE::F2 : TE::F3);
-    const int ioff = dim == 0;
-    const int joff = dim == 1;
-    const int koff = dim == 2;
     const int dir = dim + 1;
     using lt = RiotUtils::LoopType<LoopConstraint::NoGhost>;
     auto idx_space =
         lt::GetIndexSpace(IndexDomain::interior, 0, pack.GetNBlocks(), md.get(), te);
+    const auto dd = idx_space.GetDelta(static_cast<parthenon::CoordinateDirection>(dir));
     RiotLoop::outer(
         idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
           const auto &coords = pack.GetCoordinates(b);
-          RiotLoop::inner(idx_range, [&](const int k, const int j, const int i) {
-            const Real one_over_dx = 1.0 / coords.Dxc(dim + 1, k, j, i);
-            pack_rhs.flux(b, dir, rhs_t(), k, j, i) =
-                -pack(b, te, D_t(0), k, j, i) *
-                (pack(b, var_t(), k, j, i) -
-                 pack(b, var_t(), k - koff, j - joff, i - ioff)) *
-                one_over_dx;
+          auto fv = RiotLoop::make_flux_pack_view(idx_range, pack_rhs, dir);
+          auto var = RiotLoop::make_var_view(idx_range, pack, var_t());
+          auto Dface = RiotLoop::make_var_view(idx_range, pack, te, D_t(0));
+          RiotLoop::inner(idx_range, [&](const auto kji) {
+            const auto [k, j, i] = idx_range.GetKJI(kji);
+            fv(rhs_t(), kji) =
+                -Dface(kji) * (var(kji) - var(kji - dd)) / coords.Dxc(dir, k, j, i);
           });
         });
   }
@@ -247,11 +284,11 @@ ConvertEnergyPressureBulkIon(const InnerIndexRangeType &idx_range, const Pack_t 
 }
 
 template <typename Pack_t, typename IndexRangeType>
-KOKKOS_FORCEINLINE_FUNCTION void
-ComputeElectronTemperature(const IndexRangeType &idx_range, const Pack_t &v,
-                           const RiotEOS::EOS_Array_t &electron_eos,
-                           const parthenon::ParArray1D<int> &eos_from_matid,
-                           const Real TOL, const int b, const int nmat) {
+KOKKOS_FORCEINLINE_FUNCTION void ComputeElectronTemperature(
+    const IndexRangeType &idx_range, const Pack_t &v, const RiotEOS::EOS_Array_t &ion_eos,
+    const RiotEOS::EOS_Array_t &electron_eos,
+    const parthenon::ParArray1D<int> &eos_from_matid, const Real TOL,
+    const bool fully_ionized, const int b, const int nmat) {
   namespace ccbulk = cell_variables::cell_averaged::bulk;
   namespace ccmat = cell_variables::cell_averaged::mat;
   namespace cm = cell_variables::material_averaged;
@@ -275,10 +312,15 @@ ComputeElectronTemperature(const IndexRangeType &idx_range, const Pack_t &v,
         const Real cm_rho = v(b, cm::rho(m), k, j, i);
         const Real ccmat_rho = v(b, ccmat::rho(m), k, j, i); // = vfrac * cm_rho
         if (ccmat_rho > 0) { // don't include contribution from masked materials
-          RiotEOS::LambdaIndexerSingleCoord lambda(v, b, m, k, j, i);
           const int mat_id = v(b, ccmat::rho(m)).sparse_id;
           const int phase_id = v(b, ccmat::rho(m)).v;
-          auto &eosm = electron_eos(eos_from_matid(mat_id) + phase_id);
+          const int eos_index = eos_from_matid(mat_id) + phase_id;
+          auto &eosi = ion_eos(eos_index);
+          auto &eosm = electron_eos(eos_index);
+          Real zbar = eosi.MeanAtomicNumber();
+          ComputeIonizationState(eosi.MeanAtomicMass(), eosi.MeanAtomicNumber(), cm_rho,
+                                 T_trial, zbar, fully_ionized);
+          RiotEOS::LambdaIndexerSimple lambda(zbar);
           usum += ccmat_rho *
                   eosm.InternalEnergyFromDensityTemperature(cm_rho, T_trial, lambda);
         }
@@ -289,8 +331,23 @@ ComputeElectronTemperature(const IndexRangeType &idx_range, const Pack_t &v,
     if (status == Status::FAIL) {
       // set to ion temperature
       T = v(b, ccbulk::temperature(), k, j, i);
+      PARTHENON_WARN("Electron temperature root find failed: falling back to the ion "
+                     "temperature, leaving the electron internal energy inconsistent "
+                     "with it.");
+      printf("  Electron temperature fallback: ue = %.6e T_ion = %.6e "
+             "(block %d, k,j,i = %d,%d,%d)\n",
+             uu, T, b, k, j, i);
     }
     pv(ccbulk::electron_temperature(), kji) = T;
+    for (int m = 0; m < nmat; ++m) {
+      const int mat_id = v(b, ccmat::rho(m)).sparse_id;
+      const int phase_id = v(b, ccmat::rho(m)).v;
+      const auto &eosi = ion_eos(eos_from_matid(mat_id) + phase_id);
+      Real zbar = eosi.MeanAtomicNumber();
+      ComputeIonizationState(eosi.MeanAtomicMass(), eosi.MeanAtomicNumber(),
+                             v(b, cm::rho(m), k, j, i), T, zbar, fully_ionized);
+      v(b, cm::ionization_zbar(m), k, j, i) = zbar;
+    }
   });
   // TODO(JMM): Should we update electron internal energy to the above
   // sum for consistency if the solve fails?
