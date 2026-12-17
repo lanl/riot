@@ -56,3 +56,16 @@ class ExportDependencyError(RshowError):
 
 class ExportCancelled(RshowError):
     pass
+
+
+def brief(text: object, limit: int = 600) -> str:
+    """Shorten ``text`` for display in a status line or dialog.
+
+    Messages can embed long lists (every candidate file that was tried, for
+    example). Rendered verbatim, such a line makes a label request an enormous
+    width, which can stretch the window off the screen.
+    """
+    text = " ".join(str(text).split())
+    if len(text) <= limit:
+        return text
+    return text[: max(limit - 1, 1)].rstrip() + "…"

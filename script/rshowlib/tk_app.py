@@ -26,7 +26,7 @@ Python installations on macOS.
 
 from __future__ import annotations
 
-import sys
+import importlib
 from pathlib import Path
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
@@ -39,6 +39,23 @@ import numpy as np
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg, NavigationToolbar2Tk
 from matplotlib.figure import Figure
 
+from .appearance import (
+    DEFAULT_COLORMAP,
+    DEFAULT_THEME,
+    THEMES,
+    available_colormaps,
+    build_plot_appearance,
+    colormap_name,
+    customize_render,
+    is_valid_colormap,
+    normalize_theme,
+    parse_y_axis_labels,
+    restore_colormap_setting,
+    supports_plot_appearance,
+    supports_render_customizer,
+    theme_background,
+)
+from .errors import ExportCancelled, brief
 from .exporting import (
     export_movie as export_movie_file,
     save_figure as save_figure_file,
@@ -47,14 +64,23 @@ from .models import (
     AxisLimits,
     CameraState,
     ComparisonMode,
+    LineoutDirection,
     FieldSelection,
     PanelLayout,
     PlotDimension,
     PlotStyle,
+    Reflection,
     RenderMode,
     ResultTransition,
     SlicePlane,
-    publication_appearance,
+)
+from .preferences import Preferences
+from .texfonts import (
+    DEFAULT_TEXT_RENDERING,
+    TEXT_RENDERING_MODES,
+    activate_text_rendering,
+    available_text_rendering,
+    normalize_text_rendering,
 )
 from .ranges import parse_indices
 from .rendering import RshowRenderer
@@ -62,27 +88,22 @@ from .viewer import RshowViewer
 
 PUBLICATION_SAVE_DPI = 600.0
 
-CMAP_LIST = [
-    "viridis",
-    "plasma",
-    "inferno",
-    "magma",
-    "cividis",
-    "RdBu",
-    "coolwarm",
-]
-
-try:
-    import cmasher as cmr
-
-    CMAP_LIST.extend(f"cmr.{c}" for c in cmr.get_cmap_list() if "_r" not in c)
-except ImportError:
-    pass
+SETTINGS_PREFIX = "visualization"
+COMPARISON_MODE_LABELS = (
+    ("time", "Match by simulation time"),
+    ("index", "Match by output index"),
+)
+LINEOUT_DIRECTION_LABELS = (("x", "Along x"), ("y", "Along y"))
+PANEL_LAYOUT_CHOICES = (
+    ("auto", "Auto"),
+    ("horizontal", "Left–right"),
+    ("vertical", "Top–bottom"),
+)
 
 
 def optional_float(text: str) -> float | None:
     text = text.strip()
-    return None if text == "" else float(text)
+    return None if not text else float(text)
 
 
 class RshowNavigationToolbar(NavigationToolbar2Tk):
@@ -141,9 +162,15 @@ class PhdfPlotGui(tk.Tk):
         self.geometry("1100x920")
         self.minsize(850, 600)
 
+        self._rshow = importlib.import_module(__package__)
+        self.prefs = Preferences()
         self.viewer = RshowViewer()
         self.session = self.viewer.session
-        self.renderer = RshowRenderer()
+        self.renderer = (
+            RshowRenderer(customizer=self._customize_render)
+            if supports_render_customizer(self._rshow)
+            else RshowRenderer()
+        )
         self.dump_path: Path | None = None
         self.dump_paths: list[Path] = []
         self._resize_job = None
@@ -155,9 +182,13 @@ class PhdfPlotGui(tk.Tk):
         self.variable_var = tk.StringVar()
         self.indices_var = tk.StringVar(value="0")
         self.shape_var = tk.StringVar(value="No field loaded")
-        self.cmap_var = tk.StringVar(value="viridis")
+        self.cmap_var = tk.StringVar(value=DEFAULT_COLORMAP)
         self.cmap_reverse = tk.BooleanVar(value=False)
         self.font_size_var = tk.StringVar(value="14")
+        self.font_scale_var = tk.StringVar(value="100")
+        self.text_rendering_var = tk.StringVar(
+            value=dict(TEXT_RENDERING_MODES)[DEFAULT_TEXT_RENDERING]
+        )
         self.auto_style_var = tk.BooleanVar(value=True)
         self.fps_var = tk.StringVar(value="5")
         self.loop_var = tk.BooleanVar(value=True)
@@ -168,7 +199,22 @@ class PhdfPlotGui(tk.Tk):
         self.fast_render_var = tk.BooleanVar(value=True)
         self.lock_colorscale_var = tk.BooleanVar(value=False)
         self.compare_var = tk.BooleanVar(value=False)
-        self.sync_time_var = tk.BooleanVar(value=True)
+        self.comparison_mode_var = tk.StringVar(
+            value=dict(COMPARISON_MODE_LABELS)["time"]
+        )
+        self.theme_var = tk.StringVar(value=dict(THEMES)[DEFAULT_THEME])
+        self.y_labels_var = tk.StringVar()
+        self.opacity_var = tk.StringVar(value="1.0")
+        self.lineout_mode_var = tk.BooleanVar(value=False)
+        self.lineout_direction_var = tk.StringVar(value=LINEOUT_DIRECTION_LABELS[0][1])
+        self.lineout_position_var = tk.DoubleVar(value=0.0)
+        self.lineout_position_text = tk.StringVar(value="")
+        self.lineout_axis_label = tk.StringVar(value="Position")
+        self._lineout_job = None
+        self.reflect_vars = {
+            name: tk.BooleanVar(value=False)
+            for name in ("x_min", "x_max", "y_min", "y_max")
+        }
         self.comparison_label_var = tk.StringVar(value="Run B: (none)")
         self.slice_plane_var = tk.StringVar(value="xy")
         self.slice_swap_var = tk.BooleanVar(value=False)
@@ -186,10 +232,13 @@ class PhdfPlotGui(tk.Tk):
         self.ymax_var = tk.StringVar()
         self.floor_var = tk.StringVar(value="1e-30")
         self.status_var = tk.StringVar(value="Choose a PHDF dump to begin")
+        self.info_var = tk.StringVar(value="")
+        self.figure_title_var = tk.BooleanVar(value=False)
 
         self._build_controls()
         self._build_figure()
         self._install_controls_scroll_tag(self)
+        self._restore_preferences()
 
         self.protocol("WM_DELETE_WINDOW", self.close)
         if initial_file:
@@ -273,12 +322,12 @@ class PhdfPlotGui(tk.Tk):
         )
         row += 1
 
-        comparison = ttk.LabelFrame(panel, text="Comparison run (B)", padding=4)
+        comparison = ttk.LabelFrame(panel, text="Comparison run", padding=4)
         comparison.grid(row=row, column=0, columnspan=2, sticky="ew", pady=(8, 2))
         comparison.columnconfigure((0, 1), weight=1)
-        ttk.Button(
-            comparison, text="Open second run…", command=self.choose_comparison
-        ).grid(row=0, column=0, sticky="ew", padx=(0, 2))
+        ttk.Button(comparison, text="Open run B…", command=self.choose_comparison).grid(
+            row=0, column=0, sticky="ew", padx=(0, 2)
+        )
         ttk.Button(comparison, text="Clear", command=self.clear_comparison).grid(
             row=0, column=1, sticky="ew", padx=(2, 0)
         )
@@ -291,12 +340,16 @@ class PhdfPlotGui(tk.Tk):
             variable=self.compare_var,
             command=self._comparison_toggled,
         ).grid(row=2, column=0, columnspan=2, sticky="w")
-        ttk.Checkbutton(
+        self.comparison_mode_combo = ttk.Combobox(
             comparison,
-            text="Match B to A by time (else by index)",
-            variable=self.sync_time_var,
-            command=self._comparison_toggled,
-        ).grid(row=3, column=0, columnspan=2, sticky="w")
+            textvariable=self.comparison_mode_var,
+            values=[label for _, label in COMPARISON_MODE_LABELS],
+            state="readonly",
+        )
+        self.comparison_mode_combo.grid(row=3, column=0, columnspan=2, sticky="ew")
+        self.comparison_mode_combo.bind(
+            "<<ComboboxSelected>>", self._comparison_toggled
+        )
         row += 1
 
         ttk.Label(panel, text="Variable").grid(
@@ -321,7 +374,7 @@ class PhdfPlotGui(tk.Tk):
         )
         row += 1
 
-        slicing = ttk.LabelFrame(panel, text="3-D slices", padding=4)
+        slicing = ttk.LabelFrame(panel, text="3-D slice", padding=4)
         slicing.grid(row=row, column=0, columnspan=2, sticky="ew", pady=(6, 2))
         slicing.columnconfigure(1, weight=1)
         ttk.Label(slicing, text="Plane").grid(row=0, column=0, sticky="w")
@@ -388,6 +441,26 @@ class PhdfPlotGui(tk.Tk):
             slicing, height=3, exportselection=False, activestyle="dotbox"
         )
         self.scene_slice_list.grid(row=4, column=0, columnspan=3, sticky="ew")
+        opacity_row = ttk.Frame(slicing)
+        opacity_row.grid(row=6, column=0, columnspan=3, sticky="ew", pady=(3, 0))
+        ttk.Label(opacity_row, text="Opacity").pack(side=tk.LEFT)
+        self.scene_opacity_spin = ttk.Spinbox(
+            opacity_row,
+            from_=0.0,
+            to=1.0,
+            increment=0.1,
+            textvariable=self.opacity_var,
+            width=6,
+            state="disabled",
+        )
+        self.scene_opacity_spin.pack(side=tk.LEFT, padx=4)
+        self.scene_reset_button = ttk.Button(
+            opacity_row,
+            text="Reset 3-D view",
+            command=self._reset_scene_camera,
+            state="disabled",
+        )
+        self.scene_reset_button.pack(side=tk.RIGHT)
         self.scene_slice_list.bind("<<ListboxSelect>>", self._scene_slice_selected)
         scene_buttons = ttk.Frame(slicing)
         scene_buttons.grid(row=5, column=0, columnspan=3, sticky="ew")
@@ -422,13 +495,88 @@ class PhdfPlotGui(tk.Tk):
             self.scene_add_button,
             self.scene_update_button,
             self.scene_remove_button,
+            self.scene_opacity_spin,
+            self.scene_reset_button,
         )
+        row += 1
+
+        self.lineout_frame = ttk.LabelFrame(panel, text="2-D lineout", padding=4)
+        self.lineout_frame.grid(
+            row=row, column=0, columnspan=2, sticky="ew", pady=(6, 2)
+        )
+        self.lineout_frame.columnconfigure(1, weight=1)
+        ttk.Checkbutton(
+            self.lineout_frame,
+            text="Plot 1-D lineout instead of image",
+            variable=self.lineout_mode_var,
+            command=self._lineout_mode_toggled,
+        ).grid(row=0, column=0, columnspan=3, sticky="w")
+        ttk.Label(self.lineout_frame, text="Direction").grid(
+            row=1, column=0, sticky="w"
+        )
+        self.lineout_direction_combo = ttk.Combobox(
+            self.lineout_frame,
+            textvariable=self.lineout_direction_var,
+            values=[label for _, label in LINEOUT_DIRECTION_LABELS],
+            state="readonly",
+            width=10,
+        )
+        self.lineout_direction_combo.grid(row=1, column=1, sticky="w")
+        self.lineout_direction_combo.bind(
+            "<<ComboboxSelected>>", self._lineout_direction_changed
+        )
+        ttk.Label(self.lineout_frame, textvariable=self.lineout_axis_label).grid(
+            row=2, column=0, sticky="w"
+        )
+        self.lineout_scale = ttk.Scale(
+            self.lineout_frame,
+            variable=self.lineout_position_var,
+            command=self._lineout_scale_moved,
+        )
+        self.lineout_scale.grid(row=2, column=1, columnspan=2, sticky="ew", padx=3)
+        lineout_navigation = ttk.Frame(self.lineout_frame)
+        lineout_navigation.grid(row=3, column=0, columnspan=3, sticky="ew")
+        ttk.Button(
+            lineout_navigation, text="− cell", command=lambda: self._lineout_step(-1)
+        ).pack(side=tk.LEFT)
+        lineout_entry = ttk.Entry(
+            lineout_navigation, textvariable=self.lineout_position_text, width=12
+        )
+        lineout_entry.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=3)
+        lineout_entry.bind("<Return>", self._lineout_entry_set)
+        ttk.Button(
+            lineout_navigation, text="+ cell", command=lambda: self._lineout_step(1)
+        ).pack(side=tk.LEFT)
+        row += 1
+
+        self.reflect_frame = ttk.LabelFrame(
+            panel, text="Reflect across domain boundary", padding=4
+        )
+        self.reflect_frame.grid(
+            row=row, column=0, columnspan=2, sticky="ew", pady=(6, 2)
+        )
+        for index, (name, label) in enumerate(
+            (
+                ("x_min", "x min"),
+                ("x_max", "x max"),
+                ("y_min", "y min"),
+                ("y_max", "y max"),
+            )
+        ):
+            ttk.Checkbutton(
+                self.reflect_frame,
+                text=label,
+                variable=self.reflect_vars[name],
+                command=self._reflection_toggled,
+            ).grid(row=index // 2, column=index % 2, sticky="w", padx=(0, 12))
+        self.lineout_frame.grid_remove()
+        self.reflect_frame.grid_remove()
         row += 1
 
         line_panels = ttk.LabelFrame(panel, text="Additional panels", padding=4)
         line_panels.grid(row=row, column=0, columnspan=2, sticky="ew", pady=(6, 2))
         line_panels.columnconfigure((0, 1, 2), weight=1)
-        ttk.Label(line_panels, text="Layout").grid(row=0, column=0, sticky="w")
+        ttk.Label(line_panels, text="Panel layout").grid(row=0, column=0, sticky="w")
         panel_layout = ttk.Combobox(
             line_panels,
             textvariable=self.panel_layout_var,
@@ -458,17 +606,65 @@ class PhdfPlotGui(tk.Tk):
 
         ttk.Separator(panel).grid(row=row, column=0, columnspan=2, sticky="ew", pady=8)
         row += 1
-        ttk.Label(panel, text="Color map").grid(row=row, column=0, sticky="w")
+        ttk.Label(panel, text="Theme").grid(row=row, column=0, sticky="w")
+        themes = [
+            label
+            for key, label in THEMES
+            if key != "dark" or supports_plot_appearance(self._rshow)
+        ]
+        self.theme_combo = ttk.Combobox(
+            panel,
+            textvariable=self.theme_var,
+            values=themes,
+            state="readonly",
+            width=16,
+        )
+        self.theme_combo.grid(row=row, column=1, sticky="ew", padx=2, pady=2)
+        self.theme_combo.bind("<<ComboboxSelected>>", self._theme_changed)
+        row += 1
+        ttk.Label(panel, text="Colormap").grid(row=row, column=0, sticky="w")
         self.cmap_combo = ttk.Combobox(
             panel,
             textvariable=self.cmap_var,
-            values=CMAP_LIST,
+            values=available_colormaps(),
             width=16,
         )
         self.cmap_combo.grid(row=row, column=1, sticky="ew", padx=2, pady=2)
         self.cmap_combo.bind("<<ComboboxSelected>>", self._colormap_changed)
+        self.cmap_combo.bind("<Return>", self._colormap_changed)
+        row += 1
+        self._entry_row(panel, row, "Y-axis labels", self.y_labels_var)
+        if not supports_render_customizer(self._rshow):
+            panel.grid_slaves(row=row, column=1)[0].configure(state="disabled")
         row += 1
         self._entry_row(panel, row, "Base font size", self.font_size_var)
+        row += 1
+        ttk.Label(panel, text="Text rendering").grid(row=row, column=0, sticky="w")
+        self.text_rendering_combo = ttk.Combobox(
+            panel,
+            textvariable=self.text_rendering_var,
+            values=[label for _, label in available_text_rendering()],
+            state="readonly",
+            width=16,
+        )
+        self.text_rendering_combo.grid(row=row, column=1, sticky="ew", padx=2, pady=2)
+        self.text_rendering_combo.bind(
+            "<<ComboboxSelected>>", self._text_rendering_changed
+        )
+        row += 1
+        ttk.Label(panel, text="Font scale (%)").grid(row=row, column=0, sticky="w")
+        font_scale = ttk.Spinbox(
+            panel,
+            from_=25,
+            to=400,
+            increment=5,
+            textvariable=self.font_scale_var,
+            width=17,
+            command=self._replot_fresh,
+        )
+        font_scale.grid(row=row, column=1, sticky="ew", padx=2, pady=2)
+        font_scale.bind("<Return>", lambda _event: self._replot_fresh())
+        font_scale.bind("<FocusOut>", lambda _event: self._replot_fresh())
         row += 1
         self._entry_row(panel, row, "Color min", self.vmin_var)
         row += 1
@@ -493,7 +689,7 @@ class PhdfPlotGui(tk.Tk):
         ).pack(anchor="w")
         ttk.Checkbutton(
             checks,
-            text="Reverse color map",
+            text="Reverse colormap",
             variable=self.cmap_reverse,
             command=self._colormap_changed,
         ).pack(anchor="w")
@@ -514,9 +710,15 @@ class PhdfPlotGui(tk.Tk):
         ).pack(anchor="w")
         ttk.Checkbutton(
             checks,
-            text="Fast rendering (one image per panel)",
+            text="Fast AMR rendering",
             variable=self.fast_render_var,
             command=self.plot,
+        ).pack(anchor="w")
+        ttk.Checkbutton(
+            checks,
+            text="Show info in figure title",
+            variable=self.figure_title_var,
+            command=self._replot_fresh,
         ).pack(anchor="w")
         row += 1
 
@@ -626,6 +828,11 @@ class PhdfPlotGui(tk.Tk):
         right = ttk.Frame(self)
         right.pack(side=tk.RIGHT, fill=tk.BOTH, expand=True)
         self.figure = Figure(figsize=(6, 5), dpi=100, constrained_layout=False)
+        # Dump name, time, slice or lineout position and run B are shown here rather
+        # than in the plot titles. width=1 keeps long text from widening the window.
+        ttk.Label(right, textvariable=self.info_var, anchor="w", width=1).pack(
+            fill=tk.X, padx=8, pady=(4, 0)
+        )
         self.canvas = FigureCanvasTkAgg(self.figure, master=right)
         self.canvas_widget = self.canvas.get_tk_widget()
         self.canvas_widget.pack(fill=tk.BOTH, expand=True)
@@ -649,7 +856,9 @@ class PhdfPlotGui(tk.Tk):
         )
         self.toolbar.update()
         self.toolbar.pack(fill=tk.X)
-        ttk.Label(right, textvariable=self.status_var, anchor="w").pack(
+        # width=1 keeps the label's requested width tiny, so an unexpectedly long
+        # message is clipped instead of stretching the whole window.
+        ttk.Label(right, textvariable=self.status_var, anchor="w", width=1).pack(
             fill=tk.X, padx=5
         )
 
@@ -737,6 +946,9 @@ class PhdfPlotGui(tk.Tk):
                 return
             info = self.viewer.open(path)
             self._display_open_dump(info)
+            # Idle callbacks (the canvas repaint) only run when no timer is due, so
+            # paint now or slow frames would advance without ever being drawn.
+            self.update_idletasks()
             self._schedule_next_frame()
         except Exception as exc:
             self.pause_playback()
@@ -761,13 +973,13 @@ class PhdfPlotGui(tk.Tk):
         if filename:
             self._open_comparison(Path(filename), replot=True)
 
+    def _comparison_mode(self) -> ComparisonMode:
+        labels = {label: key for key, label in COMPARISON_MODE_LABELS}
+        return ComparisonMode(labels.get(self.comparison_mode_var.get(), "time"))
+
     def _open_comparison(self, path: Path, replot: bool) -> None:
         try:
-            self.viewer.set_comparison_mode(
-                ComparisonMode.TIME
-                if self.sync_time_var.get()
-                else ComparisonMode.INDEX
-            )
+            self.viewer.set_comparison_mode(self._comparison_mode())
             info = self.viewer.open_comparison(path)
             self.compare_var.set(True)
             self.comparison_label_var.set(f"Run B: {info.path.name}")
@@ -787,15 +999,11 @@ class PhdfPlotGui(tk.Tk):
             self.auto_ranges(redraw=False)
             self.plot()
 
-    def _comparison_toggled(self) -> None:
+    def _comparison_toggled(self, _event=None) -> None:
         if self.session.dataset is None:
             return
         try:
-            self.viewer.set_comparison_mode(
-                ComparisonMode.TIME
-                if self.sync_time_var.get()
-                else ComparisonMode.INDEX
-            )
+            self.viewer.set_comparison_mode(self._comparison_mode())
             self.viewer.set_comparison_enabled(self.compare_var.get())
             if self.viewer.comparison_info is not None:
                 self.comparison_label_var.set(
@@ -810,33 +1018,65 @@ class PhdfPlotGui(tk.Tk):
         try:
             path = Path(path).expanduser().resolve()
             self.status_var.set(f"Loading {path.name}…")
+            self.configure(cursor="watch")
             self.update_idletasks()
             info = self.viewer.open(path)
             self._display_open_dump(info)
         except Exception as exc:
             self._show_error("Could not load dump", exc)
+        finally:
+            self.configure(cursor="")
 
     def _display_open_dump(self, info) -> None:
+        if self.playing:
+            # Read the following frame on a worker thread while this one renders.
+            self.viewer.prefetch(self.viewer.next_path(loop=self.loop_var.get()))
         self.dump_path = info.path
         self.dump_paths = list(info.neighboring_dumps)
-        self.dump_combo["values"] = [path.name for path in self.dump_paths]
-        self.dump_var.set(info.path.name)
-        variables = [variable.name for variable in info.variables]
-        self.variable_combo["values"] = variables
-        primary = self.viewer.primary_selection
-        self.variable_var.set(primary.variable)
-        self.indices_var.set(",".join(str(index) for index in primary.indices))
-        self._refresh_line_panel_list()
-        self._refresh_scene_slice_list()
-        self.load_variable()
+        failure = None
+
+        def attempt(step, *args, **kwargs):
+            # Keep bringing the controls in line with the new dump even if one
+            # step fails; otherwise they would keep describing the previous dump.
+            nonlocal failure
+            try:
+                step(*args, **kwargs)
+            except Exception as exc:
+                failure = failure or exc
+
+        def populate():
+            self.dump_combo["values"] = [path.name for path in self.dump_paths]
+            self.dump_var.set(info.path.name)
+            self.variable_combo["values"] = [
+                variable.name for variable in info.variables
+            ]
+            primary = self.viewer.primary_selection
+            self.variable_var.set(primary.variable)
+            self.indices_var.set(",".join(str(index) for index in primary.indices))
+
+        attempt(populate)
+        attempt(self._refresh_line_panel_list)
+        attempt(self._refresh_scene_slice_list)
+        attempt(self.load_variable)
         same_series = self.viewer.last_result_transition is ResultTransition.SAME_SERIES
-        self._update_slice_range(reset=not same_series or not self._slice_initialized)
-        if self.viewer.comparison_info is not None:
-            self.comparison_label_var.set(
-                f"Run B: {self.viewer.comparison_info.path.name}"
-            )
-        self.auto_ranges(redraw=False, preserve_spatial=same_series)
+        attempt(
+            self._update_slice_range,
+            reset=not same_series or not self._slice_initialized,
+        )
+        attempt(self._sync_lineout_controls)
+        comparison = self.viewer.comparison_info
+        self.comparison_label_var.set(
+            "Run B: (none)" if comparison is None else f"Run B: {comparison.path.name}"
+        )
+        self.compare_var.set(self.viewer.comparison_active)
+        notices = self.viewer.consume_notices()
+        if failure is not None:
+            self._show_error("Could not load dump", failure)
+            return
+        attempt(self.auto_ranges, redraw=False, preserve_spatial=same_series)
         self.plot()
+        if notices:
+            self.status_var.set(notices[-1])
 
     def _variable_selected(self, _event=None) -> None:
         self.load_variable()
@@ -855,7 +1095,8 @@ class PhdfPlotGui(tk.Tk):
         if dataset is None or dataset.info.dimension is not PlotDimension.THREE_D:
             self._set_slice_controls_enabled(False)
             self.scene_mode_var.set(False)
-            self.viewer.set_render_mode(RenderMode.SLICE_2D)
+            if self.viewer.render_mode is RenderMode.SCENE_3D:
+                self.viewer.set_render_mode(RenderMode.SLICE_2D)
             self.slice_axis_label.set("Position")
             self.slice_position_text.set("")
             self._slice_initialized = False
@@ -900,13 +1141,23 @@ class PhdfPlotGui(tk.Tk):
             self.auto_ranges(redraw=False)
             self.plot()
 
+    def _opacity(self) -> float:
+        value = float(self.opacity_var.get())
+        if not 0.0 <= value <= 1.0:
+            raise ValueError("Slice opacity must be between 0 and 1")
+        return value
+
     def _scene_slice_add(self) -> None:
-        state = self.viewer.set_slice(
-            SlicePlane(self.slice_plane_var.get()),
-            float(self.slice_position_var.get()),
-            self.slice_swap_var.get(),
-        )
-        self.viewer.add_scene_slice(state.spec)
+        try:
+            state = self.viewer.set_slice(
+                SlicePlane(self.slice_plane_var.get()),
+                float(self.slice_position_var.get()),
+                self.slice_swap_var.get(),
+            )
+            self.viewer.add_scene_slice(state.spec, self._opacity())
+        except Exception as exc:
+            self._show_error("Could not add slice", exc)
+            return
         self._refresh_scene_slice_list(len(self.viewer.scene_slices) - 1)
         self.auto_ranges(redraw=True)
 
@@ -914,12 +1165,16 @@ class PhdfPlotGui(tk.Tk):
         selected = self.scene_slice_list.curselection()
         if not selected:
             return
-        state = self.viewer.set_slice(
-            SlicePlane(self.slice_plane_var.get()),
-            float(self.slice_position_var.get()),
-            self.slice_swap_var.get(),
-        )
-        self.viewer.update_scene_slice(selected[0], state.spec)
+        try:
+            state = self.viewer.set_slice(
+                SlicePlane(self.slice_plane_var.get()),
+                float(self.slice_position_var.get()),
+                self.slice_swap_var.get(),
+            )
+            self.viewer.update_scene_slice(selected[0], state.spec, self._opacity())
+        except Exception as exc:
+            self._show_error("Could not update slice", exc)
+            return
         self._refresh_scene_slice_list(selected[0])
         self.auto_ranges(redraw=True)
 
@@ -937,6 +1192,7 @@ class PhdfPlotGui(tk.Tk):
             return
         state = self.viewer.activate_scene_slice(selected[0])
         spec = state.spec
+        self.opacity_var.set(f"{self.viewer.scene_slices[selected[0]].opacity:g}")
         self.slice_plane_var.set(spec.plane.value)
         self.slice_swap_var.set(spec.swap_axes)
         self.slice_position_var.set(spec.position)
@@ -969,6 +1225,116 @@ class PhdfPlotGui(tk.Tk):
             self.plot()
         except Exception as exc:
             self._show_error("Could not update slice", exc)
+
+    # -- 2-D lineouts and boundary reflection -----------------------------------
+
+    def _lineout_direction(self) -> LineoutDirection:
+        labels = {label: key for key, label in LINEOUT_DIRECTION_LABELS}
+        return LineoutDirection(labels.get(self.lineout_direction_var.get(), "x"))
+
+    def _reflection(self) -> Reflection:
+        return Reflection(
+            **{name: var.get() for name, var in self.reflect_vars.items()}
+        )
+
+    def _sync_lineout_controls(self) -> None:
+        state = self.viewer.lineout_state
+        if state is None:
+            self.lineout_frame.grid_remove()
+            self.reflect_frame.grid_remove()
+            self.lineout_mode_var.set(False)
+            if self.viewer.render_mode is RenderMode.LINEOUT_1D:
+                self.viewer.set_render_mode(RenderMode.SLICE_2D)
+            return
+        self.lineout_frame.grid()
+        self.reflect_frame.grid()
+        self.lineout_direction_var.set(
+            dict(LINEOUT_DIRECTION_LABELS)[state.spec.direction.value]
+        )
+        self.lineout_scale.configure(from_=state.minimum, to=state.maximum)
+        self.lineout_position_var.set(state.spec.position)
+        self.lineout_position_text.set(f"{state.spec.position:.8g}")
+        self.lineout_axis_label.set(
+            "{} =".format("y" if state.spec.direction is LineoutDirection.X else "x")
+        )
+        self.lineout_mode_var.set(self.viewer.lineout_active)
+
+    def _lineout_mode_toggled(self) -> None:
+        if self.viewer.lineout_state is None:
+            return
+        try:
+            self.viewer.set_render_mode(
+                RenderMode.LINEOUT_1D
+                if self.lineout_mode_var.get()
+                else RenderMode.SLICE_2D
+            )
+            self.auto_ranges(redraw=False)
+            self.plot()
+        except Exception as exc:
+            self._show_error("Could not update lineout", exc)
+
+    def _lineout_direction_changed(self, _event=None) -> None:
+        if self.viewer.lineout_state is None:
+            return
+        try:
+            self.viewer.set_lineout(self._lineout_direction(), reset_position=True)
+            self._sync_lineout_controls()
+            if self.viewer.lineout_active:
+                self.auto_ranges(redraw=False)
+                self.plot()
+        except Exception as exc:
+            self._show_error("Could not update lineout", exc)
+
+    def _lineout_scale_moved(self, value: str) -> None:
+        self.lineout_position_text.set(f"{float(value):.8g}")
+        if self._lineout_job is not None:
+            self.after_cancel(self._lineout_job)
+        self._lineout_job = self.after(80, self._lineout_changed)
+
+    def _lineout_entry_set(self, _event=None) -> None:
+        try:
+            self.lineout_position_var.set(float(self.lineout_position_text.get()))
+        except ValueError:
+            self._show_error("Invalid lineout position", ValueError("Enter a number"))
+            return
+        self._lineout_changed()
+
+    def _lineout_changed(self) -> None:
+        self._lineout_job = None
+        if self.viewer.lineout_state is None:
+            return
+        try:
+            self.viewer.set_lineout(
+                self._lineout_direction(), float(self.lineout_position_var.get())
+            )
+            self._sync_lineout_controls()
+            if self.viewer.lineout_active:
+                self.auto_ranges(redraw=False)
+                self.plot()
+        except Exception as exc:
+            self._show_error("Could not update lineout", exc)
+
+    def _lineout_step(self, cells: int) -> None:
+        if self.viewer.lineout_state is None:
+            return
+        try:
+            self.viewer.step_lineout(cells)
+            self._sync_lineout_controls()
+            if self.viewer.lineout_active:
+                self.auto_ranges(redraw=False)
+                self.plot()
+        except Exception as exc:
+            self._show_error("Could not update lineout", exc)
+
+    def _reflection_toggled(self) -> None:
+        if self.viewer.lineout_state is None:
+            return
+        try:
+            self.viewer.set_reflection(self._reflection())
+            self.auto_ranges(redraw=False)
+            self.plot()
+        except Exception as exc:
+            self._show_error("Could not update reflection", exc)
 
     def _slice_scale_moved(self, value: str) -> None:
         self.slice_position_text.set(f"{float(value):.8g}")
@@ -1118,8 +1484,126 @@ class PhdfPlotGui(tk.Tk):
             self.auto_ranges(redraw=True, preserve_spatial=True)
 
     def _colormap_changed(self, _event=None) -> None:
+        if not is_valid_colormap(colormap_name(self.cmap_var.get(), False)):
+            self.status_var.set(f"Error: unknown colormap '{self.cmap_var.get()}'")
+            return
         if self.session.dataset is not None and self.variable_var.get():
             self.plot()
+
+    def _text_rendering_id(self) -> str:
+        labels = {label: key for key, label in TEXT_RENDERING_MODES}
+        return normalize_text_rendering(labels.get(self.text_rendering_var.get(), ""))
+
+    def _text_rendering_changed(self, _event=None) -> None:
+        self._activate_text_rendering()
+        if self.session.dataset is not None:
+            self._replot_fresh()
+
+    def _activate_text_rendering(self) -> str:
+        """Apply the selected mode, reverting the control if it cannot be used."""
+        requested = self._text_rendering_id()
+        effective, warning = activate_text_rendering(requested)
+        if effective != requested:
+            self.text_rendering_var.set(dict(TEXT_RENDERING_MODES)[effective])
+            self.status_var.set(warning)
+            messagebox.showwarning("Text rendering", warning, parent=self)
+        return effective
+
+    def _theme_id(self) -> str:
+        labels = {label: key for key, label in THEMES}
+        return normalize_theme(labels.get(self.theme_var.get(), DEFAULT_THEME))
+
+    def _theme_changed(self, _event=None) -> None:
+        self._apply_canvas_theme()
+        if self.session.dataset is not None:
+            self.plot()
+
+    def _apply_canvas_theme(self) -> None:
+        background = theme_background(self._theme_id())
+        self.figure.set_facecolor(background)
+        self.canvas_widget.configure(background=background)
+
+    def _customize_render(self, artifacts, _request) -> None:
+        customize_render(
+            self._rshow,
+            artifacts,
+            self._theme_id(),
+            parse_y_axis_labels(self.y_labels_var.get()),
+        )
+
+    def _reset_scene_camera(self) -> None:
+        self.viewer.reset_camera()
+        self._replot_fresh()
+
+    # -- persistent preferences -------------------------------------------------
+
+    def _pref(self, name: str, default):
+        return self.prefs.value(f"{SETTINGS_PREFIX}/{name}", default)
+
+    @staticmethod
+    def _as_bool(value) -> bool:
+        return str(value).lower() == "true"
+
+    def _restore_preferences(self) -> None:
+        self.cmap_var.set(restore_colormap_setting(self.prefs, SETTINGS_PREFIX))
+        default_theme = (
+            DEFAULT_THEME if supports_plot_appearance(self._rshow) else "classic"
+        )
+        theme = normalize_theme(str(self._pref("theme", default_theme)))
+        if theme == "dark" and not supports_plot_appearance(self._rshow):
+            theme = "classic"
+        self.theme_var.set(dict(THEMES)[theme])
+        self.cmap_reverse.set(self._as_bool(self._pref("reverseColormap", False)))
+        self.y_labels_var.set(str(self._pref("yAxisLabels", "")))
+        self.fps_var.set(str(self._pref("fps", 5.0)))
+        self.loop_var.set(self._as_bool(self._pref("loop", True)))
+        layout = str(self._pref("layout", "auto"))
+        self.panel_layout_var.set(dict(PANEL_LAYOUT_CHOICES).get(layout, "Auto"))
+        self.font_size_var.set(str(self._pref("fontSize", 14.0)))
+        self.font_scale_var.set(str(self._pref("fontScale", 100.0)))
+        stored_text = normalize_text_rendering(
+            str(self._pref("textRendering", DEFAULT_TEXT_RENDERING))
+        )
+        self.text_rendering_var.set(dict(TEXT_RENDERING_MODES)[stored_text])
+        self.floor_var.set(str(self._pref("logFloor", "1e-30")))
+        self.mesh_var.set(self._as_bool(self._pref("blockOutlines", False)))
+        self.equal_aspect_var.set(self._as_bool(self._pref("equalAspect", True)))
+        self.auto_style_var.set(self._as_bool(self._pref("autoStyle", True)))
+        self.fast_render_var.set(self._as_bool(self._pref("fastRender", True)))
+        self.figure_title_var.set(self._as_bool(self._pref("figureTitle", False)))
+        self.lock_colorscale_var.set(self._as_bool(self._pref("lockValueScale", False)))
+        mode = str(self._pref("comparisonMode", "time"))
+        self.comparison_mode_var.set(
+            dict(COMPARISON_MODE_LABELS).get(mode, COMPARISON_MODE_LABELS[0][1])
+        )
+        self._apply_canvas_theme()
+
+    def _save_preferences(self) -> None:
+        layouts = {label: key for key, label in PANEL_LAYOUT_CHOICES}
+        modes = {label: key for key, label in COMPARISON_MODE_LABELS}
+        values = {
+            "fps": self.fps_var.get(),
+            "loop": self.loop_var.get(),
+            "colormap": self.cmap_var.get(),
+            "reverseColormap": self.cmap_reverse.get(),
+            "theme": self._theme_id(),
+            "yAxisLabels": self.y_labels_var.get(),
+            "layout": layouts.get(self.panel_layout_var.get(), "auto"),
+            "fontSize": self.font_size_var.get(),
+            "fontScale": self.font_scale_var.get(),
+            "textRendering": self._text_rendering_id(),
+            "logFloor": self.floor_var.get().strip(),
+            "blockOutlines": self.mesh_var.get(),
+            "equalAspect": self.equal_aspect_var.get(),
+            "autoStyle": self.auto_style_var.get(),
+            "fastRender": self.fast_render_var.get(),
+            "figureTitle": self.figure_title_var.get(),
+            "lockValueScale": self.lock_colorscale_var.get(),
+            "comparisonMode": modes.get(self.comparison_mode_var.get(), "time"),
+        }
+        for key, value in values.items():
+            self.prefs.setValue(f"{SETTINGS_PREFIX}/{key}", value)
+        self.prefs.sync()
 
     def load_variable(self) -> None:
         if self.session.dataset is None or not self.variable_var.get():
@@ -1168,9 +1652,22 @@ class PhdfPlotGui(tk.Tk):
             float(self.slice_position_var.get()),
             self.slice_swap_var.get(),
         )
-        self.viewer.set_render_mode(
-            RenderMode.SCENE_3D if self.scene_mode_var.get() else RenderMode.SLICE_2D
-        )
+        if self.viewer.lineout_state is not None:
+            self.viewer.set_lineout(
+                self._lineout_direction(), float(self.lineout_position_var.get())
+            )
+            self.viewer.set_reflection(self._reflection())
+            self.viewer.set_render_mode(
+                RenderMode.LINEOUT_1D
+                if self.lineout_mode_var.get()
+                else RenderMode.SLICE_2D
+            )
+        else:
+            self.viewer.set_render_mode(
+                RenderMode.SCENE_3D
+                if self.scene_mode_var.get()
+                else RenderMode.SLICE_2D
+            )
         self.viewer.configure(
             primary=primary,
             limits=AxisLimits(
@@ -1182,20 +1679,20 @@ class PhdfPlotGui(tk.Tk):
                 optional_float(self.vmax_var.get()),
             ),
             style=PlotStyle(
-                colormap=(
-                    self.cmap_var.get() + "_r"
-                    if self.cmap_reverse.get()
-                    else self.cmap_var.get()
-                ),
+                colormap=colormap_name(self.cmap_var.get(), self.cmap_reverse.get()),
                 logarithmic=self.log_var.get(),
                 log_floor=float(self.floor_var.get()),
                 show_block_outlines=self.mesh_var.get(),
                 equal_aspect=self.equal_aspect_var.get(),
                 auto_scale_style=self.auto_style_var.get(),
                 base_font_size=float(self.font_size_var.get()),
+                font_scale=float(self.font_scale_var.get()) / 100.0,
                 panel_layout=layout,
-                appearance=publication_appearance(),
+                appearance=build_plot_appearance(
+                    self._rshow, self._theme_id(), self._activate_text_rendering()
+                ),
                 fast_render=self.fast_render_var.get(),
+                show_figure_title=self.figure_title_var.get(),
             ),
         )
         self.viewer.set_value_scale_locked(self.lock_colorscale_var.get())
@@ -1294,8 +1791,9 @@ class PhdfPlotGui(tk.Tk):
                     )
                 )
             )
+            self.info_var.set(brief(result.title, 400))
             self.status_var.set(
-                f"{result.panel_count} {kind}{'s' if result.panel_count != 1 else ''}  |  {self.dump_path.name}"
+                f"{result.panel_count} {kind}{'s' if result.panel_count != 1 else ''}"
             )
         except Exception as exc:
             self._show_error("Could not plot field", exc)
@@ -1355,6 +1853,8 @@ class PhdfPlotGui(tk.Tk):
             return
 
         self.exporting = True
+        self._export_cancelled = False
+        self._export_dialog = self._open_export_dialog()
         try:
             comparison_paths = self.viewer.comparison_paths_for(self.dump_paths)
             export_movie_file(
@@ -1366,26 +1866,54 @@ class PhdfPlotGui(tk.Tk):
                 self.renderer,
                 on_progress=self._movie_progress,
                 comparison_paths=comparison_paths,
+                is_cancelled=lambda: self._export_cancelled,
             )
             self.status_var.set(f"Saved movie: {filename}")
+            self.plot()
+        except ExportCancelled:
+            self.status_var.set("Movie export cancelled")
             self.plot()
         except Exception as exc:
             self._show_error("Could not export movie", exc)
         finally:
             self.exporting = False
+            self._export_dialog.destroy()
+
+    def _open_export_dialog(self) -> tk.Toplevel:
+        dialog = tk.Toplevel(self)
+        dialog.title("Exporting movie")
+        dialog.transient(self)
+        dialog.resizable(False, False)
+        frame = ttk.Frame(dialog, padding=10)
+        frame.pack(fill=tk.BOTH, expand=True)
+        self._export_label = tk.StringVar(value="Exporting movie…")
+        ttk.Label(frame, textvariable=self._export_label, width=48).pack(anchor="w")
+        self._export_bar = ttk.Progressbar(frame, maximum=1, length=320)
+        self._export_bar.pack(fill=tk.X, pady=6)
+        ttk.Button(frame, text="Cancel", command=self._cancel_export).pack(anchor="e")
+        dialog.protocol("WM_DELETE_WINDOW", self._cancel_export)
+        return dialog
+
+    def _cancel_export(self) -> None:
+        self._export_cancelled = True
+        self._export_label.set("Cancelling…")
 
     def _movie_progress(self, frame_number: int, frame_count: int, path: Path) -> None:
-        self.status_var.set(
-            f"Exporting frame {frame_number}/{frame_count}: {path.name}"
-        )
-        self.update_idletasks()
+        message = f"Exporting frame {frame_number}/{frame_count}: {path.name}"
+        self.status_var.set(message)
+        if getattr(self, "_export_dialog", None) is not None:
+            if not self._export_cancelled:
+                self._export_label.set(message)
+            self._export_bar.configure(maximum=max(1, frame_count), value=frame_number)
+        self.update()
 
     def _show_error(self, heading: str, exc: Exception) -> None:
-        self.status_var.set(f"Error: {exc}")
-        messagebox.showerror(heading, str(exc), parent=self)
+        self.status_var.set(f"Error: {brief(exc, 300)}")
+        messagebox.showerror(heading, brief(exc, 1500), parent=self)
 
     def close(self) -> None:
         self.pause_playback()
+        self._save_preferences()
         if self._resize_job is not None:
             self.after_cancel(self._resize_job)
             self._resize_job = None

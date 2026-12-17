@@ -26,13 +26,37 @@ import inspect
 import math
 import re
 import sys
+import time
 from pathlib import Path
 from types import ModuleType
 from typing import Any, Dict, List, Optional, Sequence
 
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg, NavigationToolbar2QT
 from matplotlib.figure import Figure
-from PySide6.QtCore import QSettings, Qt, QTimer, Signal, Slot
+from .errors import brief
+from .appearance import (
+    DEFAULT_COLORMAP,  # noqa: F401  (re-exported)
+    THEMES,
+    available_colormaps,
+    build_plot_appearance,
+    colormap_name,
+    customize_render,
+    is_valid_colormap,
+    normalize_theme,
+    restore_colormap_setting,
+    supports_plot_appearance,
+    supports_render_customizer,
+    theme_background,
+)
+from .preferences import Preferences
+from .texfonts import (
+    DEFAULT_TEXT_RENDERING,
+    TEXT_RENDERING_MODES,
+    activate_text_rendering,
+    available_text_rendering,
+    normalize_text_rendering,
+)
+from PySide6.QtCore import Qt, QTimer, Signal, Slot
 from PySide6.QtGui import QValidator
 from PySide6.QtWidgets import (
     QApplication,
@@ -54,17 +78,13 @@ from PySide6.QtWidgets import (
     QProgressDialog,
     QPushButton,
     QScrollArea,
+    QSizePolicy,
     QSlider,
     QSplitter,
     QVBoxLayout,
     QWidget,
 )
 
-DARK_PLOT_BACKGROUND = "#091321"
-DARK_AXES_BACKGROUND = DARK_PLOT_BACKGROUND
-LEGACY_THEME_IDS = {"riotui-dark": "dark"}
-DEFAULT_COLORMAP = "gist_earth"
-COLORMAP_DEFAULT_VERSION = 4
 PUBLICATION_SAVE_DPI = 600.0
 SCIENTIFIC_NUMBER_PATTERN = re.compile(
     r"^[+-]?(?:(?:\d+(?:\.\d*)?)|(?:\.\d+))(?:[eE][+-]?\d*)?$"
@@ -72,41 +92,9 @@ SCIENTIFIC_NUMBER_PATTERN = re.compile(
 SLICE_SLIDER_STEPS = 10000
 
 
-def available_colormaps() -> tuple[str, ...]:
-    from matplotlib import colormaps
-
-    preferred = (DEFAULT_COLORMAP, "viridis", "plasma", "inferno", "magma", "cividis")
-    registered = set(colormaps)
-    leading = tuple(name for name in preferred if name in registered)
-    remaining = tuple(sorted(registered - set(leading), key=str.casefold))
-    return leading + remaining
-
-
-def restore_colormap_setting(settings: QSettings, prefix: str) -> str:
-    colormap_key = "{}/colormap".format(prefix)
-    version_key = "{}/colormapDefaultVersion".format(prefix)
-    colormap = str(settings.value(colormap_key, DEFAULT_COLORMAP))
-    version = int(settings.value(version_key, 1))
-    if version < COLORMAP_DEFAULT_VERSION:
-        colormap = DEFAULT_COLORMAP
-        settings.setValue(colormap_key, colormap)
-    settings.setValue(version_key, COLORMAP_DEFAULT_VERSION)
-    return colormap
-
-
 def _optional_float(editor: QLineEdit) -> Optional[float]:
     text = editor.text().strip()
     return None if not text else float(text)
-
-
-def supports_plot_appearance(rshow: ModuleType) -> bool:
-    capabilities = getattr(rshow, "RSHOW_CAPABILITIES", ())
-    return "plot_appearance_v1" in capabilities
-
-
-def supports_render_customizer(rshow: ModuleType) -> bool:
-    capabilities = getattr(rshow, "RSHOW_CAPABILITIES", ())
-    return "render_customizer_v1" in capabilities
 
 
 def supports_viewer_orchestration(rshow: ModuleType) -> bool:
@@ -116,84 +104,6 @@ def supports_viewer_orchestration(rshow: ModuleType) -> bool:
 
 def supports_capability(rshow: ModuleType, capability: str) -> bool:
     return capability in getattr(rshow, "RSHOW_CAPABILITIES", ())
-
-
-def build_plot_appearance(rshow: ModuleType, theme: str) -> Optional[Any]:
-    if not supports_plot_appearance(rshow):
-        return None
-    publication_factory = getattr(rshow, "publication_appearance", None)
-    publication = publication_factory() if callable(publication_factory) else None
-    if theme != "dark":
-        return publication
-    colors = rshow.PlotColors(
-        figure_background=DARK_PLOT_BACKGROUND,
-        axes_background=DARK_AXES_BACKGROUND,
-        text="#d8e5f3",
-        title="#f4f8fc",
-        axis_label="#c2d1e0",
-        tick="#91a6bd",
-        spine="#3a526e",
-        grid="#38516d",
-        block_outline="#8aa2ba",
-        colorbar_outline="#49637f",
-        line_palette=(
-            "#47d7b3",
-            "#68b5ff",
-            "#ffad66",
-            "#d895ff",
-            "#f4d35e",
-            "#ff7085",
-            "#65d9e8",
-            "#b7c7d8",
-        ),
-        colormap_bad=DARK_AXES_BACKGROUND,
-        colormap_under="#17263a",
-        colormap_over="#f4d35e",
-    )
-    typography = rshow.PlotTypography(
-        font_family=("DejaVu Sans",),
-        title_weight="bold",
-        axis_label_weight="normal",
-    )
-    strokes = rshow.PlotStrokes(
-        data_line_width=1.8,
-        block_outline_width=0.65,
-        spine_width=0.8,
-        colorbar_outline_width=0.8,
-        major_tick_width=0.8,
-        minor_tick_width=0.6,
-        major_tick_length=4.5,
-        minor_tick_length=2.5,
-    )
-    grid = rshow.GridStyle(
-        visible=True,
-        axis="both",
-        which="major",
-        line_style="--",
-        line_width=0.65,
-        alpha=0.38,
-    )
-    layout = rshow.PlotLayoutStyle(
-        one_dimensional=rshow.PanelMargins(0.105, 0.965, 0.14, 0.90, 0.30, 0.19),
-        two_dimensional=rshow.PanelMargins(0.08, 0.875, 0.12, 0.90, 0.38, 0.18),
-        title_y=0.975,
-        colorbar_size=0.035,
-        colorbar_padding=0.025,
-    )
-    appearance_values = {
-        "colors": colors,
-        "typography": typography,
-        "strokes": strokes,
-        "grid": grid,
-        "layout": layout,
-        "rasterize_mesh": True,
-    }
-    if publication is not None:
-        for name in ("ticks", "numbers", "lighting"):
-            value = getattr(publication, name, None)
-            if value is not None:
-                appearance_values[name] = value
-    return rshow.PlotAppearance(**appearance_values)
 
 
 def save_publication_figure(
@@ -296,6 +206,7 @@ class PanelDialog(QDialog):
         dataset: Any,
         parent: QWidget,
         selection: Optional[Any] = None,
+        preferred_variable: Optional[str] = None,
     ) -> None:
         super().__init__(parent)
         self._rshow = rshow
@@ -323,6 +234,11 @@ class PanelDialog(QDialog):
             self.indices.setText(rshow.format_indices(selection.indices))
             self._variable_changed(selection.variable, reset=False)
         else:
+            # Default a new panel to the first variable other than the primary one.
+            names = [variable.name for variable in dataset.info.variables]
+            other = next((name for name in names if name != preferred_variable), None)
+            if other is not None:
+                self.variable.setCurrentText(other)
             self._variable_changed(self.variable.currentText())
 
     def _variable_changed(self, name: str, reset: bool = True) -> None:
@@ -362,12 +278,12 @@ class ResultsViewerWidget(QWidget):
         initial_dump: Optional[Path] = None,
         rshow: Optional[ModuleType] = None,
         parent: Optional[QWidget] = None,
-        settings: Optional[QSettings] = None,
+        settings: Optional[Any] = None,
     ) -> None:
         super().__init__(parent)
         rshow = rshow if rshow is not None else importlib.import_module(__package__)
         self._rshow = rshow
-        self._settings = settings or QSettings()
+        self._settings = settings if settings is not None else Preferences()
         self._viewer = (
             rshow.RshowViewer() if supports_viewer_orchestration(rshow) else None
         )
@@ -381,6 +297,7 @@ class ResultsViewerWidget(QWidget):
         self._additional_panels: List[Any] = []
         self._updating = False
         self._showing_error = False
+        self._playing = False
         self._suspended_path: Optional[Path] = None
         self._suspended_signature: Optional[tuple[int, int]] = None
 
@@ -400,6 +317,12 @@ class ResultsViewerWidget(QWidget):
         self.slice_timer.setSingleShot(True)
         self.slice_timer.setInterval(80)
         self.slice_timer.timeout.connect(self._slice_changed)
+        self.lineout_timer = QTimer(self)
+        self.lineout_timer.setSingleShot(True)
+        self.lineout_timer.setInterval(80)
+        self.lineout_timer.timeout.connect(self._lineout_changed)
+        self._lineout_slider_minimum = 0.0
+        self._lineout_slider_maximum = 1.0
         self._slice_slider_minimum = 0.0
         self._slice_slider_maximum = 1.0
         self._create_workspace()
@@ -515,6 +438,11 @@ class ResultsViewerWidget(QWidget):
         self.comparison_label.setWordWrap(True)
         self.comparison_label.setObjectName("secondary")
         comparison_layout.addWidget(self.comparison_label)
+        self.comparison_enabled = QCheckBox("Show side-by-side")
+        self.comparison_enabled.setChecked(True)
+        self.comparison_enabled.setEnabled(False)
+        self.comparison_enabled.toggled.connect(self._comparison_enabled_changed)
+        comparison_layout.addWidget(self.comparison_enabled)
         self.comparison_mode = QComboBox()
         self.comparison_mode.addItem("Match by simulation time", "time")
         self.comparison_mode.addItem("Match by output index", "index")
@@ -536,6 +464,9 @@ class ResultsViewerWidget(QWidget):
         self.shape.setWordWrap(True)
         self.shape.setObjectName("secondary")
         controls_layout.addWidget(self.shape)
+        indices_hint = QLabel("Example: component,z = 4,0")
+        indices_hint.setObjectName("secondary")
+        controls_layout.addWidget(indices_hint)
 
         self.slice_group = QGroupBox("3-D slice")
         slice_layout = QFormLayout(self.slice_group)
@@ -600,6 +531,57 @@ class ResultsViewerWidget(QWidget):
         self.slice_group.setVisible(False)
         controls_layout.addWidget(self.slice_group)
 
+        self.lineout_group = QGroupBox("2-D lineout")
+        lineout_layout = QFormLayout(self.lineout_group)
+        self.lineout_mode = QCheckBox("Plot 1-D lineout instead of image")
+        self.lineout_mode.toggled.connect(self._lineout_mode_changed)
+        lineout_layout.addRow(self.lineout_mode)
+        self.lineout_direction = QComboBox()
+        self.lineout_direction.addItem("Along x", "x")
+        self.lineout_direction.addItem("Along y", "y")
+        self.lineout_direction.currentIndexChanged.connect(
+            self._lineout_direction_changed
+        )
+        lineout_layout.addRow("Direction", self.lineout_direction)
+        self.lineout_axis_label = QLabel("Position")
+        self.lineout_slider = QSlider(Qt.Orientation.Horizontal)
+        self.lineout_slider.setRange(0, SLICE_SLIDER_STEPS)
+        self.lineout_slider.valueChanged.connect(self._lineout_slider_moved)
+        lineout_layout.addRow(self.lineout_axis_label, self.lineout_slider)
+        lineout_position_row = QHBoxLayout()
+        lineout_previous = QPushButton("− cell")
+        lineout_previous.clicked.connect(lambda: self._step_lineout(-1))
+        lineout_position_row.addWidget(lineout_previous)
+        self.lineout_position = ScientificDoubleSpinBox()
+        self.lineout_position.setDecimals(100)
+        self.lineout_position.setRange(-1.0e100, 1.0e100)
+        self.lineout_position.editingFinished.connect(self._lineout_changed)
+        lineout_position_row.addWidget(self.lineout_position, 1)
+        lineout_next = QPushButton("+ cell")
+        lineout_next.clicked.connect(lambda: self._step_lineout(1))
+        lineout_position_row.addWidget(lineout_next)
+        lineout_layout.addRow("Position", lineout_position_row)
+        self.lineout_group.setVisible(False)
+        controls_layout.addWidget(self.lineout_group)
+
+        self.reflect_group = QGroupBox("Reflect across domain boundary")
+        reflect_layout = QGridLayout(self.reflect_group)
+        self.reflect_boxes: Dict[str, QCheckBox] = {}
+        for index, (name, label) in enumerate(
+            (
+                ("x_min", "x min"),
+                ("x_max", "x max"),
+                ("y_min", "y min"),
+                ("y_max", "y max"),
+            )
+        ):
+            box = QCheckBox(label)
+            box.toggled.connect(self._reflection_changed)
+            self.reflect_boxes[name] = box
+            reflect_layout.addWidget(box, index // 2, index % 2)
+        self.reflect_group.setVisible(False)
+        controls_layout.addWidget(self.reflect_group)
+
         panels_label = QLabel("Additional panels")
         panels_label.setObjectName("heading")
         controls_layout.addWidget(panels_label)
@@ -624,15 +606,20 @@ class ResultsViewerWidget(QWidget):
         controls_layout.addWidget(style_label)
         style_form = QFormLayout()
         self.theme = QComboBox()
-        if supports_plot_appearance(self._rshow):
-            self.theme.addItem("Dark", "dark")
-        self.theme.addItem("Classic Light", "classic")
+        for theme_id, theme_label in THEMES:
+            if theme_id != "dark" or supports_plot_appearance(self._rshow):
+                self.theme.addItem(theme_label, theme_id)
         self.theme.currentIndexChanged.connect(self._theme_changed)
         style_form.addRow("Theme", self.theme)
         self.colormap = QComboBox()
+        self.colormap.setEditable(True)
+        self.colormap.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
         self.colormap.addItems(available_colormaps())
-        self.colormap.currentTextChanged.connect(lambda _value: self._render())
+        self.colormap.currentTextChanged.connect(self._colormap_changed)
         style_form.addRow("Colormap", self.colormap)
+        self.reverse_colormap = QCheckBox("Reverse colormap")
+        self.reverse_colormap.toggled.connect(lambda _enabled: self._render())
+        style_form.addRow(self.reverse_colormap)
         self.layout_mode = QComboBox()
         self.layout_mode.addItem("Auto", "auto")
         self.layout_mode.addItem("Left–right", "horizontal")
@@ -649,6 +636,25 @@ class ResultsViewerWidget(QWidget):
         self.font_size.setValue(14.0)
         self.font_size.valueChanged.connect(lambda _value: self._render())
         style_form.addRow("Base font size", self.font_size)
+        self.text_rendering = QComboBox()
+        available = dict(available_text_rendering())
+        for mode, label in TEXT_RENDERING_MODES:
+            if mode in available:
+                self.text_rendering.addItem(label, mode)
+        self.text_rendering.setToolTip(
+            "Computer Modern needs no TeX installation. LaTeX typesets every label "
+            "with TeX (requires latex and dvipng) and is noticeably slower."
+        )
+        self.text_rendering.currentIndexChanged.connect(self._text_rendering_changed)
+        style_form.addRow("Text rendering", self.text_rendering)
+        self.font_scale = QDoubleSpinBox()
+        self.font_scale.setRange(25.0, 400.0)
+        self.font_scale.setSingleStep(5.0)
+        self.font_scale.setDecimals(0)
+        self.font_scale.setSuffix(" %")
+        self.font_scale.setValue(100.0)
+        self.font_scale.valueChanged.connect(lambda _value: self._render())
+        style_form.addRow("Font scale", self.font_scale)
         self.log_floor = QLineEdit("1e-30")
         self.log_floor.editingFinished.connect(self._log_floor_changed)
         style_form.addRow("Log floor", self.log_floor)
@@ -674,6 +680,16 @@ class ResultsViewerWidget(QWidget):
         )
         self.fast_render.toggled.connect(lambda _enabled: self._render())
         controls_layout.addWidget(self.fast_render)
+        self.figure_title = QCheckBox("Show info in figure title")
+        self.figure_title.setToolTip(
+            "Put the dump name, time and position in the plot itself (useful for "
+            "saved figures and movies). The window always shows them above the plot."
+        )
+        self.figure_title.setVisible(
+            supports_capability(self._rshow, "figure_title_v1")
+        )
+        self.figure_title.toggled.connect(lambda _enabled: self._render_fresh())
+        controls_layout.addWidget(self.figure_title)
         self.lock_value_scale = QCheckBox("Lock value scale across dumps")
         self.lock_value_scale.setVisible(self._viewer is not None)
         self.lock_value_scale.toggled.connect(self._lock_value_scale_changed)
@@ -715,7 +731,7 @@ class ResultsViewerWidget(QWidget):
         save.clicked.connect(self._save_figure)
         export_buttons.addWidget(save)
         movie = QPushButton("Export movie…")
-        movie.clicked.connect(self._export_movie)
+        movie.clicked.connect(lambda _checked=False: self._export_movie())
         export_buttons.addWidget(movie)
         controls_layout.addLayout(export_buttons)
         controls_layout.addStretch()
@@ -724,6 +740,16 @@ class ResultsViewerWidget(QWidget):
         figure_panel.setObjectName("plotSurface")
         figure_layout = QVBoxLayout(figure_panel)
         figure_layout.setContentsMargins(0, 0, 0, 0)
+        # Dump name, time, slice or lineout position and run B live here, not in the
+        # plot titles. The Ignored size policy stops long text from widening the window.
+        self.info_label = QLabel()
+        self.info_label.setObjectName("secondary")
+        self.info_label.setSizePolicy(
+            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred
+        )
+        self.info_label.setMinimumWidth(0)
+        self.info_label.setContentsMargins(8, 4, 8, 0)
+        figure_layout.addWidget(self.info_label)
         figure_layout.addWidget(self.canvas, 1)
         self.navigation.setObjectName("plotToolbar")
         figure_layout.addWidget(self.navigation)
@@ -733,6 +759,12 @@ class ResultsViewerWidget(QWidget):
         splitter.setCollapsible(1, False)
         self.status_label = QLabel()
         self.status_label.setObjectName("secondary")
+        # Ignore the text's size hint so a long message is clipped instead of
+        # forcing the whole window wider than the screen.
+        self.status_label.setSizePolicy(
+            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred
+        )
+        self.status_label.setMinimumWidth(0)
         root_layout = QVBoxLayout(self)
         root_layout.setContentsMargins(0, 0, 0, 0)
         root_layout.addWidget(splitter, 1)
@@ -760,7 +792,7 @@ class ResultsViewerWidget(QWidget):
         )
         default_theme = "dark" if supports_plot_appearance(self._rshow) else "classic"
         theme = str(self._settings.value(self._setting("theme"), default_theme))
-        theme = LEGACY_THEME_IDS.get(theme, theme)
+        theme = normalize_theme(theme)
         theme_index = self.theme.findData(theme)
         self.theme.setCurrentIndex(max(theme_index, 0))
         self._apply_canvas_theme()
@@ -768,8 +800,28 @@ class ResultsViewerWidget(QWidget):
         index = self.layout_mode.findData(layout)
         if index >= 0:
             self.layout_mode.setCurrentIndex(index)
+        self.reverse_colormap.setChecked(
+            str(self._settings.value(self._setting("reverseColormap"), "false")).lower()
+            == "true"
+        )
+        self.y_axis_labels.setText(
+            str(self._settings.value(self._setting("yAxisLabels"), ""))
+        )
         self.font_size.setValue(
             float(self._settings.value(self._setting("fontSize"), 14.0))
+        )
+        self.font_scale.setValue(
+            float(self._settings.value(self._setting("fontScale"), 100.0))
+        )
+        stored_text = normalize_text_rendering(
+            str(
+                self._settings.value(
+                    self._setting("textRendering"), DEFAULT_TEXT_RENDERING
+                )
+            )
+        )
+        self.text_rendering.setCurrentIndex(
+            max(self.text_rendering.findData(stored_text), 0)
         )
         self.log_floor.setText(
             str(self._settings.value(self._setting("logFloor"), "1e-30"))
@@ -790,6 +842,10 @@ class ResultsViewerWidget(QWidget):
             str(self._settings.value(self._setting("fastRender"), "true")).lower()
             == "true"
         )
+        self.figure_title.setChecked(
+            str(self._settings.value(self._setting("figureTitle"), "false")).lower()
+            == "true"
+        )
         self.lock_value_scale.setChecked(
             str(self._settings.value(self._setting("lockValueScale"), "false")).lower()
             == "true"
@@ -806,13 +862,18 @@ class ResultsViewerWidget(QWidget):
             "loop": self.loop.isChecked(),
             "colormap": self.colormap.currentText(),
             "theme": self.theme.currentData(),
+            "reverseColormap": self.reverse_colormap.isChecked(),
+            "yAxisLabels": self.y_axis_labels.text(),
             "layout": self.layout_mode.currentData(),
             "fontSize": self.font_size.value(),
+            "fontScale": self.font_scale.value(),
+            "textRendering": self.text_rendering.currentData(),
             "logFloor": self.log_floor.text().strip(),
             "blockOutlines": self.block_outlines.isChecked(),
             "equalAspect": self.equal_aspect.isChecked(),
             "autoStyle": self.auto_style.isChecked(),
             "fastRender": self.fast_render.isChecked(),
+            "figureTitle": self.figure_title.isChecked(),
             "lockValueScale": self.lock_value_scale.isChecked(),
             "comparisonMode": self.comparison_mode.currentData(),
         }
@@ -820,31 +881,49 @@ class ResultsViewerWidget(QWidget):
             self._settings.setValue(self._setting(key), value)
         self._settings.sync()
 
+    def _colormap_changed(self, name: str) -> None:
+        # The combo box is editable: only render once the text names a real colormap.
+        if is_valid_colormap(colormap_name(name, False)):
+            self._render()
+
+    @Slot(int)
+    def _text_rendering_changed(self, _index: int) -> None:
+        if self._updating:
+            return
+        self._activate_text_rendering()
+        self._render_fresh()
+
+    def _activate_text_rendering(self) -> str:
+        """Apply the selected mode, reverting the control if it cannot be used."""
+        requested = normalize_text_rendering(str(self.text_rendering.currentData()))
+        effective, warning = activate_text_rendering(requested)
+        if effective != requested:
+            blocked = self.text_rendering.blockSignals(True)
+            self.text_rendering.setCurrentIndex(
+                max(self.text_rendering.findData(effective), 0)
+            )
+            self.text_rendering.blockSignals(blocked)
+            self.status_label.setText(warning)
+            QMessageBox.warning(self, "Text rendering", warning)
+        return effective
+
     @Slot(int)
     def _theme_changed(self, _index: int) -> None:
         self._apply_canvas_theme()
         self._render()
 
     def _apply_canvas_theme(self) -> None:
-        dark = self.theme.currentData() == "dark"
-        background = DARK_PLOT_BACKGROUND if dark else "white"
+        background = theme_background(str(self.theme.currentData()))
         self.figure.set_facecolor(background)
         self.canvas.setStyleSheet("background-color: {};".format(background))
 
     def _customize_render(self, artifacts: Any, _request: Any) -> None:
-        for axis in artifacts.data_axes:
-            axis.set_axisbelow(True)
-        labels = ResultsViewerWidget._custom_y_axis_labels(self)
-        for axis, label in zip(artifacts.data_axes, labels):
-            if label:
-                axis.set_ylabel(label)
-        plotted_images = {
-            self._rshow.PlotDimension.TWO_D,
-            getattr(self._rshow.PlotDimension, "THREE_D", None),
-        }
-        if self.theme.currentData() == "dark" and artifacts.dimension in plotted_images:
-            for axis in artifacts.data_axes:
-                axis.grid(False, axis="both", which="both")
+        customize_render(
+            self._rshow,
+            artifacts,
+            str(self.theme.currentData()),
+            ResultsViewerWidget._custom_y_axis_labels(self),
+        )
 
     def _custom_y_axis_labels(self) -> List[str]:
         editor = getattr(self, "y_axis_labels", None)
@@ -870,19 +949,54 @@ class ResultsViewerWidget(QWidget):
         if pause_playback:
             self._pause_playback()
         QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        self.status_label.setText("Loading {}…".format(Path(path).name))
         try:
             previous_variable = self.variable.currentText()
             previous_indices = self.indices.text()
             if self._viewer is not None and self._session.dataset is not None:
-                self._plot_request()
+                try:
+                    # Remember the current control state, but a stale or invalid entry
+                    # (for example bad selector indices) must not block opening a dump.
+                    self._plot_request()
+                except Exception:
+                    pass
             info = (
                 self._viewer.open(path)
                 if self._viewer is not None
                 else self._session.open(path)
             )
+            if self._playing and self._viewer is not None:
+                # Read the following frame on a worker thread while this one renders.
+                self._viewer.prefetch(
+                    self._viewer.next_path(loop=self.loop.isChecked())
+                )
             self._suspended_path = None
             self._suspended_signature = None
-            self._updating = True
+            # The dump is now open in the viewer, so the controls must be brought in
+            # line with it even if one of the refresh steps fails; otherwise the UI
+            # would keep describing the previous dump.
+            self._refresh_after_open(info, previous_variable, previous_indices)
+        except Exception as exc:
+            self._updating = False
+            self._show_error("Open results", exc, critical=True)
+        finally:
+            QApplication.restoreOverrideCursor()
+
+    def _refresh_after_open(
+        self, info: Any, previous_variable: str, previous_indices: str
+    ) -> None:
+        failure: Optional[Exception] = None
+
+        def attempt(step: Any, *args: Any, **kwargs: Any) -> None:
+            nonlocal failure
+            try:
+                step(*args, **kwargs)
+            except Exception as exc:  # keep refreshing the remaining controls
+                failure = failure or exc
+
+        primary = self._viewer.primary_selection if self._viewer is not None else None
+        self._updating = True
+        try:
             self.dump_combo.clear()
             for dump_path in info.neighboring_dumps:
                 self.dump_combo.addItem(dump_path.name, str(dump_path))
@@ -890,9 +1004,6 @@ class ResultsViewerWidget(QWidget):
             self.dump_combo.setCurrentIndex(max(dump_index, 0))
             self.variable.clear()
             self.variable.addItems([variable.name for variable in info.variables])
-            primary = (
-                self._viewer.primary_selection if self._viewer is not None else None
-            )
             selected_variable = (
                 primary.variable if primary is not None else previous_variable
             )
@@ -912,33 +1023,38 @@ class ResultsViewerWidget(QWidget):
                     )
                 ]
             self._refresh_panels()
-            self._updating = False
-            preferred_indices = (
-                self._rshow.format_indices(primary.indices)
-                if primary is not None
-                else previous_indices
-            )
-            self._variable_changed(
-                self.variable.currentText(), preferred_indices=preferred_indices
-            )
-            self._sync_slice_controls()
-            self._sync_comparison_label()
-            preserve_spatial_limits = bool(
-                self._viewer is not None
-                and hasattr(self._rshow, "ResultTransition")
-                and self._viewer.last_result_transition
-                is self._rshow.ResultTransition.SAME_SERIES
-            )
-            self._auto_ranges(
-                render=False, preserve_spatial_limits=preserve_spatial_limits
-            )
-            self._render()
-            self.dump_changed.emit(str(info.path))
         except Exception as exc:
-            self._updating = False
-            self._show_error("Open results", exc, critical=True)
+            failure = exc
         finally:
-            QApplication.restoreOverrideCursor()
+            self._updating = False
+        preferred_indices = (
+            self._rshow.format_indices(primary.indices)
+            if primary is not None
+            else previous_indices
+        )
+        attempt(
+            self._variable_changed,
+            self.variable.currentText(),
+            preferred_indices=preferred_indices,
+        )
+        attempt(self._sync_slice_controls)
+        attempt(self._sync_lineout_controls)
+        attempt(self._sync_comparison_label)
+        if self._viewer is not None:
+            for notice in self._viewer.consume_notices():
+                self.status_label.setText(notice)
+        preserve_spatial_limits = bool(
+            self._viewer is not None
+            and hasattr(self._rshow, "ResultTransition")
+            and self._viewer.last_result_transition
+            is self._rshow.ResultTransition.SAME_SERIES
+        )
+        if failure is not None:
+            self._show_error("Open results", failure, critical=True)
+            return
+        self._auto_ranges(render=False, preserve_spatial_limits=preserve_spatial_limits)
+        self._render()
+        self.dump_changed.emit(str(info.path))
 
     @Slot()
     def _reload_dump(self) -> None:
@@ -1034,6 +1150,23 @@ class ResultsViewerWidget(QWidget):
         self._sync_comparison_label()
         self._auto_ranges()
 
+    @Slot(bool)
+    def _comparison_enabled_changed(self, enabled: bool) -> None:
+        if (
+            self._updating
+            or self._viewer is None
+            or self._viewer.comparison_info is None
+        ):
+            return
+        try:
+            self._set_comparison_mode()
+            self._viewer.set_comparison_enabled(enabled)
+            self._sync_comparison_label()
+            if self._session.dataset is not None:
+                self._auto_ranges()
+        except Exception as exc:
+            self._show_error("Update comparison", exc)
+
     @Slot(int)
     def _comparison_mode_changed(self, _index: int) -> None:
         if self._updating or self._viewer is None:
@@ -1057,6 +1190,13 @@ class ResultsViewerWidget(QWidget):
         self.comparison_label.setText(
             "Run B: none" if info is None else "Run B: {}".format(info.path.name)
         )
+        if hasattr(self, "comparison_enabled"):
+            blocked = self.comparison_enabled.blockSignals(True)
+            self.comparison_enabled.setEnabled(info is not None)
+            self.comparison_enabled.setChecked(
+                info is not None and self._viewer.comparison_active
+            )
+            self.comparison_enabled.blockSignals(blocked)
 
     def _sync_slice_controls(self) -> None:
         state = None if self._viewer is None else self._viewer.slice_state
@@ -1069,7 +1209,8 @@ class ResultsViewerWidget(QWidget):
             if self._viewer is not None and supports_capability(
                 self._rshow, "three_dimensional_scene_v1"
             ):
-                self._viewer.set_render_mode(self._rshow.RenderMode.SLICE_2D)
+                if self._viewer.render_mode is self._rshow.RenderMode.SCENE_3D:
+                    self._viewer.set_render_mode(self._rshow.RenderMode.SLICE_2D)
                 self._sync_scene_controls()
             return
         widgets = (
@@ -1164,7 +1305,7 @@ class ResultsViewerWidget(QWidget):
 
     @Slot()
     def _scene_slice_add(self) -> None:
-        if self._viewer is None:
+        if self._viewer is None or self._viewer.slice_state is None:
             return
         try:
             state = self._viewer.set_slice(
@@ -1180,7 +1321,11 @@ class ResultsViewerWidget(QWidget):
 
     @Slot()
     def _scene_slice_update(self) -> None:
-        if self._viewer is None or self.scene_slices.currentRow() < 0:
+        if (
+            self._viewer is None
+            or self._viewer.slice_state is None
+            or self.scene_slices.currentRow() < 0
+        ):
             return
         try:
             state = self._viewer.set_slice(
@@ -1197,7 +1342,11 @@ class ResultsViewerWidget(QWidget):
 
     @Slot()
     def _scene_slice_remove(self) -> None:
-        if self._viewer is None or self.scene_slices.currentRow() < 0:
+        if (
+            self._viewer is None
+            or self._viewer.slice_state is None
+            or self.scene_slices.currentRow() < 0
+        ):
             return
         try:
             row = self.scene_slices.currentRow()
@@ -1319,10 +1468,144 @@ class ResultsViewerWidget(QWidget):
         except Exception as exc:
             self._show_error("Update slice", exc)
 
+    def _sync_lineout_controls(self) -> None:
+        state = None if self._viewer is None else self._viewer.lineout_state
+        capable = state is not None and supports_capability(self._rshow, "lineout_v1")
+        self.lineout_group.setVisible(capable)
+        self.reflect_group.setVisible(
+            capable and supports_capability(self._rshow, "reflection_v1")
+        )
+        if not capable:
+            blocked = self.lineout_mode.blockSignals(True)
+            self.lineout_mode.setChecked(False)
+            self.lineout_mode.blockSignals(blocked)
+            if (
+                self._viewer is not None
+                and self._viewer.render_mode is self._rshow.RenderMode.LINEOUT_1D
+            ):
+                self._viewer.set_render_mode(self._rshow.RenderMode.SLICE_2D)
+            return
+        widgets = (
+            self.lineout_direction,
+            self.lineout_slider,
+            self.lineout_position,
+            self.lineout_mode,
+        )
+        blocked = [widget.blockSignals(True) for widget in widgets]
+        try:
+            self.lineout_direction.setCurrentIndex(
+                self.lineout_direction.findData(state.spec.direction.value)
+            )
+            self._lineout_slider_minimum = state.minimum
+            self._lineout_slider_maximum = state.maximum
+            extent = state.maximum - state.minimum
+            fraction = (
+                0.0 if extent <= 0.0 else (state.spec.position - state.minimum) / extent
+            )
+            self.lineout_slider.setValue(
+                round(max(0.0, min(1.0, fraction)) * SLICE_SLIDER_STEPS)
+            )
+            self.lineout_position.setRange(state.minimum, state.maximum)
+            self.lineout_position.setSingleStep(state.step)
+            self.lineout_position.setValue(state.spec.position)
+            self.lineout_axis_label.setText(
+                "{} =".format("y" if state.spec.direction.value == "x" else "x")
+            )
+            self.lineout_mode.setChecked(self._viewer.lineout_active)
+        finally:
+            for widget, previous in zip(widgets, blocked):
+                widget.blockSignals(previous)
+
+    def _reflection(self) -> Any:
+        return self._rshow.Reflection(
+            **{name: box.isChecked() for name, box in self.reflect_boxes.items()}
+        )
+
+    @Slot(bool)
+    def _lineout_mode_changed(self, enabled: bool) -> None:
+        if self._updating or self._viewer is None or self._viewer.lineout_state is None:
+            return
+        try:
+            self._viewer.set_render_mode(
+                self._rshow.RenderMode.LINEOUT_1D
+                if enabled
+                else self._rshow.RenderMode.SLICE_2D
+            )
+            self._auto_ranges()
+        except Exception as exc:
+            self._show_error("Update lineout", exc)
+
+    @Slot(int)
+    def _lineout_direction_changed(self, _index: int) -> None:
+        if self._updating or self._viewer is None or self._viewer.lineout_state is None:
+            return
+        self.lineout_timer.stop()
+        try:
+            self._viewer.set_lineout(
+                str(self.lineout_direction.currentData()), reset_position=True
+            )
+            self._sync_lineout_controls()
+            self._auto_ranges()
+        except Exception as exc:
+            self._show_error("Update lineout", exc)
+
+    @Slot(int)
+    def _lineout_slider_moved(self, value: int) -> None:
+        if self._updating or self._viewer is None or self._viewer.lineout_state is None:
+            return
+        position = self._lineout_slider_minimum + (value / SLICE_SLIDER_STEPS) * (
+            self._lineout_slider_maximum - self._lineout_slider_minimum
+        )
+        self.lineout_position.setValue(position)
+        self.lineout_timer.start()
+
+    @Slot()
+    def _lineout_changed(self) -> None:
+        if self._updating or self._viewer is None or self._viewer.lineout_state is None:
+            return
+        self.lineout_timer.stop()
+        try:
+            self.lineout_position.interpretText()
+            self._viewer.set_lineout(
+                str(self.lineout_direction.currentData()), self.lineout_position.value()
+            )
+            self._sync_lineout_controls()
+            if self._viewer.lineout_active:
+                self._auto_ranges()
+        except Exception as exc:
+            self._show_error("Update lineout", exc)
+
+    def _step_lineout(self, cells: int) -> None:
+        if self._viewer is None or self._viewer.lineout_state is None:
+            return
+        self.lineout_timer.stop()
+        try:
+            self._viewer.step_lineout(cells)
+            self._sync_lineout_controls()
+            if self._viewer.lineout_active:
+                self._auto_ranges()
+        except Exception as exc:
+            self._show_error("Update lineout", exc)
+
+    @Slot(bool)
+    def _reflection_changed(self, _checked: bool) -> None:
+        if self._updating or self._viewer is None or self._viewer.lineout_state is None:
+            return
+        try:
+            self._viewer.set_reflection(self._reflection())
+            self._auto_ranges()
+        except Exception as exc:
+            self._show_error("Update reflection", exc)
+
     def _add_panel(self) -> None:
         if self._session.dataset is None:
             return
-        dialog = PanelDialog(self._rshow, self._session.dataset, self)
+        dialog = PanelDialog(
+            self._rshow,
+            self._session.dataset,
+            self,
+            preferred_variable=self.variable.currentText(),
+        )
         if dialog.exec() == QDialog.DialogCode.Accepted:
             self._additional_panels.append(dialog.selection())
             self._refresh_panels()
@@ -1372,7 +1655,9 @@ class ResultsViewerWidget(QWidget):
             _optional_float(self.limit_editors["value_max"]),
         )
         style_values = dict(
-            colormap=self.colormap.currentText(),
+            colormap=colormap_name(
+                self.colormap.currentText(), self.reverse_colormap.isChecked()
+            ),
             logarithmic=self.log_scale.isChecked(),
             log_floor=float(self.log_floor.text()),
             show_block_outlines=self.block_outlines.isChecked(),
@@ -1381,9 +1666,16 @@ class ResultsViewerWidget(QWidget):
             base_font_size=self.font_size.value(),
             panel_layout=layout,
         )
+        if supports_capability(self._rshow, "figure_title_v1"):
+            style_values["show_figure_title"] = self.figure_title.isChecked()
+        if supports_capability(self._rshow, "font_scale_v1"):
+            style_values["font_scale"] = self.font_scale.value() / 100.0
         if supports_capability(self._rshow, "fast_amr_rendering_v1"):
             style_values["fast_render"] = self.fast_render.isChecked()
-        appearance = build_plot_appearance(self._rshow, str(self.theme.currentData()))
+        text_rendering = self._activate_text_rendering()
+        appearance = build_plot_appearance(
+            self._rshow, str(self.theme.currentData()), text_rendering
+        )
         if appearance is not None:
             style_values["appearance"] = appearance
         style = self._rshow.PlotStyle(**style_values)
@@ -1410,6 +1702,19 @@ class ResultsViewerWidget(QWidget):
                     if self.scene_mode.isChecked()
                     else self._rshow.RenderMode.SLICE_2D
                 )
+        if getattr(self, "lineout_mode", None) is not None and (
+            self._viewer.lineout_state is not None
+        ):
+            self._viewer.set_lineout(
+                str(self.lineout_direction.currentData()),
+                self.lineout_position.value(),
+            )
+            self._viewer.set_render_mode(
+                self._rshow.RenderMode.LINEOUT_1D
+                if self.lineout_mode.isChecked()
+                else self._rshow.RenderMode.SLICE_2D
+            )
+            self._viewer.set_reflection(self._reflection())
         self._viewer.set_value_scale_locked(self.lock_value_scale.isChecked())
         return self._viewer.plot_request()
 
@@ -1509,11 +1814,11 @@ class ResultsViewerWidget(QWidget):
             self.navigation.update()
             self.navigation.push_current()
             self.canvas.draw_idle()
+            self.info_label.setText(brief(result.title, 400))
+            self.info_label.setToolTip(result.title)
             self.status_label.setText(
-                "{} · {} panel{}".format(
-                    result.title,
-                    result.panel_count,
-                    "s" if result.panel_count != 1 else "",
+                "{} panel{}".format(
+                    result.panel_count, "s" if result.panel_count != 1 else ""
                 )
             )
         except Exception as exc:
@@ -1530,7 +1835,7 @@ class ResultsViewerWidget(QWidget):
         if self.auto_style.isChecked() and self._session.dataset is not None:
             self._render()
 
-    def _view_changed(self, event: Any) -> None:
+    def _view_changed(self, event: Any = None) -> None:
         if (
             self._viewer is not None
             and supports_capability(self._rshow, "three_dimensional_scene_v1")
@@ -1585,19 +1890,22 @@ class ResultsViewerWidget(QWidget):
         self.play_timer.setInterval(max(1, round(1000.0 / self.fps.value())))
 
     def _toggle_playback(self) -> None:
-        if self.play_timer.isActive():
+        if self.play_timer.isActive() or getattr(self, "_playing", False):
             self._pause_playback()
             return
         if self.dump_combo.count() < 2:
-            QMessageBox.information(
-                self, "Playback", "Open a directory with at least two PHDF dumps."
+            self._show_error(
+                "Playback",
+                ValueError("Open a directory containing at least two PHDF dumps"),
             )
             return
         self._update_playback_interval()
+        self._playing = True
         self.play_timer.start()
         self.play_button.setText("Pause")
 
     def _pause_playback(self) -> None:
+        self._playing = False
         if hasattr(self, "play_timer"):
             self.play_timer.stop()
         if hasattr(self, "play_button"):
@@ -1607,23 +1915,45 @@ class ResultsViewerWidget(QWidget):
         self._pause_playback()
 
     def _show_error(self, title: str, error: Exception, critical: bool = False) -> None:
-        was_playing = hasattr(self, "play_timer") and self.play_timer.isActive()
+        was_playing = getattr(self, "_playing", False) or (
+            hasattr(self, "play_timer") and self.play_timer.isActive()
+        )
         self._pause_playback()
         if hasattr(self, "resize_timer"):
             self.resize_timer.stop()
         if hasattr(self, "status_label"):
             prefix = "Playback stopped" if was_playing else "Error"
-            self.status_label.setText("{} · {}".format(prefix, error))
+            self.status_label.setText("{} · {}".format(prefix, brief(error, 300)))
+            self.status_label.setToolTip(brief(error, 1500))
         if self._showing_error:
             return
         self._showing_error = True
         try:
             show_dialog = QMessageBox.critical if critical else QMessageBox.warning
-            show_dialog(self, title, str(error))
+            show_dialog(self, title, brief(error, 1500))
         finally:
             self._showing_error = False
 
     def _play_next(self) -> None:
+        """Timer slot: show the next frame, then schedule the following one.
+
+        The timer is stopped while a frame loads and renders and restarted
+        afterwards with the time already spent subtracted. A fixed repeating timer
+        fires again as soon as a slow frame finishes, which queues frames
+        back-to-back and starves the event loop (frozen buttons and window).
+        """
+        started = time.monotonic()
+        self.play_timer.stop()
+        try:
+            self._advance_frame()
+        finally:
+            if getattr(self, "_playing", False):
+                elapsed_ms = (time.monotonic() - started) * 1000.0
+                # Always leave a few milliseconds so input events are processed.
+                delay = max(5, round(1000.0 / self.fps.value() - elapsed_ms))
+                self.play_timer.start(delay)
+
+    def _advance_frame(self) -> None:
         if self._viewer is not None:
             next_path = self._viewer.next_path(loop=self.loop.isChecked())
             if next_path is None:
@@ -1650,33 +1980,52 @@ class ResultsViewerWidget(QWidget):
         )
         filename, _ = QFileDialog.getSaveFileName(
             self,
-            "Save figure",
+            "Save figure or movie",
             str(self._session.dump_info.path.parent / default),
-            "PDF (*.pdf);;SVG (*.svg);;PNG (*.png)",
-        )
-        if filename:
-            try:
-                save_publication_figure(
-                    self._rshow, self._renderer, self.figure, Path(filename)
-                )
-            except Exception as exc:
-                self._show_error("Save figure", exc, critical=True)
-
-    def _export_movie(self) -> None:
-        if self._session.dump_info is None:
-            return
-        filename, _ = QFileDialog.getSaveFileName(
-            self,
-            "Export movie",
-            str(
-                self._session.dump_info.path.parent
-                / "{}.mp4".format(self.variable.currentText().replace(".", "_"))
-            ),
-            "MP4 movie (*.mp4);;Animated GIF (*.gif)",
+            "PDF (*.pdf);;SVG (*.svg);;PNG (*.png);;MP4 movie (*.mp4);;"
+            "Animated GIF (*.gif)",
         )
         if not filename:
             return
+        if Path(filename).suffix.lower() in {".mp4", ".gif"}:
+            self._export_movie(filename)
+            return
+        try:
+            save_publication_figure(
+                self._rshow, self._renderer, self.figure, Path(filename)
+            )
+            self.status_label.setText("Saved {}".format(filename))
+        except Exception as exc:
+            self._show_error("Save figure", exc, critical=True)
+
+    def _export_movie(self, filename: Optional[str] = None) -> None:
+        if self._session.dump_info is None:
+            return
+        self._pause_playback()
         paths = self._session.dump_info.neighboring_dumps
+        if len(paths) < 2:
+            self._show_error(
+                "Export movie",
+                ValueError("Open a directory containing at least two PHDF dumps"),
+            )
+            return
+        if not math.isfinite(self.fps.value()) or self.fps.value() <= 0:
+            self._show_error(
+                "Export movie", ValueError("FPS must be a positive number")
+            )
+            return
+        if not isinstance(filename, str) or not filename:
+            filename, _ = QFileDialog.getSaveFileName(
+                self,
+                "Export movie",
+                str(
+                    self._session.dump_info.path.parent
+                    / "{}.mp4".format(self.variable.currentText().replace(".", "_"))
+                ),
+                "MP4 movie (*.mp4);;Animated GIF (*.gif)",
+            )
+        if not filename:
+            return
         progress = QProgressDialog("Exporting movie…", "Cancel", 0, len(paths), self)
         progress.setWindowModality(Qt.WindowModality.WindowModal)
         progress.setMinimumDuration(0)
@@ -1710,6 +2059,7 @@ class ResultsViewerWidget(QWidget):
                 self._renderer,
                 **export_options,
             )
+            self.status_label.setText("Saved movie: {}".format(filename))
         except Exception as exc:
             self._show_error("Export movie", exc, critical=True)
         finally:

@@ -16,11 +16,15 @@
 from dataclasses import replace
 from pathlib import Path
 
-from .errors import DumpOpenError, InvalidSelectionError, UnknownVariableError
+from .errors import DumpOpenError, brief, InvalidSelectionError, UnknownVariableError
 from .models import (
     AxisLimits,
     CameraState,
     ComparisonMode,
+    LineoutDirection,
+    LineoutSpec,
+    LineoutState,
+    Reflection,
     FieldSelection,
     PlotDimension,
     PlotRequest,
@@ -38,6 +42,8 @@ from .phdf_source import (
     dump_time,
     phdf_series_key,
 )
+from .lineout import LineoutView, lineout_bounds, reflected_extent
+from .prefetch import DumpPrefetcher
 from .ranges import finite_range, suggest_ranges
 from .session import RshowSession
 
@@ -53,6 +59,7 @@ class RshowViewer:
         self._reader_factory = reader_factory
         self.session = RshowSession(reader_factory)
         self.comparison_session = RshowSession(reader_factory)
+        self._prefetcher = DumpPrefetcher(reader_factory)
         self._time_reader = time_reader
         self._comparison_paths = ()
         self._comparison_times = {}
@@ -61,6 +68,9 @@ class RshowViewer:
         self._primary = None
         self._additional_panels = ()
         self._slice_spec = SliceSpec()
+        self._lineout_spec = LineoutSpec()
+        self._notices = []
+        self._reflection = Reflection()
         self._limits = AxisLimits()
         self._style = PlotStyle()
         self._value_scale_locked = False
@@ -126,6 +136,34 @@ class RshowViewer:
         return SliceState(replace(self._slice_spec, position=position), low, high, step)
 
     @property
+    def lineout_state(self) -> LineoutState | None:
+        """Lineout position limits for a 2-D dump, or ``None`` for other dumps."""
+        if self.dataset is None or self.dump_info.dimension is not PlotDimension.TWO_D:
+            return None
+        low, high, step = lineout_bounds(self.dataset, self._lineout_spec.direction)
+        position = self._lineout_spec.position
+        if position is None:
+            position = 0.5 * (low + high)
+        else:
+            position = min(max(position, low), high)
+        return LineoutState(
+            replace(self._lineout_spec, position=position), low, high, step
+        )
+
+    @property
+    def reflection(self) -> Reflection:
+        return self._reflection
+
+    @property
+    def lineout_active(self) -> bool:
+        """True when a 2-D dump is currently shown as a 1-D lineout."""
+        return (
+            self._render_mode is RenderMode.LINEOUT_1D
+            and self.dataset is not None
+            and self.dump_info.dimension is PlotDimension.TWO_D
+        )
+
+    @property
     def value_scale_locked(self) -> bool:
         return self._value_scale_locked
 
@@ -147,7 +185,12 @@ class RshowViewer:
 
     def open(self, path: Path):
         previous_path = None if self.dump_info is None else self.dump_info.path
-        info = self.session.open(path)
+        prefetched = self._prefetcher.take(path)
+        info = (
+            self.session.open(path)
+            if prefetched is None
+            else self.session.adopt(prefetched)
+        )
         self._last_result_transition = (
             ResultTransition.SAME_SERIES
             if previous_path is not None
@@ -163,10 +206,58 @@ class RshowViewer:
             )
         self._normalize_selections()
         self._normalize_slice()
+        self._normalize_lineout()
         self._normalize_scene_slices()
-        if self._comparison_enabled and self._comparison_paths:
-            self.sync_comparison()
+        self._reconcile_comparison()
         return info
+
+    def consume_notices(self) -> list[str]:
+        """Return and clear messages about state changed automatically (not errors)."""
+        notices, self._notices = self._notices, []
+        return notices
+
+    def _reconcile_comparison(self) -> None:
+        """Keep run B only while it still matches the freshly opened run A.
+
+        Opening a different result can leave run B with another dimensionality or
+        without the plotted variables. Rather than failing the open (which would
+        leave the user with a half-updated viewer) run B is closed and a notice is
+        recorded for the front end to display.
+        """
+        if not (self._comparison_enabled and self._comparison_paths):
+            return
+        try:
+            self.sync_comparison()
+            for selection in (self._primary, *self._additional_panels):
+                if selection is not None:
+                    self.comparison_dataset.variable_info(selection.variable)
+        except Exception as exc:
+            self.clear_comparison()
+            self._notices.append(
+                f"Run B was closed because it does not match: {brief(exc, 300)}"
+            )
+
+    def prefetch(self, path: Path | None) -> None:
+        """Start loading ``path`` (typically the next frame) in the background.
+
+        The dump and the currently selected fields are read on a worker thread so
+        the next :meth:`open` of the same path is nearly instant. Call it right
+        after opening a frame, before rendering it, so loading overlaps drawing.
+        It is a hint: any failure is ignored and :meth:`open` loads normally.
+        """
+        if path is None or self.dataset is None or self._primary is None:
+            return
+        path = Path(path)
+        if path == self.dump_info.path:
+            return
+        try:
+            selections = tuple(
+                self._resolved_selection(selection)
+                for selection in (self._primary, *self._additional_panels)
+            )
+            self._prefetcher.request(path, selections)
+        except Exception:
+            pass
 
     def reload(self):
         if self.dump_info is None:
@@ -240,6 +331,54 @@ class RshowViewer:
             self.clear_locked_ranges()
         return self.slice_state
 
+    def set_lineout(
+        self,
+        direction: LineoutDirection | str | None = None,
+        position: float | None = None,
+        reset_position: bool = False,
+    ) -> LineoutState | None:
+        selected = (
+            self._lineout_spec.direction
+            if direction is None
+            else LineoutDirection(direction)
+        )
+        selected_position = None if reset_position else position
+        if (
+            position is None
+            and not reset_position
+            and selected is self._lineout_spec.direction
+        ):
+            selected_position = self._lineout_spec.position
+        previous = self._lineout_spec
+        self._lineout_spec = LineoutSpec(selected, selected_position)
+        state = self.lineout_state
+        if state is not None:
+            self._lineout_spec = state.spec
+        if self._lineout_spec != previous:
+            self.clear_locked_ranges()
+        return state
+
+    def step_lineout(self, cells: int) -> LineoutState | None:
+        state = self.lineout_state
+        if state is None:
+            return None
+        position = min(
+            max(state.spec.position + cells * state.step, state.minimum), state.maximum
+        )
+        return self.set_lineout(position=position)
+
+    def set_reflection(
+        self, reflection: Reflection | None = None, **flags
+    ) -> Reflection:
+        """Set which domain boundaries a 2-D plot or lineout is mirrored across."""
+        selected = (
+            reflection if reflection is not None else replace(self._reflection, **flags)
+        )
+        if selected != self._reflection:
+            self.clear_locked_ranges()
+        self._reflection = selected
+        return selected
+
     def step_slice(self, cells: int) -> SliceState | None:
         state = self.slice_state
         if state is None:
@@ -251,6 +390,8 @@ class RshowViewer:
 
     def set_render_mode(self, mode: RenderMode | str) -> RenderMode:
         selected = RenderMode(mode)
+        if selected is not self._render_mode:
+            self.clear_locked_ranges()
         if selected is RenderMode.SCENE_3D and not self._scene_slices:
             state = self.slice_state
             if state is not None:
@@ -350,14 +491,25 @@ class RshowViewer:
         preserve_spatial_limits: bool = False,
     ):
         selected = self._require_selection(selection)
+        lineout = self.lineout_active
         ranges = suggest_ranges(
-            self.dataset,
+            self._view(self.dataset),
             selected,
             self._style.logarithmic,
             self._style.log_floor,
-            (self.comparison_dataset,) if self.comparison_active else (),
+            (self._view(self.comparison_dataset),) if self.comparison_active else (),
         )
         limits = ranges.limits
+        if (
+            self._reflection.any
+            and not lineout
+            and self.dump_info.dimension is PlotDimension.TWO_D
+        ):
+            x_min, x_max, y_min, y_max = reflected_extent(
+                (limits.x_min, limits.x_max, limits.y_min, limits.y_max),
+                self._reflection,
+            )
+            limits = replace(limits, x_min=x_min, x_max=x_max, y_min=y_min, y_max=y_max)
         if (
             self._render_mode is RenderMode.SCENE_3D
             and self.dump_info.dimension is PlotDimension.THREE_D
@@ -383,7 +535,7 @@ class RshowViewer:
             low, high = self._range_for(selected, limits.value_min, limits.value_max)
             limits = replace(limits, value_min=low, value_max=high)
         if preserve_spatial_limits:
-            if self.dump_info.dimension is PlotDimension.ONE_D:
+            if self.dump_info.dimension is PlotDimension.ONE_D or lineout:
                 limits = replace(
                     limits,
                     x_min=self._limits.x_min,
@@ -408,11 +560,21 @@ class RshowViewer:
                 (selection, *self._range_for(selection))
                 for selection in (primary, *additional)
             )
-        mode = (
-            self._render_mode
-            if self.dump_info.dimension is PlotDimension.THREE_D
-            else RenderMode.SLICE_2D
-        )
+        dimension = self.dump_info.dimension
+        if dimension is PlotDimension.THREE_D:
+            mode = (
+                self._render_mode
+                if self._render_mode is not RenderMode.LINEOUT_1D
+                else RenderMode.SLICE_2D
+            )
+        elif dimension is PlotDimension.TWO_D:
+            mode = (
+                RenderMode.LINEOUT_1D
+                if self._render_mode is RenderMode.LINEOUT_1D
+                else RenderMode.SLICE_2D
+            )
+        else:
+            mode = RenderMode.SLICE_2D
         return PlotRequest(
             primary,
             additional,
@@ -422,6 +584,8 @@ class RshowViewer:
             mode,
             self._scene_slices,
             self._camera,
+            self.lineout_state.spec if mode is RenderMode.LINEOUT_1D else None,
+            self._reflection,
         )
 
     def render(self, renderer, figure, canvas_size=None):
@@ -533,6 +697,7 @@ class RshowViewer:
         return info
 
     def close(self) -> None:
+        self._prefetcher.close()
         self.session.close()
         self.comparison_session.close()
 
@@ -579,10 +744,21 @@ class RshowViewer:
                     and info.dimension is not self.dump_info.dimension
                 ):
                     raise InvalidSelectionError("run B has a different dimensionality")
+                for selection in (self._primary, *self._additional_panels):
+                    if selection is not None:
+                        staged.dataset.variable_info(selection.variable)
                 return info
             except Exception as exc:
                 problems.append(f"{candidate.name}: {exc}")
-        raise DumpOpenError("No readable comparison dump: " + "; ".join(problems))
+        reasons = [problem.split(": ", 1)[-1] for problem in problems]
+        if len(set(reasons)) == 1:
+            detail = reasons[0]
+        else:
+            detail = "; ".join(problems[:2])
+            if len(problems) > 2:
+                detail += f"; and {len(problems) - 2} more"
+        suffix = f" (tried {len(problems)} dumps)" if len(problems) > 1 else ""
+        raise DumpOpenError(f"No readable comparison dump: {detail}{suffix}")
 
     def _commit_comparison(self, staged: RshowSession) -> None:
         previous, self.comparison_session = self.comparison_session, staged
@@ -597,6 +773,8 @@ class RshowViewer:
                 f"{selection.variable} needs {len(info.selectable_shape)} selector index/indices; "
                 f"received {len(selection.indices)}"
             )
+        if self.comparison_active:
+            self.comparison_dataset.variable_info(selection.variable)
         self.dataset.select_blocks(self._resolved_selection(selection))
         return FieldSelection(selection.variable, tuple(selection.indices))
 
@@ -655,6 +833,17 @@ class RshowViewer:
         if state is not None:
             self._slice_spec = state.spec
 
+    def _normalize_lineout(self) -> None:
+        state = self.lineout_state
+        if state is not None:
+            self._lineout_spec = state.spec
+
+    def _view(self, dataset):
+        """Return ``dataset`` or, in lineout mode, its 1-D lineout view."""
+        if dataset is None or not self.lineout_active:
+            return dataset
+        return LineoutView(dataset, self._lineout_spec, self._reflection)
+
     def _normalize_scene_slices(self) -> None:
         if (
             self.dataset is None
@@ -695,7 +884,7 @@ class RshowViewer:
                 blocks = tuple(
                     block
                     for dataset in datasets
-                    for block in dataset.select_blocks(selection)
+                    for block in self._view(dataset).select_blocks(selection)
                 )
                 suggested_low, suggested_high = finite_range(
                     blocks, self._style.logarithmic, self._style.log_floor

@@ -44,6 +44,14 @@ class SlicePlane(Enum):
 class RenderMode(Enum):
     SLICE_2D = "slice_2d"
     SCENE_3D = "scene_3d"
+    LINEOUT_1D = "lineout_1d"
+
+
+class LineoutDirection(Enum):
+    """Coordinate axis a 2-D lineout runs along (the other axis is held fixed)."""
+
+    X = "x"
+    Y = "y"
 
 
 class PanelLayout(Enum):
@@ -67,6 +75,45 @@ class SliceSpec:
     plane: SlicePlane = SlicePlane.XY
     position: float | None = None
     swap_axes: bool = False
+
+
+@dataclass(frozen=True)
+class LineoutSpec:
+    """A 1-D cut through a 2-D dump.
+
+    ``position`` is the coordinate on the axis perpendicular to ``direction`` (for
+    example ``y`` for a lineout along ``x``); ``None`` selects the domain center.
+    """
+
+    direction: LineoutDirection = LineoutDirection.X
+    position: float | None = None
+
+
+@dataclass(frozen=True)
+class LineoutState:
+    spec: LineoutSpec
+    minimum: float
+    maximum: float
+    step: float
+
+
+@dataclass(frozen=True)
+class Reflection:
+    """Mirror a 2-D plot across the named domain boundaries.
+
+    The axes are the simulation ``x`` and ``y`` coordinates. For example,
+    ``x_min=True`` on an ``(r, z)`` cylindrical dump mirrors the domain across
+    ``r = r_min`` to show both sides of the axis.
+    """
+
+    x_min: bool = False
+    x_max: bool = False
+    y_min: bool = False
+    y_max: bool = False
+
+    @property
+    def any(self) -> bool:
+        return self.x_min or self.x_max or self.y_min or self.y_max
 
 
 @dataclass(frozen=True)
@@ -278,9 +325,11 @@ class PlotStyle:
     equal_aspect: bool = True
     auto_scale_style: bool = True
     base_font_size: float = 14.0
+    font_scale: float = 1.0
     panel_layout: PanelLayout = PanelLayout.AUTO
     appearance: PlotAppearance = field(default_factory=PlotAppearance)
     fast_render: bool = False
+    show_figure_title: bool = False
 
 
 @dataclass(frozen=True)
@@ -293,6 +342,8 @@ class PlotRequest:
     render_mode: RenderMode = RenderMode.SLICE_2D
     scene_slices: tuple[SceneSlice, ...] = ()
     camera: CameraState = field(default_factory=CameraState)
+    lineout: LineoutSpec | None = None
+    reflection: Reflection = field(default_factory=Reflection)
 
 
 @dataclass(frozen=True)

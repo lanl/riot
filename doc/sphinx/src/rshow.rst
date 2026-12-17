@@ -33,13 +33,10 @@ Front ends
 
 rshow has two front ends over the same toolkit-independent ``rshowlib`` core:
 a Qt front end (``rshowlib.qt_app``) and a Tk front end (``rshowlib.tk_app``).
-Both provide the features described below, although control names and layout
-differ slightly. The Qt front end names its second-run button **Open run B...**,
-adds a **Theme** selector (dark and classic light), a **Colormap** selector that
-lists every registered Matplotlib colormap, and **Y-axis labels** for
-per-panel labels separated by ``|``, and it remembers its preferences between
-sessions with ``QSettings``. Where this document names a control, the Qt label
-is the same except as noted here.
+Both provide the same features, described below, with the same control names.
+The two front ends also share one preferences file (see
+:ref:`rshow-preferences`), so a theme or colormap chosen in one is used by the
+other.
 
 By default (``auto``) ``rshow.py`` uses Qt when PySide6 can be imported and
 otherwise Tk. Select one explicitly with::
@@ -147,19 +144,70 @@ The three-dimensional mouse and toolbar controls are:
 * Use **Home** to restore the original view; **Back** and **Forward** traverse
   the interaction history.
 
+Each stored slice has an **Opacity** from 0 to 1, applied by **Add** and
+**Update**. **Reset 3-D view** restores the default camera for the scene.
+
 Camera orientation and limits are retained while stepping through the same
 output series. A genuinely new result resets automatic camera limits.
+
+Two-dimensional lineouts
+------------------------
+
+For a two-dimensional dump, enable **Plot 1-D lineout instead of image** in the
+**2-D lineout** group to plot a one-dimensional cut through the data, in the
+same way a plane is chosen from a three-dimensional dump. **Direction** selects
+the axis the line runs along (**Along x** holds ``y`` fixed; **Along y** holds
+``x`` fixed). Move the slider, enter a physical coordinate, or use **- cell**
+and **+ cell** to position the line. A position on the shared edge of two mesh
+blocks selects one side consistently, so cells are not duplicated.
+
+The lineout is drawn with the one-dimensional plot machinery, so log scale,
+**Fast AMR rendering**, block outlines, multiple panels, run comparison, still
+images, and movie export all work. The plotted position appears in the title.
+**Plot limits** apply to the line (``x min``/``x max`` to the coordinate and
+``y min``/``y max`` to the plotted value). Playback keeps the lineout position
+and direction while stepping through a series.
+
+Reflection across domain boundaries
+-----------------------------------
+
+The **Reflect across domain boundary** group mirrors a two-dimensional plot
+across the ``x min``, ``x max``, ``y min``, or ``y max`` boundary of the
+domain, for example to show both sides of the ``r = 0`` axis of an ``(r, z)``
+cylindrical run. Select more than one boundary to build up a larger picture;
+reflecting across one x and one y boundary also fills the diagonal quadrant.
+Mirrored copies reuse the original data and meshes, so fast rendering, block
+outlines, colorbars and comparison work as usual, and **Auto ranges** widen the
+limits to include the mirrored region. In lineout mode a boundary along the
+line direction extends the line across the boundary; a boundary on the held
+axis has no effect.
+
+Reflection mirrors scalar values only. Vector components that change sign
+across the boundary (such as a radial velocity) are drawn with the original
+sign. Reflection is available for two-dimensional dumps.
 
 Run comparison
 --------------
 
-Use **Open second run...** (**Open run B...** in the Qt front end) to add run B. Every selected variable is then shown
-as an A/B panel pair with common spatial and value ranges. By default, each
-run-B frame is matched to the run-A frame nearest in simulation time. Disable
-**Match B to A by time** to match by output index instead. Matching tolerates
-different output cadences and clamps at the final available run-B frame.
+Use **Open run B...** to add run B. For one-dimensional dumps (and
+one-dimensional lineouts of two-dimensional dumps) run B's line is drawn on the
+same axes as run A's, with a legend identifying the runs and shared limits that
+fit both. For two-dimensional and three-dimensional dumps every selected
+variable is shown as an A/B panel pair with common spatial and value ranges. By default, each
+run-B frame is matched to the run-A frame nearest in simulation time. Choose
+**Match by output index** in the matching selector to pair frames by index
+instead. Matching tolerates different output cadences and clamps at the final
+available run-B frame. Clear **Show side-by-side** to hide run B and return to
+a single-run display without closing run B; check it again to restore the
+A/B panels. **Clear** closes run B.
 
 Run comparison applies during playback, still-image saving, and movie export.
+
+Run B must have the same dimensionality as run A and contain the variables being
+plotted; otherwise it is rejected with an explanatory message. If you later open a
+different result as run A that no longer matches run B (for example moving from a
+two-dimensional to a one-dimensional dump), run B is closed automatically and the
+status line says so, instead of the open failing.
 
 Plot controls
 -------------
@@ -176,13 +224,61 @@ Blank limit fields use automatically determined values.
 logarithmic y-axis in one dimension. Values at or below **Log floor** are not
 used to determine an automatic logarithmic range.
 
+**Colormap** accepts any registered Matplotlib colormap name, including the
+``cmasher`` maps when that package is installed. Type a name or choose one from
+the list. **Reverse colormap** uses the reversed variant of the selected map.
+**Theme** selects the dark or classic light plot appearance. **Y-axis labels**
+sets one label per panel, separated by ``|``; leave it blank for automatic
+labels.
+
+**Text rendering** selects how plot text is typeset, for publication-quality
+figures:
+
+* **Standard** uses the theme's own fonts.
+* **Computer Modern (TeX-style)** uses the Computer Modern fonts and math that
+  ship with Matplotlib, so figures look like TeX output with no TeX
+  installation and no speed penalty. Titles and axis labels use the regular
+  (not bold) weight, because Matplotlib's Computer Modern has no bold face.
+* **LaTeX** typesets every string with a real TeX installation (``text.usetex``).
+  It is offered only when ``latex`` and ``dvipng`` are on the ``PATH``, and it is
+  noticeably slower because each distinct string is run through TeX; use it for
+  final figures rather than playback. If TeX turns out to be unusable the viewer
+  reports why and falls back to Computer Modern.
+
+The setting applies to the display, saved figures, and movies, and is process-wide
+(it sets Matplotlib's ``text.usetex``, ``mathtext.fontset`` and related settings,
+as a ``matplotlibrc`` entry would; choosing **Standard** restores them). Variable
+names such as ``cons_rho`` are escaped automatically in LaTeX mode, while text you
+type into **Y-axis labels** is passed through unchanged, so you can write
+``$T$ [K]`` or ``$\rho$ [g\,cm$^{-3}$]``.
+
+Plot titles are kept to a minimum. The dump name and time, the slice or lineout
+position, and (during a comparison) both run names and times appear in an
+information line above the plot instead; panels of a comparison are headed only
+``Run A`` and ``Run B`` (and one-dimensional overlays use a ``Run A``/``Run B``
+legend). Turn on **Show info in figure title** to also put that description in
+the figure itself, which is useful for saved figures and for movies where the time
+should be visible in every frame.
+
+Text never overlaps another panel's text or plots, and never runs off the canvas.
+After the layout is set, titles, axis labels, tick labels, offset texts, colorbar labels
+and the figure title are measured against each other, against every other panel's plot
+area (and its colorbar), and against the edges of the figure. Any text that would collide
+is shrunk, by the same factor for every panel so the type stays consistent, until it fits.
+The panels themselves keep their size. In the rare case that tick or axis labels still
+collide once everything is at its minimum size, the colliding labels are omitted. 
+
 **Block outlines** draws the boundary of each mesh block in two-dimensional
 plots and on three-dimensional slice planes. **Equal aspect** uses equal
 physical scaling in the displayed axes. **Auto-scale plot styling** adjusts
 fonts, tick marks, axes frames, and line widths as the window is resized. The
-**Base font size** controls the reference size.
+**Base font size** controls the reference size. **Font scale** multiplies every
+plot font (title, axis labels, tick labels, colorbar text, and the tick lengths
+derived from them) by a percentage from 25% to 400%, starting at 100%. It
+stacks with automatic scaling, so the plot keeps responding to window size
+while you make all text larger or smaller.
 
-**Fast rendering** (**Fast AMR rendering** in the Qt front end) composites visible AMR blocks into one image per panel.
+**Fast AMR rendering** composites visible AMR blocks into one image per panel.
 The image is regenerated at the current screen or output resolution after
 zooming, resizing, or saving. Disable it when individual Matplotlib mesh
 artists are required.
@@ -199,8 +295,14 @@ selector indices. Additional panels work for both line and pseudocolor plots.
 
 Select a panel and use **Edit...**, or double-click its list entry, to change
 its variable or selector indices. **Remove** deletes the selected panel.
-**Layout** can arrange panels left-to-right, top-to-bottom, or automatically
-according to the window shape.
+**Layout** can arrange panels left-to-right, top-to-bottom, or automatically.
+**Auto** chooses the rows-by-columns grid that gives the largest plots for the
+window and for the shape of the data: equal-aspect images use the shape of the
+domain (including any reflection or axis limits you set), so tall, narrow
+domains go side by side and wide domains are stacked; line plots, which can take
+any shape, follow the window. During a run comparison the A/B panels follow the same selector: **Left-right** puts all of them
+in one row, **Top-bottom** in one column, and **Auto** uses the same largest-plot rule, restricted to grids whose rows hold whole A/B pairs (a single pair
+is placed side by side or stacked).
 
 Playback and movie export
 -------------------------
@@ -213,7 +315,25 @@ variables, panels, limits, and styling. Use a filename ending in ``.mp4`` for
 an MP4 movie through ffmpeg, or ``.gif`` for an animated GIF. MP4 output uses
 even-sized, fixed-resolution H.264 frames with ``yuv420p`` compatibility. A
 failed export removes its partial output and includes captured ffmpeg details
-in the error message.
+in the error message. A progress dialog with **Cancel** appears during export;
+cancelling removes the partial output. Choosing a ``.mp4`` or ``.gif`` filename
+in **Save figure...** exports a movie in the same way.
+
+.. _rshow-preferences:
+
+Preferences
+-----------
+
+Both front ends remember their settings between sessions in
+``~/.rshow/preferences.json``: playback FPS and looping, colormap (and
+reversal), theme, panel layout, Y-axis labels, base font size, font scale, text rendering, figure-title option, log floor,
+block outlines, equal aspect, auto-scaled styling, fast rendering, locked value
+scale, and run-comparison matching. The file is written when the viewer closes.
+Set ``RSHOW_HOME`` to use a different directory. A missing, unreadable, or
+corrupt file is ignored and defaults are used; an unknown stored colormap falls
+back to the default. Applications that embed the Qt widget share the same file
+unless they pass their own ``settings`` object, which may be a ``QSettings`` or
+``rshowlib.preferences.Preferences``.
 
 Embedding in another application
 --------------------------------
@@ -225,17 +345,16 @@ complete viewer, and ``rshowlib.qt_app.main`` is the standalone window used by
 ``rshowlib`` itself does not. The ``qt_viewer_v1`` entry in
 ``RSHOW_CAPABILITIES`` advertises it::
 
-   from PySide6.QtCore import QSettings
    from rshowlib.qt_app import ResultsViewerWidget
 
-   viewer = ResultsViewerWidget(dump_path, settings=QSettings(), parent=parent)
+   viewer = ResultsViewerWidget(dump_path, parent=parent)
    viewer.open_comparison(other_dump_path)   # optional
    viewer.dump_changed.connect(on_dump_changed)  # signal carrying the file name
    ...
-   viewer.shutdown()    # on close: stops playback, saves settings, closes files
+   viewer.shutdown()    # on close: stops playback, saves preferences, closes files
 
 ``dump_path`` may be omitted to start empty, and ``rshow`` defaults to the
-``rshowlib`` package containing the widget. Preferences are stored under the
+``rshowlib`` package containing the widget. Preferences are stored in ``~/.rshow`` under the
 ``SETTINGS_PREFIX`` key (``visualization``), which subclasses may override. Host
 applications that need extra behavior should subclass the widget; RiotUI, for
 example, adds an automation API in a mixin and composes it with the widget from
@@ -254,6 +373,16 @@ three-dimensional slice state, comparison frame matching, persistent value
 ranges, plot request construction, and renderer handoff. Scheduling playback,
 dialogs, progress reporting, and widget synchronization remain frontend
 responsibilities.
+
+Two-dimensional lineouts and reflection are part of the same API:
+``viewer.lineout_state`` (``None`` unless the dump is two-dimensional),
+``viewer.set_lineout(direction, position)``, ``viewer.step_lineout(cells)``,
+``viewer.set_render_mode(RenderMode.LINEOUT_1D)``, and
+``viewer.set_reflection(Reflection(x_min=True))``. The plot request carries
+``lineout`` and ``reflection`` so still rendering and ``export_movie`` honor
+them, and ``rshowlib.LineoutView`` exposes the line as a one-dimensional
+dataset for custom use. They are advertised by the ``lineout_v1`` and
+``reflection_v1`` capabilities.
 
 For example::
 

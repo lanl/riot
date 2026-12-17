@@ -231,6 +231,9 @@ class ResultsViewerTest(unittest.TestCase):
             _primary_selection=Mock(return_value=primary),
             layout_mode=control("auto"),
             colormap=control("viridis"),
+            reverse_colormap=control(False),
+            font_scale=control(100.0),
+            _activate_text_rendering=lambda: "standard",
             log_scale=control(False),
             log_floor=control("1e-30"),
             block_outlines=control(False),
@@ -763,9 +766,65 @@ class ResultsViewerTest(unittest.TestCase):
                 viewer.status_label.setText.call_args.args[0],
             )
 
+    def test_side_by_side_toggle_enables_and_disables_comparison(self) -> None:
+        from rshowlib.qt_app import ResultsViewerWidget
 
-if __name__ == "__main__":
-    unittest.main()
+        controller = Mock()
+        controller.comparison_info = object()
+        viewer = SimpleNamespace(
+            _updating=False,
+            _viewer=controller,
+            _session=SimpleNamespace(dataset=object()),
+            _set_comparison_mode=Mock(),
+            _sync_comparison_label=Mock(),
+            _auto_ranges=Mock(),
+            _show_error=Mock(),
+        )
+
+        ResultsViewerWidget._comparison_enabled_changed(viewer, False)
+
+        controller.set_comparison_enabled.assert_called_once_with(False)
+        viewer._auto_ranges.assert_called_once_with()
+
+        controller.comparison_info = None
+        controller.set_comparison_enabled.reset_mock()
+        ResultsViewerWidget._comparison_enabled_changed(viewer, True)
+        controller.set_comparison_enabled.assert_not_called()
+
+    def test_navigation_home_back_forward_call_view_changed_without_an_event(self):
+        from rshowlib.qt_app import ResultsViewerWidget
+
+        viewer = SimpleNamespace(
+            _viewer=None,
+            fast_render=Mock(isChecked=Mock(return_value=False)),
+            _renderer=Mock(),
+            figure=Mock(axes=[]),
+            canvas=Mock(),
+        )
+        # The toolbar's Home/Back/Forward buttons invoke the callback with no arguments.
+        ResultsViewerWidget._view_changed(viewer)
+        viewer.canvas.draw_idle.assert_not_called()
+
+    def test_a_very_long_status_message_does_not_widen_the_window(self):
+        from PySide6.QtWidgets import (
+            QApplication,
+            QLabel,
+            QSizePolicy,
+            QVBoxLayout,
+            QWidget,
+        )
+
+        QApplication.instance() or QApplication([])
+        # The viewer's status label uses an Ignored horizontal size policy; check
+        # that this keeps long text from raising the container's minimum width.
+        label = QLabel()
+        label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        label.setMinimumWidth(0)
+        host = QWidget()
+        QVBoxLayout(host).addWidget(label)
+        narrow = host.minimumSizeHint().width()
+        label.setText("error " * 5000)
+        self.assertEqual(host.minimumSizeHint().width(), narrow)
 
     def test_three_dimensional_rectangle_zoom_uses_rshow_helper(self) -> None:
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -843,6 +902,10 @@ if __name__ == "__main__":
         self.assertEqual(committed[-1], -0.25)
         self.assertIs(application.focusWidget(), next_editor)
         window.close()
+
+
+if __name__ == "__main__":
+    unittest.main()
 
 
 if __name__ == "__main__":

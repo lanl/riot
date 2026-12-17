@@ -39,6 +39,13 @@ class RshowSession:
             previous.close()
         return replacement.info
 
+    def adopt(self, dataset: DumpDataset):
+        """Install an already-open dataset (for example a prefetched one)."""
+        previous, self._dataset = self._dataset, dataset
+        if previous is not None:
+            previous.close()
+        return dataset.info
+
     def reload(self):
         if self._dataset is None:
             raise DumpOpenError("No dump is open")

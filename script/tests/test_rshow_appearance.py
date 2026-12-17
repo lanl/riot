@@ -216,6 +216,7 @@ class AppearanceTests(unittest.TestCase):
             style=PlotStyle(
                 show_block_outlines=True,
                 auto_scale_style=False,
+                show_figure_title=True,
                 appearance=distinctive_appearance(),
             ),
         )
