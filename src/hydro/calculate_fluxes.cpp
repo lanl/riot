@@ -24,7 +24,6 @@
 #include <pack/sparse_pack/sparse_pack.hpp>
 #include <parthenon/package.hpp>
 
-#include "closure/closure.hpp"
 #include "closure/pte_closure.hpp"
 #include "hydro.hpp"
 #include "material_fluxes.hpp"
@@ -609,7 +608,6 @@ void CalculateFluxesImpl(MeshData<Real> *md, const Pack_t &v, const StrPack_t &v
   namespace cm = cell_variables::material_averaged;
   const int nblocks = v.GetNBlocks();
   const int ndim = md->GetParentPointer()->ndim;
-  const bool ion_energies = Closure::IonMaterialEnergies(md->GetParentPointer());
 
   // Create index space for faces
   using lt = RiotUtils::LoopType<>;
@@ -789,10 +787,12 @@ void CalculateFluxesImpl(MeshData<Real> *md, const Pack_t &v, const StrPack_t &v
             sum_bulk_minus(ccbulk::bulk_modulus(), kji) +=
                 vf_m * msum_minus(cm::bulk_modulus(), kji);
             if (do_electrons) {
-              sum_bulk_plus(ccbulk::electron_internal_energy(), kji) +=
-                  vf_p * msum_plus(cm::electron_internal_energy(), kji);
-              sum_bulk_minus(ccbulk::electron_internal_energy(), kji) +=
-                  vf_m * msum_minus(cm::electron_internal_energy(), kji);
+              const Real ue_p = vf_p * msum_plus(cm::electron_internal_energy(), kji);
+              const Real ue_m = vf_m * msum_minus(cm::electron_internal_energy(), kji);
+              sum_bulk_plus(ccbulk::electron_internal_energy(), kji) += ue_p;
+              sum_bulk_minus(ccbulk::electron_internal_energy(), kji) += ue_m;
+              mat_plus(cm::internal_energy(), m, kji) -= ue_p;
+              mat_minus(cm::internal_energy(), m, kji) -= ue_m;
             }
           });
           halo_range.TeamBarrier();
@@ -812,18 +812,6 @@ void CalculateFluxesImpl(MeshData<Real> *md, const Pack_t &v, const StrPack_t &v
         ThincFaceStates<DIR, DoTHINC>(v, vth, idx_range, halo_range, b, ndim, delta1,
                                       delta2, delta3, nmat, mat_minus, mat_plus,
                                       sum_bulk_minus, sum_bulk_plus, do_electrons);
-
-        // The material energies hold the ions alone; the bulk face state also carries
-        // the electrons
-        if (ion_energies) {
-          RiotLoop::inner(halo_range, [&](auto kji) {
-            sum_bulk_plus(ccbulk::internal_energy(), kji) +=
-                sum_bulk_plus(ccbulk::electron_internal_energy(), kji);
-            sum_bulk_minus(ccbulk::internal_energy(), kji) +=
-                sum_bulk_minus(ccbulk::electron_internal_energy(), kji);
-          });
-          halo_range.TeamBarrier();
-        }
 
         // Bulk Riemann flux, dispatched on the solver. Each solver's bulk loop is a
         // BulkRiemannFluxes<DIR, FLUX_FN> instantiation. The low-Mach solvers

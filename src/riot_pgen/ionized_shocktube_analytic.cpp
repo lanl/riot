@@ -16,7 +16,6 @@
 
 #include <singularity-eos/eos/eos.hpp>
 
-#include "closure/closure.hpp"
 #include "riot_pgen/pgen.hpp"
 
 namespace ionized_shocktube_analytic {
@@ -78,8 +77,6 @@ void ProblemGenerator(MeshBlock *pmb, ParameterInput *pin) {
   const Real Tl = 1e6;
   const Real Tr = 5e5;
 
-  // E_m holds the ion energy alone in relaxation mode
-  const bool ion_energies = Closure::IonMaterialEnergies(pmb->pmy_mesh);
   pmb->par_for(
       "ProblemGenerator::ionized_shocktube_analytic", kb.s, kb.e, jb.s, jb.e, ib.s, ib.e,
       KOKKOS_LAMBDA(const int k, const int j, const int i) {
@@ -111,7 +108,7 @@ void ProblemGenerator(MeshBlock *pmb, ParameterInput *pin) {
 
         // electron and total material energy
         v(0, ccbulk::electron_internal_energy(), k, j, i) = ue;
-        v(0, ccmat::total_material_energy(0), k, j, i) = ion_energies ? ui : ui + ue;
+        v(0, ccmat::total_material_energy(0), k, j, i) = ui;
         // v(0, ccmat::internal_energy(0), k, j, i) = ui + ue;
 
         const Real ne = rho / abar / 1.66054e-24 * zbar;

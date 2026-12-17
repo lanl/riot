@@ -419,9 +419,6 @@ TaskCollection LaserUpdateTasks(Mesh *pm, const Real t0, const Real dt) {
 
     // keep pushing particles until there are none left
     auto [itl, push] = tl.AddSublist(init_particles | ne_gradne, {1, 100000});
-    if (!fixed_fluid) {
-      tl.AddTask(push, Ionization::AddElectronSourceToMaterials, md, md_dudt);
-    }
     auto transport =
         itl.AddTask(TQ::completion | TQ::global_sync, none, Update, md, md_dudt, t0, dt);
     auto reset_comms = itl.AddTask(none, parthenon::ResetSwarmsCommunicationMesh, md_sp);

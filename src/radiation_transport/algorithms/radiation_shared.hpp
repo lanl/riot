@@ -45,22 +45,6 @@ using namespace parthenon::package::prelude;
 //----------------------------------------------------------------------------------------
 namespace RadiationShared {
 
-template <class Pack>
-KOKKOS_INLINE_FUNCTION void
-ShareElectronFeedback(const RiotEOS::EOS_Array_t &eos,
-                      const parthenon::ParArray1D<int> &eos_from_matid, Real delta,
-                      const Pack &v, int b, int k, int j, int i) {
-  if (delta == 0.0) return;
-  namespace ccmat = cell_variables::cell_averaged::mat;
-  std::array<int, RiotLimits::MAX_MATERIALS> map;
-  for (int m = 0; m < v.GetSize(b, ccmat::rho()); ++m) {
-    const auto &field = v(b, ccmat::rho(m));
-    map[m] = eos_from_matid(field.sparse_id) + field.v;
-  }
-  RiotEOS::LambdaIndexerMulti<Pack> lambda(v, b, k, j, i);
-  Ionization::SplitEnergyToMaterials(eos, map, lambda, delta, v, b, k, j, i);
-}
-
 //----------------------------------------------------------------------------------------
 //! \brief Finish a radiation update before the next operator or subcycle. The feedback
 //! has deposited into E_m. The derived fill follows.

@@ -704,19 +704,16 @@ Real IntegratedReactionCount(MeshData<Real> *md, const int mat, const int reacti
 //! materials that hold the mass. The material dudt carries the reactant losses and the
 //! kinetic energy of the mass sources. Without ionization the products are shared by
 //! heat capacity at the updated masses (DepositEnergy). With ionization they heat the
-//! electrons: UpdateToNextStage has added the dudt u_e, and in pte mode the E_m share that
-//! energy by electron heat capacity. In relaxation mode the electrons belong to the cell.
+//! electrons of the cell, which UpdateToNextStage has already added to u_e.
 TaskStatus AddReactionEnergy(MeshData<Real> *umd, MeshData<Real> *src,
                              const Real beta_dt) {
   namespace ccbulk = cell_variables::cell_averaged::bulk;
   namespace ccmat = cell_variables::cell_averaged::mat;
   namespace cm = cell_variables::material_averaged;
   auto pm = umd->GetParentPointer();
-  const bool electrons = pm->packages.Get("riot")->Param<bool>("do_ionization");
-  if (Closure::IonMaterialEnergies(pm)) return TaskStatus::complete;
+  if (pm->packages.Get("riot")->Param<bool>("do_ionization")) return TaskStatus::complete;
   auto &materials = pm->packages.Get("materials");
-  const auto &eos =
-      materials->Param<RiotEOS::EOS_Array_t>(electrons ? "d.d.electron_EOS" : "d.d.EOS");
+  const auto &eos = materials->Param<RiotEOS::EOS_Array_t>("d.d.EOS");
   const auto &eos_from_matid =
       materials->Param<parthenon::ParArray1D<int>>("d.EOS_from_matid");
   const auto &nphase = materials->Param<parthenon::ParArray1D<int>>("d.nphase");
@@ -739,13 +736,6 @@ TaskStatus AddReactionEnergy(MeshData<Real> *umd, MeshData<Real> *src,
         RiotEOS::FillEosMap<ccmat::rho>(v, b, nmat, eos_from_matid, nphase, eos_map);
         RiotLoop::inner(idx_range, [&](const auto kji) {
           const auto [k, j, i] = idx_range.GetKJI(kji);
-          if (electrons) {
-            RiotEOS::LambdaIndexerMulti<decltype(v)> lambda(v, b, k, j, i);
-            Ionization::SplitEnergyToMaterials(
-                eos, eos_map, lambda,
-                beta_dt * pvs(ccbulk::electron_internal_energy(), kji), v, b, k, j, i);
-            return;
-          }
           auto T = [&](const int m) { return v(b, cm::temperature(m), k, j, i); };
           Closure::DepositEnergy(beta_dt * pvs(ccbulk::total_energy(), kji), eos,
                                  eos_map.data(), v, b, k, j, i, T, T);

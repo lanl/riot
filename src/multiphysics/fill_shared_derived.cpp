@@ -48,7 +48,6 @@ void FillInteriorFields(MeshData<Real> *md) {
   auto pm = md->GetParentPointer();
   auto riot = pm->packages.Get("riot");
   const bool do_ionization = riot->Param<bool>("do_ionization");
-  const bool ion_energies = Closure::IonMaterialEnergies(pm);
   const bool do_mhd =
       riot->Param<bool>("do_hydro") && pm->packages.Get("hydro")->Param<bool>("do_mhd");
 
@@ -88,7 +87,7 @@ void FillInteriorFields(MeshData<Real> *md) {
           idx_range.TeamBarrier();
         }
         // The electrons belong to the cell rather than to the E_m
-        if (ion_energies) {
+        if (do_ionization) {
           RiotLoop::inner(idx_range, [&](const auto kji) {
             pv(ccbulk::total_energy(), kji) += pv(ccbulk::electron_internal_energy(), kji);
           });
@@ -179,7 +178,6 @@ void PostCommsFillDerived(MeshData<Real> *md) {
       materials->Param<parthenon::ParArray1D<int>>("d.EOS_from_matid");
 
   const bool do_ionization = riot->Param<bool>("do_ionization");
-  const bool ion_energies = Closure::IonMaterialEnergies(pm);
   EOS_Array_t electron_eos;
   Real Te_root_tol;
   if (do_ionization) {
@@ -295,41 +293,6 @@ void PostCommsFillDerived(MeshData<Real> *md) {
     if (do_ionization) {
       // Resets bulk pressure and energy to totals, rather than ion-only
       Ionization::ConvertEnergyPressureBulkIon<Ionization::ToTotal>(idx_range, v, b);
-
-      // E_m holds the electron shares, which must sum to u_e. The residual of the
-      // electron temperature goes to the materials by mass.
-      if (!ion_energies) {
-        RiotLoop::inner(idx_range, [&](const auto kji) {
-          const auto [k, j, i] = idx_range.GetKJI(kji);
-          Real usum = 0.0;
-          for (int n = 0; n < nmat; ++n)
-            usum += v(b, ccmat::electron_internal_energy(n), k, j, i);
-          const Real de = (pv(ccbulk::electron_internal_energy(), kji) - usum) /
-                          pv(ccbulk::rho(), kji);
-          for (int n = 0; n < nmat; ++n) {
-            if (!(v(b, ccmat::rho(n), k, j, i) > 0.0)) continue;
-            v(b, ccmat::electron_internal_energy(n), k, j, i) +=
-                v(b, ccmat::rho(n), k, j, i) * de;
-            v(b, cm::electron_sie(n), k, j, i) += de;
-            v(b, cm::electron_internal_energy(n), k, j, i) =
-                v(b, cm::rho(n), k, j, i) * v(b, cm::electron_sie(n), k, j, i);
-          }
-        });
-        idx_range.TeamBarrier();
-      }
-
-      // Set per-material internal energy by volume to be total, unless the electrons
-      // belong to the cell and E_m holds the ion energy alone
-      for (int n = 0; n < nmat && !ion_energies; ++n) {
-        auto pv_n = RiotLoop::make_sparse_pack_view(idx_range, v, n);
-        RiotLoop::inner(idx_range, [&](const auto kji) {
-          pv_n(ccmat::internal_energy(), kji) +=
-              pv_n(ccmat::electron_internal_energy(), kji);
-          pv_n(cm::sie(), kji) += pv_n(cm::electron_sie(), kji);
-          pv_n(cm::internal_energy(), kji) = pv_n(cm::rho(), kji) * pv_n(cm::sie(), kji);
-        });
-      }
-      idx_range.TeamBarrier();
     }
 
     // Masked materials take the bulk temperature and pressure

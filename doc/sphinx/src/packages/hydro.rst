@@ -172,22 +172,23 @@ exchange advances only during the integration stages, so finite-rate
 components of an initial state start as given. Full PTE instead applies
 the direct closure in every derived fill.
 
-With ionization, the all-equilibrium PTE closure uses ion energies
-and the ion EOS to enforce common ion pressure and temperature. In
-relaxation mode, ``closure/thermal`` must be ``frozen`` because electrons
-mediate heat exchange. The electrons belong to the cell rather than to
-the materials: each material energy holds its ion and kinetic energy,
-and the bulk energy adds the electron internal energy density. Pressure
-relaxation acts on the ions alone. The bulk electron internal energy
-density stays fixed during relaxation, also when a material is removed
-from the cell. Equal ion pressures can leave different total material
+With ionization, the electrons belong to the cell rather than to the
+materials in both modes: each material energy holds its ion and kinetic
+energy, and the bulk energy adds the electron internal energy density.
+The all-equilibrium PTE closure uses the ion energies and the ion EOS to
+enforce common ion pressure and temperature. In relaxation mode,
+``closure/thermal`` must be ``frozen`` because electrons mediate heat
+exchange, and pressure relaxation acts on the ions alone. The bulk
+electron internal energy density stays fixed during the closure, also
+when a material is removed from the cell. Equal ion pressures can leave different total material
 pressures when electron pressures differ. In the integration stages each
 material receives its mass share of the bulk work less the electron
 work, and the ion pressure work of its volume change. With electron
 entropy advection, the electron work is the change of the electron
 energy that the entropy sets. Split electron
 heating, such as conduction, radiation, burn products and the laser,
-changes the electron energy alone.
+changes the electron energy alone. The face states limit each material's
+ion and electron energy together, and the material fluxes then take the ions.
 
 For material mass per cell volume :math:`b_m`, volume fraction :math:`a_m`,
 specific energy :math:`e_m` and bulk modulus :math:`K_m`, the local

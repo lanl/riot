@@ -258,7 +258,6 @@ void BlockInitData::InitBlock(MeshBlock *pmb, ParameterInput *pin) {
   auto rc = pmb->meshblock_data.Get();
   auto pmesh = pmb->pmy_mesh;
   ndim = pmesh->ndim;
-  ion_energies = Closure::IonMaterialEnergies(pmesh);
 
   coords = &pmb->coords;
 

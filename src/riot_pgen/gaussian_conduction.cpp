@@ -12,7 +12,6 @@
 //========================================================================================
 // This file was made in part with generative AI.
 
-#include "closure/closure.hpp"
 #include "riot_pgen/pgen.hpp"
 
 #include <utils/constants.hpp>
@@ -72,8 +71,6 @@ void ProblemGenerator(MeshBlock *pmb, ParameterInput *pin) {
 
   constexpr int mat_id = 0;
 
-  // E_m holds the ion energy alone in relaxation mode
-  const bool ion_energies = Closure::IonMaterialEnergies(pmb->pmy_mesh);
   pmb->par_for(
       "ProblemGenerator::conduction_analytic", kb.s, kb.e, jb.s, jb.e, ib.s, ib.e,
       KOKKOS_LAMBDA(const int k, const int j, const int i) {
@@ -120,7 +117,7 @@ void ProblemGenerator(MeshBlock *pmb, ParameterInput *pin) {
         const Real ue = sie_e * rho0;
         const Real ui = sie_i * rho0;
         pack(0, ccbulk::electron_internal_energy(), k, j, i) = ue;
-        pack(0, ccmat::total_material_energy(0), k, j, i) = ion_energies ? ui : ui + ue;
+        pack(0, ccmat::total_material_energy(0), k, j, i) = ui;
 
         // electron and total pressure
         const Real pe = eose.PressureFromDensityTemperature(rho0, Te, lambda[mat_id]);

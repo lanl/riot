@@ -259,8 +259,7 @@ The package registers the diagnostic and coupling fields in the table
 below (all single-copy), plus the node-centered electron density used
 by the ray push and a swarm of ray particles. The deposited energy is
 carried by ``ccbulk::laser_deposition`` (a rate), integrated into the
-electron energy each step, and in PTE mode also shared among the
-material energies.
+electron energy each step.
 
 .. list-table:: Fields registered by the laser package.
    :class: wraptable

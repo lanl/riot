@@ -42,8 +42,6 @@ PlasmaViscosityModel PlasmaViscosityEnumFromString(const std::string &model);
 
 std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin);
 TaskStatus CalculateElectronPDVWork(MeshData<Real> *u0, MeshData<Real> *dudt);
-TaskStatus AddElectronSourceToMaterials(MeshData<Real> *md, MeshData<Real> *dudt);
-TaskStatus AddElectronEnergyToMaterials(MeshData<Real> *md, const Real dt);
 void ComputeFreeElectronNumberDensity(MeshData<Real> *md);
 parthenon::TaskCollection ElectronIonCouplingStep(Mesh *pm, parthenon::SimTime &tm,
                                                   const Real dt);
@@ -173,6 +171,7 @@ EquilibrateElectronIons(BulkIons, const RiotEOS::EOS_Array_t &ion_eos,
   Real tele1 = tele0;
   Real tion_last, tele_last, tau_ei_mean, rhocvi_sum, rhocve_sum, rhosum, ne;
   Real tau_eim;
+  std::array<Real, RiotLimits::MAX_MATERIALS> rhocvi;
 
   // fixed point iterations on tion1 and tele1 - hardcoded not to iterate
   // currently
@@ -202,7 +201,8 @@ EquilibrateElectronIons(BulkIons, const RiotEOS::EOS_Array_t &ion_eos,
       tau_eim = (constant_tau_ei) ? tau_ei_const : tau_eim;
 
       tau_ei_mean += fvm * rhom * cvem / tau_eim;
-      rhocvi_sum += fvm * rhom * cvim;
+      rhocvi[m] = fvm * rhom * cvim;
+      rhocvi_sum += rhocvi[m];
       rhocve_sum += fvm * rhom * cvem;
     }
 
@@ -225,12 +225,11 @@ EquilibrateElectronIons(BulkIons, const RiotEOS::EOS_Array_t &ion_eos,
     //}
   }
 
-  // store new temperatures in state and recover electron internal energy density.
-  // bulk internal energy already includes electrons, so does not need to
-  // change, since internal energy is conserved. ions will be updated in FillDerived.
+  // Store the new temperatures. The electron energy is that at the new temperature,
+  // which keeps it within the EOS, and the ions of E_m give up its change by ion heat
+  // capacity, or by mass without one.
   v(b, ccbulk::temperature(), k, j, i) = tion1;
   v(b, ccbulk::electron_temperature(), k, j, i) = tele1;
-  // The electron energy at the new temperature, which keeps it within the EOS
   Real ue1 = 0.0;
   for (int m = 0; m < nmat; m++) {
     const Real rhobar = v(b, ccmat::rho(m), k, j, i);
@@ -238,7 +237,15 @@ EquilibrateElectronIons(BulkIons, const RiotEOS::EOS_Array_t &ion_eos,
       ue1 += rhobar * electron_eos(eos_map[m]).InternalEnergyFromDensityTemperature(
                           v(b, cm::rho(m), k, j, i), tele1, lambda[m]);
   }
+  const Real due = ue1 - v(b, ccbulk::electron_internal_energy(), k, j, i);
   v(b, ccbulk::electron_internal_energy(), k, j, i) = ue1;
+  const Real rho = v(b, ccbulk::rho(), k, j, i);
+  for (int m = 0; m < nmat; m++) {
+    const Real rhobar = v(b, ccmat::rho(m), k, j, i);
+    if (!(rhobar > 0.0)) continue;
+    const Real w = (rhocvi_sum > 0.0) ? rhocvi[m] / rhocvi_sum : rhobar / rho;
+    v(b, ccmat::total_material_energy(m), k, j, i) -= w * due;
+  }
 }
 
 // relaxation mode (Closure::RelaxationMode): the ions of each material exchange with the
@@ -246,8 +253,8 @@ EquilibrateElectronIons(BulkIons, const RiotEOS::EOS_Array_t &ion_eos,
 // / tau_ei,m, by linearized backward Euler.  With C_m = rhobar_m c_v,i,m, T_i,m' = (C_m
 // T_i,m + k_m dt T_e') / (C_m + k_m dt), and T_e' = (C_e T_e + sum a_m T_i,m) / (C_e +
 // sum a_m), a_m = C_m k_m dt / (C_m + k_m dt), C_e = sum rhobar_m c_v,e,m.  The ions of m
-// give Q_m = a_m (T_i,m - T_e') to u_e: E_m, which holds the ions alone, changes by -Q_m
-// and u_e by sum Q_m.
+// give Q_m = a_m (T_i,m - T_e') to the electrons. u_e takes its value at T_e', and the
+// ions give up what sum Q_m misses of its change by heat capacity, as with BulkIons.
 template <typename Lambda_t, class pack_t, typename EosMap_t>
 KOKKOS_FORCEINLINE_FUNCTION void
 EquilibrateElectronIons(MaterialIons, const RiotEOS::EOS_Array_t &ion_eos,
@@ -263,10 +270,10 @@ EquilibrateElectronIons(MaterialIons, const RiotEOS::EOS_Array_t &ion_eos,
   const int nmat = v.GetSize(b, ccmat::rho());
 
   const Real tele0 = v(b, ccbulk::electron_temperature(), k, j, i);
-  std::array<Real, RiotLimits::MAX_MATERIALS> a, ce;
-  Real ce_sum = 0.0, a_sum = 0.0, at_sum = 0.0;
+  std::array<Real, RiotLimits::MAX_MATERIALS> a, ce, ci;
+  Real ce_sum = 0.0, ci_sum = 0.0, a_sum = 0.0, at_sum = 0.0;
   for (int m = 0; m < nmat; m++) {
-    a[m] = ce[m] = 0.0;
+    a[m] = ce[m] = ci[m] = 0.0;
     const Real rhobar = v(b, ccmat::rho(m), k, j, i);
     if (!(rhobar > 0.0)) continue;
     const Real rhom = v(b, cm::rho(m), k, j, i);
@@ -278,12 +285,13 @@ EquilibrateElectronIons(MaterialIons, const RiotEOS::EOS_Array_t &ion_eos,
     tau_eim = (constant_tau_ei) ? tau_ei_const : tau_eim;
     ce[m] = rhobar * electron_eos(eos_map[m])
                          .SpecificHeatFromDensityTemperature(rhom, tele0, lambda[m]);
-    const Real cim =
+    ci[m] =
         rhobar *
         ion_eos(eos_map[m]).SpecificHeatFromDensityTemperature(rhom, tionm, lambda[m]);
     const Real kdt = ce[m] * dt / tau_eim;
-    a[m] = (kdt > 0.0) ? cim / (1.0 + cim / kdt) : 0.0;
+    a[m] = (kdt > 0.0) ? ci[m] / (1.0 + ci[m] / kdt) : 0.0;
     ce_sum += ce[m];
+    ci_sum += ci[m];
     a_sum += a[m];
     at_sum += a[m] * tionm;
   }
@@ -297,7 +305,23 @@ EquilibrateElectronIons(MaterialIons, const RiotEOS::EOS_Array_t &ion_eos,
     q_sum += q;
   }
   v(b, ccbulk::electron_temperature(), k, j, i) = tele1;
-  v(b, ccbulk::electron_internal_energy(), k, j, i) += q_sum;
+  Real ue1 = 0.0;
+  for (int m = 0; m < nmat; m++) {
+    const Real rhobar = v(b, ccmat::rho(m), k, j, i);
+    if (rhobar > 0.0)
+      ue1 += rhobar * electron_eos(eos_map[m])
+                          .InternalEnergyFromDensityTemperature(v(b, cm::rho(m), k, j, i),
+                                                                tele1, lambda[m]);
+  }
+  const Real res = ue1 - v(b, ccbulk::electron_internal_energy(), k, j, i) - q_sum;
+  v(b, ccbulk::electron_internal_energy(), k, j, i) = ue1;
+  const Real rho = v(b, ccbulk::rho(), k, j, i);
+  for (int m = 0; m < nmat; m++) {
+    const Real rhobar = v(b, ccmat::rho(m), k, j, i);
+    if (!(rhobar > 0.0)) continue;
+    const Real w = (ci_sum > 0.0) ? ci[m] / ci_sum : rhobar / rho;
+    v(b, ccmat::total_material_energy(m), k, j, i) -= w * res;
+  }
 }
 
 //! \fn  Real Ionization::ElectronShares
@@ -366,55 +390,6 @@ IonShares(const pack_t &v, const int b, const int k, const int j, const int i,
     wi[m] = (ci_sum > 0.0) ? wi[m] / ci_sum : wm;
   }
 }
-
-// Shares the energy de_e given to the electrons of a cell among S(m), by default the
-// E_m, by rhobar_m c_v,e,m(rho_m, T_e), so that every material's electron temperature
-// rises by the same amount to first order.  Without heat capacity the shares are by mass.
-// Only pte mode shares: in relaxation mode the electrons belong to the cell (see
-// Closure::IonMaterialEnergies).
-template <typename Lambda_t, class pack_t, typename EosMap_t, typename Target_t>
-KOKKOS_FORCEINLINE_FUNCTION void
-SplitEnergyToMaterials(const RiotEOS::EOS_Array_t &electron_eos, const EosMap_t &eos_map,
-                       Lambda_t &lambda, const Real de_e, const pack_t &v, const int b,
-                       const int k, const int j, const int i, const Target_t &S) {
-  namespace ccbulk = cell_variables::cell_averaged::bulk;
-  namespace ccmat = cell_variables::cell_averaged::mat;
-  namespace cm = cell_variables::material_averaged;
-  const int nmat = v.GetSize(b, ccmat::rho());
-  const Real tele = v(b, ccbulk::electron_temperature(), k, j, i);
-
-  std::array<Real, RiotLimits::MAX_MATERIALS> ce;
-  Real ce_sum = 0.0, msum = 0.0;
-  for (int m = 0; m < nmat; m++) {
-    const Real rhobar = v(b, ccmat::rho(m), k, j, i);
-    ce[m] = 0.0;
-    if (!(rhobar > 0.0)) continue;
-    ce[m] = rhobar * electron_eos(eos_map[m])
-                         .SpecificHeatFromDensityTemperature(v(b, cm::rho(m), k, j, i),
-                                                             tele, lambda[m]);
-    ce_sum += ce[m];
-    msum += rhobar;
-  }
-  const bool use_ce = ce_sum > 0.0;
-  for (int m = 0; m < nmat; m++) {
-    const Real rhobar = v(b, ccmat::rho(m), k, j, i);
-    const Real wm = (msum > 0.0) ? std::max(rhobar, 0.0) / msum : 1.0 / nmat;
-    const Real we = use_ce ? ce[m] / ce_sum : wm;
-    S(m) += we * de_e;
-  }
-}
-
-template <typename Lambda_t, class pack_t, typename EosMap_t>
-KOKKOS_FORCEINLINE_FUNCTION void
-SplitEnergyToMaterials(const RiotEOS::EOS_Array_t &electron_eos, const EosMap_t &eos_map,
-                       Lambda_t &lambda, const Real de_e, const pack_t &v, const int b,
-                       const int k, const int j, const int i) {
-  namespace ccmat = cell_variables::cell_averaged::mat;
-  SplitEnergyToMaterials(electron_eos, eos_map, lambda, de_e, v, b, k, j, i,
-                         [&](const int m) -> Real & {
-                           return v(b, ccmat::total_material_energy(m), k, j, i);
-                         });
-} // SplitEnergyToMaterials
 
 // Subtract off electron internal energy if needed so that
 // etot = e_ion_int + e_electron_int + 1/2 rho v^2
@@ -487,8 +462,8 @@ ComputeElectronTemperature(const IndexRangeType &idx_range, const Pack_t &v,
   // sum for consistency if the solve fails?
 }
 
-// Updates per-material electron energy, electron pressure, total
-// pressure, and total bulk modulus
+// Updates per-material electron energy, electron pressure, and total
+// internal energy, pressure and bulk modulus
 template <typename Pack_t, typename IndexRangeType>
 KOKKOS_FORCEINLINE_FUNCTION void PerMaterialEnergyPressureBmod(
     const IndexRangeType &idx_range, const Pack_t &v, const RiotEOS::EOS_Array_t &ion_eos,
@@ -536,6 +511,7 @@ KOKKOS_FORCEINLINE_FUNCTION void PerMaterialEnergyPressureBmod(
         // pressure
         pv_n(cm::pressure(), kji) += mask * P_e_m;
         pv_n(cm::electron_pressure(), kji) = P_e_m;
+        pv_n(cm::internal_energy(), kji) += rho_i * sie_e_m;
 
         // compute bulk electron bulk modulus and electron gruneisen parameter
         pv(ccbulk::electron_bulk_modulus(), kji) =

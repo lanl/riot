@@ -314,6 +314,7 @@ static TaskStatus EquilibrateElectronIons(MeshData<Real> *md, Real dt) {
       options->Param<std::string>("electron_ion_coupling_model");
   const Real tau_ei_const = options->Param<Real>("tau_ei");
   const std::string coulomb_logarithm = options->Param<std::string>("coulomb_logarithm");
+  const Real Te_root_tol = options->Param<Real>("Te_root_tol");
 
   // pull out material eos
   auto &materials = pm->packages.Get("materials");
@@ -345,6 +346,9 @@ static TaskStatus EquilibrateElectronIons(MeshData<Real> *md, Real dt) {
         const int nmat = v.GetSize(b, ccmat::rho());
         std::array<int, MAX_MATERIALS> eos_map;
         RiotEOS::FillEosMap<ccmat::rho>(v, b, nmat, eos_from_matid, nphase, eos_map);
+        ComputeElectronTemperature(idx_range, v, electron_eos, eos_from_matid,
+                                   Te_root_tol, b, nmat);
+        idx_range.TeamBarrier();
 
         RiotLoop::inner(idx_range, [&](const int k, const int j, const int i) {
           RiotEOS::LambdaIndexerMulti<decltype(v)> lambda(v, b, k, j, i);
@@ -461,76 +465,6 @@ void ComputeFreeElectronNumberDensity(MeshData<Real> *md) {
 
 } // ComputeFreeElectronNumberDensity
 
-namespace {
-// Calls SplitEnergyToMaterials in every interior cell of md, with the electron energy
-// get(b, k, j, i) returns, adding the shares to the E_m of target
-template <typename Get_t>
-TaskStatus SplitToMaterials(MeshData<Real> *md, MeshData<Real> *target,
-                            const Get_t &get) {
-  namespace ccbulk = cell_variables::cell_averaged::bulk;
-  namespace ccmat = cell_variables::cell_averaged::mat;
-  namespace cm = cell_variables::material_averaged;
-  auto pm = md->GetParentPointer();
-  // The electrons belong to the cell rather than to the E_m
-  if (Closure::IonMaterialEnergies(pm)) return TaskStatus::complete;
-  auto &materials = pm->packages.Get("materials");
-  const auto &electron_eos = materials->Param<RiotEOS::EOS_Array_t>("d.d.electron_EOS");
-  const auto &eos_from_matid =
-      materials->Param<parthenon::ParArray1D<int>>("d.EOS_from_matid");
-  const auto &nphase = materials->Param<parthenon::ParArray1D<int>>("d.nphase");
-
-  auto v = riot::MakePack<cm::rho, cm::lr_cache, cm::lT_cache, cm::ionization_zbar,
-                          ccmat::rho, ccbulk::electron_temperature>(md);
-  auto vt = riot::MakePack<ccmat::total_material_energy>(target);
-  const int nblocks = v.GetNBlocks();
-  if (nblocks == 0) return TaskStatus::complete;
-
-  using lt = RiotUtils::LoopType<>;
-  auto idx_space = lt::GetIndexSpace(IndexDomain::interior, 0, nblocks, md,
-                                     parthenon::TopologicalElement::CC);
-  RiotLoop::outer(
-      idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
-        const int nmat = v.GetSize(b, ccmat::rho());
-        std::array<int, MAX_MATERIALS> eos_map;
-        RiotEOS::FillEosMap<ccmat::rho>(v, b, nmat, eos_from_matid, nphase, eos_map);
-        RiotLoop::inner(idx_range, [&](const int k, const int j, const int i) {
-          RiotEOS::LambdaIndexerMulti<decltype(v)> lambda(v, b, k, j, i);
-          SplitEnergyToMaterials(electron_eos, eos_map, lambda, get(b, k, j, i), v, b, k,
-                                 j, i, [&](const int m) -> Real & {
-                                   return vt(b, ccmat::total_material_energy(m), k, j, i);
-                                 });
-        });
-      });
-  return TaskStatus::complete;
-}
-} // namespace
-
-//----------------------------------------------------------------------------------------
-//! \fn  TaskStatus Ionization::AddElectronSourceToMaterials
-//! \brief Share the dudt electron energy among the dudt E_m by electron heat capacity.
-TaskStatus AddElectronSourceToMaterials(MeshData<Real> *md, MeshData<Real> *dudt) {
-  namespace ccbulk = cell_variables::cell_averaged::bulk;
-  auto vs = riot::MakePack<ccbulk::electron_internal_energy>(dudt);
-  if (vs.GetNBlocks() == 0) return TaskStatus::complete;
-  return SplitToMaterials(
-      md, dudt, KOKKOS_LAMBDA(const int b, const int k, const int j, const int i) {
-        return vs(b, ccbulk::electron_internal_energy(), k, j, i);
-      });
-}
-
-//----------------------------------------------------------------------------------------
-//! \fn  TaskStatus Ionization::AddElectronEnergyToMaterials
-//! \brief Share fixed-fluid laser deposition among material energies through electrons.
-TaskStatus AddElectronEnergyToMaterials(MeshData<Real> *md, const Real dt) {
-  namespace ccbulk = cell_variables::cell_averaged::bulk;
-  auto vs = riot::MakePack<ccbulk::laser_deposition>(md);
-  if (vs.GetNBlocks() == 0) return TaskStatus::complete;
-  return SplitToMaterials(
-      md, md, KOKKOS_LAMBDA(const int b, const int k, const int j, const int i) {
-        return dt * vs(b, ccbulk::laser_deposition(), k, j, i);
-      });
-}
-
 //----------------------------------------------------------------------------------------
 //! \fn  TaskStatus Ionization::CalculateElectronPDVWork
 //! \brief
@@ -615,10 +549,9 @@ void ConvertElectronEnergyEntropyWork(MeshData<Real> *md, const EntropyDirection
   // if ((!advect_electron_entropy) && (dir == EntropyDirection::ToEnergy)) return;
   if (!advect_electron_entropy) return;
 
-  // When E_m excludes the electrons, the materials give up the electron energy that
-  // the entropy sets beyond the flux update of u_e, by mass share as the exchange
-  // source does with the pdV work of the energy equation
-  const bool ion_energies = Closure::IonMaterialEnergies(pm);
+  // The materials give up the electron energy that the entropy sets beyond the flux
+  // update of u_e, by mass share as the exchange source does with the pdV work of the
+  // energy equation
   auto v =
       riot::MakePack<ccbulk::electron_pressure, ccbulk::rho, ccbulk::electron_entropy,
                      ccbulk::electron_internal_energy, ccmat::rho,
@@ -666,13 +599,11 @@ void ConvertElectronEnergyEntropyWork(MeshData<Real> *md, const EntropyDirection
             const Real gam = bmod_e(kji) / (p_e(kji) + 1e-16);
             s_e(kji) /= rho(kji); // convert to specific
             const Real u_e = s_e(kji) * std::pow(rho(kji), gam) / Gamma_e(kji);
-            if (ion_energies) {
-              const Real de_share = (u_e - uu_e(kji)) / rho(kji);
-              const auto [k, j, i] = idx_range.GetKJI(kji);
-              for (int m = 0; m < nmat; m++) {
-                v(b, ccmat::total_material_energy(m), k, j, i) -=
-                    v(b, ccmat::rho(m), k, j, i) * de_share;
-              }
+            const Real de_share = (u_e - uu_e(kji)) / rho(kji);
+            const auto [k, j, i] = idx_range.GetKJI(kji);
+            for (int m = 0; m < nmat; m++) {
+              v(b, ccmat::total_material_energy(m), k, j, i) -=
+                  v(b, ccmat::rho(m), k, j, i) * de_share;
             }
             uu_e(kji) = u_e;
           });
@@ -1181,9 +1112,6 @@ TaskStatus UpdateStateFromConduction(MeshData<Real> *md_base, MeshData<Real> *md
       materials->Param<parthenon::ParArray1D<int>>("d.EOS_from_matid");
   const auto &nphase = materials->Param<parthenon::ParArray1D<int>>("d.nphase");
 
-  // In relaxation mode the electrons belong to the cell rather than to the E_m
-  const bool share_electrons = !Closure::RelaxationMode(pm);
-
   auto v = riot::MakePack<Ionization::delta>(md_u);
   auto v_base =
       riot::MakePack<cm::lT_cache, cm::lr_cache, cm::rho, ccmat::rho, ccbulk::rho,
@@ -1220,10 +1148,6 @@ TaskStatus UpdateStateFromConduction(MeshData<Real> *md_base, MeshData<Real> *md
                   eose.SpecificHeatFromDensityTemperature(rhom, tele, lambda[m]);
 
               rhocve_sum += fvm * rhom * cvem;
-              // Share the electron energy change by heat capacity.
-              if (share_electrons)
-                v_base(b, ccmat::total_material_energy(m), k, j, i) -=
-                    fvm * rhom * cvem * delta;
             }
             tele -= delta;
             const Real dE = -rhocve_sum * delta;

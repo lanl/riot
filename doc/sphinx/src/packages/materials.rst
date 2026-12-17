@@ -422,7 +422,7 @@ documented in those chapters.
    * - cm::internal_energy
      - :math:`\rho_m e_m`
      - 1
-     - Cell, Intensive, Sparse, Derived, OneCopy; material-averaged volumetric internal energy :math:`E_m/V_m`.
+     - Cell, Intensive, Sparse, Derived, OneCopy; material-averaged volumetric internal energy :math:`E_m/V_m`. With ionization it includes the electrons.
    * - cm::temperature
      - :math:`T_m`
      - 1

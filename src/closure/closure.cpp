@@ -222,7 +222,7 @@ static TaskStatus ExchangeSource(MeshData<Real> *umd, MeshData<Real> *u0md,
   auto pm = umd->GetParentPointer();
   const bool multi_d = (pm->ndim > 1);
   const bool three_d = (pm->ndim > 2);
-  const bool ion_energies = IonMaterialEnergies(pm);
+  const bool do_ionization = pm->packages.Get("riot")->Param<bool>("do_ionization");
 
   const std::set<parthenon::PDOpt> with_fluxes{parthenon::PDOpt::WithFluxes};
   auto v =
@@ -235,7 +235,7 @@ static TaskStatus ExchangeSource(MeshData<Real> *umd, MeshData<Real> *u0md,
   auto vs = riot::MakePack<ccmat::volume_fraction, ccmat::total_material_energy>(src);
   // Without ion energies the closure dudt stands in; S_e is then never read
   const auto ve =
-      riot::MakePack<ccbulk::electron_internal_energy>(ion_energies ? ion_src : src);
+      riot::MakePack<ccbulk::electron_internal_energy>(do_ionization ? ion_src : src);
   const int nblocks = v.GetNBlocks();
   if (nblocks == 0) return TaskStatus::complete;
 
@@ -300,7 +300,7 @@ static TaskStatus ExchangeSource(MeshData<Real> *umd, MeshData<Real> *u0md,
           auto u = RiotLoop::make_sparse_pack_view(idx_range, v, m);
           auto s = RiotLoop::make_sparse_pack_view(idx_range, vs, m);
           auto f = material_fluxes(m);
-          if (ion_energies) {
+          if (do_ionization) {
             // The source holds alpha_m p_i,m until the exchange below. The ionization
             // fill updates zbar after p_e,m was evaluated, so use the stored p_e,m.
             RiotLoop::inner(idx_range, [&](const auto kji) {
@@ -317,7 +317,7 @@ static TaskStatus ExchangeSource(MeshData<Real> *umd, MeshData<Real> *u0md,
                 ivol * flux_difference(f, ccmat::volume_fraction(), kji, k, j, i);
             work(kji) += flux_difference(f, ccmat::total_material_energy(), kji, k, j, i);
             rsum(kji) += u(ccmat::rho(), kji);
-            if (ion_energies) {
+            if (do_ionization) {
               psum(kji) += s(ccmat::total_material_energy(), kji);
             } else {
               psum(kji) += u(ccmat::volume_fraction(), kji) * u(cm::pressure(), kji);
@@ -333,7 +333,7 @@ static TaskStatus ExchangeSource(MeshData<Real> *umd, MeshData<Real> *u0md,
           const Real ivol = 1.0 / coords.CellVolume(k, j, i);
           const Real bulk =
               flux_difference(bulk_flux, ccbulk::total_energy(), kji, k, j, i);
-          if (ion_energies) {
+          if (do_ionization) {
             const Real electron = flux_difference(
                 bulk_flux, ccbulk::electron_internal_energy(), kji, k, j, i);
             work(kji) = ivol * (bulk - work(kji) - electron) -
@@ -356,7 +356,7 @@ static TaskStatus ExchangeSource(MeshData<Real> *umd, MeshData<Real> *u0md,
             const Real alpha = u(ccmat::volume_fraction(), kji);
             const Real y = u(ccmat::rho(), kji) / rsum(kji);
             s(ccmat::volume_fraction(), kji) = -alpha * ndivu(kji);
-            if (ion_energies) {
+            if (do_ionization) {
               const Real ap = s(ccmat::total_material_energy(), kji);
               s(ccmat::total_material_energy(), kji) =
                   y * work(kji) + (ap - y * psum(kji)) * ndivu(kji);
@@ -396,9 +396,9 @@ parthenon::TaskID AddExchangeSourceTasks(parthenon::TaskList &tl,
                    .get();
   // The electron pdV source of u_e, from Ionization::CalculateElectronPDVWork
   MeshData<Real> *ion_dudt =
-      IonMaterialEnergies(pm)
-          ? RiotUtils::GetOrAddSubsetPartition(pm, pm->packages.Get("ionization"),
-                                               "dudt", partition)
+      pm->packages.Get("riot")->Param<bool>("do_ionization")
+          ? RiotUtils::GetOrAddSubsetPartition(pm, pm->packages.Get("ionization"), "dudt",
+                                               partition)
                 .get()
           : nullptr;
   const bool mhd = pm->packages.Get("hydro")->Param<bool>("do_mhd");

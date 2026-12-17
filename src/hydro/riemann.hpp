@@ -641,7 +641,7 @@ KOKKOS_FORCEINLINE_FUNCTION Real lr_to_flux_hlld(
 
   // Material mass fluxes are riemann_vel * (upwind partial density), upwinded on the
   // sign of riemann_vel. Choose riemann_vel so they sum to F_rho.
-  riemann_vel = f_d / ((vxf >= 0.0) ? rhol : rhor);
+  riemann_vel = f_d / ((f_d >= 0.0) ? rhol : rhor);
 
   emf0 = -f_by;
   emf1 = f_bz;

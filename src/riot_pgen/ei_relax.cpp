@@ -16,7 +16,6 @@
 
 #include <singularity-eos/eos/eos.hpp>
 
-#include "closure/closure.hpp"
 #include "riot_pgen/pgen.hpp"
 
 namespace ei_relax {
@@ -74,8 +73,6 @@ void ProblemGenerator(MeshBlock *pmb, ParameterInput *pin) {
   const Real Te = pin->GetReal("ei_relax", "Te0");
   const Real Ti = pin->GetReal("ei_relax", "Ti0");
 
-  // E_m holds the ion energy alone in relaxation mode
-  const bool ion_energies = Closure::IonMaterialEnergies(pmb->pmy_mesh);
   pmb->par_for(
       "ProblemGenerator::ei_relax", kb.s, kb.e, jb.s, jb.e, ib.s, ib.e,
       KOKKOS_LAMBDA(const int k, const int j, const int i) {
@@ -119,7 +116,7 @@ void ProblemGenerator(MeshBlock *pmb, ParameterInput *pin) {
 
         // electron and total material energy
         v(0, ccbulk::electron_internal_energy(), k, j, i) = ue;
-        v(0, ccmat::total_material_energy(0), k, j, i) = ion_energies ? ui : ui + ue;
+        v(0, ccmat::total_material_energy(0), k, j, i) = ui;
 
         // electron and total pressure
         const Real pe = eose.PressureFromDensityTemperature(rho, Te, lambda[mat_id]);

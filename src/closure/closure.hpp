@@ -67,14 +67,6 @@ inline bool RelaxationMode(Mesh *pm) {
   return pm->packages.Get("closure")->Param<Mode>("mode") == Mode::relaxation;
 }
 
-//! \fn  bool Closure::IonMaterialEnergies(Mesh *pm)
-//! \brief Whether E_m holds only the ion and kinetic energy of material m. In relaxation
-//! mode with ionization the electrons belong to the cell: E = sum_m E_m + u_e. In pte
-//! mode E_m also holds the electron energy at T_e.
-inline bool IonMaterialEnergies(Mesh *pm) {
-  return RelaxationMode(pm) && pm->packages.Get("riot")->Param<bool>("do_ionization");
-}
-
 void ApplyPTE(MeshData<Real> *md);
 
 //! \brief The material states from the conserved variables over the interior, before

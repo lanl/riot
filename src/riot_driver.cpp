@@ -227,7 +227,6 @@ TaskCollection RiotDriver::RiotStepTasks() {
       TaskID ready(0);
       if (do_lasers) {
         ready = tl.AddTask(ready, Laser::UpdateMatEnergy, md.get(), dt);
-        ready = tl.AddTask(ready, Ionization::AddElectronEnergyToMaterials, md.get(), dt);
       }
       RiotUtils::AddOperatorSplitFinalizeTasks(tl, ready, md, md, /*relaxation_dt=*/dt);
     }
