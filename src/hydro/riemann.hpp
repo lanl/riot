@@ -62,7 +62,6 @@ KOKKOS_FORCEINLINE_FUNCTION Real lr_to_flux_fleischmann(
 
   const Real rhos_rhol = (sl - vpl) / (sl - ss);
   const Real rhos_rhor = (sr - vpr) / (sr - ss);
-  const Real rho_upwind = (ss >= 0.0) * rhol + (ss < 0.0) * rhor;
 
   const Real v1fl = (DIR == X1DIR ? ss : v1l);
   const Real v1fr = (DIR == X1DIR ? ss : v1r);
@@ -86,7 +85,8 @@ KOKKOS_FORCEINLINE_FUNCTION Real lr_to_flux_fleischmann(
                     super_beta * (slp * rhol * (rhos_rhol - 1.0) +
                                   std::abs(ss) * (rhos_rhol * rhol - rhos_rhor * rhor) +
                                   srp * rhor * (rhos_rhor - 1.0));
-  riemann_vel = frho / rho_upwind;
+  // At low Mach frho can oppose ss, so the upwind state follows the mass flux
+  riemann_vel = frho / ((frho >= 0.0) ? rhol : rhor);
 
   f_v1 =
       super_l * (rhol * vpl * v1l + (DIR == X1DIR) * Pl) +
@@ -640,7 +640,7 @@ KOKKOS_FORCEINLINE_FUNCTION Real lr_to_flux_hlld(
   v3face = unrotate(2, vxf, vyf, vzf);
 
   // Material mass fluxes are riemann_vel * (upwind partial density), upwinded on the
-  // sign of the normal face velocity. Choose riemann_vel so they sum to F_rho.
+  // sign of riemann_vel. Choose riemann_vel so they sum to F_rho.
   riemann_vel = f_d / ((vxf >= 0.0) ? rhol : rhor);
 
   emf0 = -f_by;

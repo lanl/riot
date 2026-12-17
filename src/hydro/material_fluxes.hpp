@@ -17,20 +17,21 @@
 
 namespace Hydro {
 
-// Volume fractions use a normalized upwind state. The energy flux here is purely
-// advective; the closure exchange source distributes the work from the mixture flux.
+// Upwinded on the mass flux, like the material densities. Volume fractions use a
+// normalized upwind state. The energy flux here is purely advective; the closure
+// exchange source distributes the work from the mixture flux.
 template <parthenon::CoordinateDirection DIR, typename Pack, typename Range,
           typename Delta, typename Material, typename Bulk, typename Scratch>
 KOKKOS_INLINE_FUNCTION void
 SetMaterialFluxes(const Pack &v, const Range &idx_range, Delta delta, int nmat,
                   const Material &mat_minus, const Material &mat_plus,
                   const Bulk &set_bulk_minus, const Bulk &set_bulk_plus,
-                  const Scratch &face_vel, const Scratch &riemann_vel) {
+                  const Scratch &riemann_vel) {
   namespace ccbulk = cell_variables::cell_averaged::bulk;
   namespace ccmat = cell_variables::cell_averaged::mat;
   namespace cm = cell_variables::material_averaged;
   RiotLoop::inner(idx_range, [&](const auto kji) {
-    const bool left = face_vel(kji) >= 0.0;
+    const bool left = riemann_vel(kji) >= 0.0;
     const auto up = left ? kji - delta : kji;
     const auto &mat = left ? mat_plus : mat_minus;
     const auto &bulk = left ? set_bulk_plus : set_bulk_minus;

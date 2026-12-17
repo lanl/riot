@@ -145,13 +145,6 @@ Initialize(ParameterInput *pin, const StateDescriptor &materials, const Model &m
                            "closure: with physics/ionization, closure/thermal must be "
                            "frozen; the electron-ion coupling relaxes the ion "
                            "temperatures");
-  // Checked without adding the parameter, since hydro tests whether the user set it.
-  // MHD always uses hlld.
-  PARTHENON_REQUIRE_THROWS(pin->GetOrAddBoolean("physics", "fixed_fluid", false) ||
-                               pin->GetOrAddBoolean("physics", "mhd", false) ||
-                               (pin->DoesParameterExist("hydro", "riemann") &&
-                                pin->GetString("hydro", "riemann") == "chllc"),
-                           "closure: relaxation mode requires hydro/riemann = chllc");
   const auto &nphase = materials.Param<std::vector<int>>("h.nphase");
   for (const int nph : nphase) {
     PARTHENON_REQUIRE_THROWS(nph == 1,

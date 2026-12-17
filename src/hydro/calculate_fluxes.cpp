@@ -434,8 +434,8 @@ StrengthFluxes(const Pack_t &v, const StrPack_t &vstr, const IdxRange &idx_range
   });
 
   // Per-strong-material stress fluxes: advect each of the 5 components with the
-  // material's rho flux (frho), upwinded on face_vel. (frho is trivially recomputed here
-  // to keep the strength path self-contained.)
+  // material's rho flux (frho), upwinded on riemann_vel. (frho is trivially recomputed
+  // here to keep the strength path self-contained.)
   for (int s = 0; s < nstrong; ++s) {
     const int m = strong_of[s];
     // stress flux uses the compact strong index s into vstr; rho uses material m in v.
@@ -443,14 +443,13 @@ StrengthFluxes(const Pack_t &v, const StrPack_t &vstr, const IdxRange &idx_range
     RiotLoop::inner(idx_range, [&](auto kji) {
       const auto kji_L = kji - delta;
       const auto kji_R = kji;
-      const Real frho =
-          riemann_vel(kji) * ((face_vel(kji) >= 0.0) * mat_plus(cm::rho(), m, kji_L) +
-                              (face_vel(kji) < 0.0) * mat_minus(cm::rho(), m, kji_R));
+      const bool left = riemann_vel(kji) >= 0.0;
+      const Real frho = riemann_vel(kji) * (left ? mat_plus(cm::rho(), m, kji_L)
+                                                 : mat_minus(cm::rho(), m, kji_R));
       for (int c = 0; c < 5; ++c) {
         fmat(ccmat::deviatoric_stress(c), kji) =
-            frho *
-            ((face_vel(kji) >= 0.0) * smat_plus(cm::deviatoric_stress(c), s, kji_L) +
-             (face_vel(kji) < 0.0) * smat_minus(cm::deviatoric_stress(c), s, kji_R));
+            frho * (left ? smat_plus(cm::deviatoric_stress(c), s, kji_L)
+                         : smat_minus(cm::deviatoric_stress(c), s, kji_R));
       }
     });
   }
@@ -872,21 +871,21 @@ void CalculateFluxesImpl(MeshData<Real> *md, const Pack_t &v, const StrPack_t &v
           break;
         }
 
-        // Material density fluxes
+        // Material density fluxes, upwinded on the mass flux so that they stay positive
         for (int m = 0; m < nmat; ++m) {
           auto fmat = RiotLoop::make_sparse_flux_pack_view(idx_range, v, DIR, m);
           RiotLoop::inner(idx_range, [&](auto kji) {
             const auto kji_L = kji - delta;
             const auto kji_R = kji;
             fmat(ccmat::rho(), kji) =
-                riemann_vel(kji) *
-                ((face_vel(kji) >= 0.0) * mat_plus(cm::rho(), m, kji_L) +
-                 (face_vel(kji) < 0.0) * mat_minus(cm::rho(), m, kji_R));
+                riemann_vel(kji) * ((riemann_vel(kji) >= 0.0)
+                                        ? mat_plus(cm::rho(), m, kji_L)
+                                        : mat_minus(cm::rho(), m, kji_R));
           });
         }
 
         SetMaterialFluxes<DIR>(v, idx_range, delta, nmat, mat_minus, mat_plus,
-                               set_bulk_minus, set_bulk_plus, face_vel, riemann_vel);
+                               set_bulk_minus, set_bulk_plus, riemann_vel);
 
         // Electron internal energy flux, carried by the bulk Riemann velocity
         if (do_electrons) {
