@@ -198,7 +198,7 @@ VARIABLE_VECTOR(c.c.rad, s2, false, 1);        // ngroups
 VARIABLE_VECTOR(c.c.rad, s3, false, 1);        // ngroups
 VARIABLE_VECTOR(c.c.rad, divfa, false, 1);     // ngroups
 VARIABLE_SCALAR(c.c.rad, temperature, false);
-VARIABLE_VECTOR(c.c.mat, rad_absorption, true, 1);
+VARIABLE_VECTOR(c.c.rad, aam, true, 1);
 VARIABLE_SCALAR(c.c.rad, material_temperature, true);
 } // namespace rad
 

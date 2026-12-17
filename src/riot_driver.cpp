@@ -164,8 +164,48 @@ TaskListStatus RiotDriver::Step() {
   }
 
   status = RiotPostStepTasks().Execute();
+  if (do_hydro && Closure::OncePerCycle(pmesh)) {
+    pmesh->packages.Get("closure")->UpdateParam("cycle_dt", integrator->dt);
+  }
 
   return status;
+}
+
+//----------------------------------------------------------------------------------------
+//! \fn  void RiotDriver::SetGlobalTimeStep
+//! \brief Parthenon sets the step dt after remesh and before outputs, and once before the
+//! loop.
+void RiotDriver::SetGlobalTimeStep() {
+  if (do_hydro && Closure::OncePerCycle(pmesh)) ApplyCycleClosureAndEstimateTimestep();
+  EvolutionDriver::SetGlobalTimeStep();
+}
+
+//----------------------------------------------------------------------------------------
+//! \fn  void RiotDriver::ApplyCycleClosureAndEstimateTimestep
+//! \brief The closure of the cycle over the step dt it has not yet closed, then the block
+//! timestep estimates from the closed state.
+void RiotDriver::ApplyCycleClosureAndEstimateTimestep() {
+  using namespace ::parthenon::Update;
+  for (auto const &pmb : pmesh->block_list) {
+    pmb->SetAllowedDt(std::numeric_limits<Real>::max());
+  }
+  auto &closure = pmesh->packages.Get("closure");
+  const Real dt = closure->Param<Real>("cycle_dt");
+  const int num_partitions = pmesh->DefaultNumPartitions();
+  TaskCollection tc;
+  TaskID none(0);
+  auto &reg = tc.AddRegion(num_partitions);
+  for (int i = 0; i < num_partitions; i++) {
+    auto &tl = reg[i];
+    auto &md = pmesh->mesh_data.GetOrAdd("base", i);
+    auto fill = tl.AddTask(none, Multiphysics::FillInteriorDerivedCycle, md.get(), dt);
+    auto set_bc = parthenon::AddBoundaryExchangeTasks(fill, tl, md, pmesh->multilevel);
+    auto derive = tl.AddTask(set_bc, FillDerived<MeshData<Real>>, md.get());
+    tl.AddTask(derive, EstimateTimestep<MeshData<Real>>, md.get());
+  }
+  PARTHENON_REQUIRE_THROWS(tc.Execute() == TaskListStatus::complete,
+                           "The cycle closure failed");
+  closure->UpdateParam("cycle_dt", Real(0.0));
 }
 
 // Called after Parthenon has resolved each package's dudt subset. The field
@@ -217,7 +257,8 @@ TaskCollection RiotDriver::RiotStepTasks() {
 
   // Without hydro, the step is the laser deposit and the material exchange over dt
   if (fixed_fluid) {
-    if (!do_lasers && !Closure::RelaxationMode(pmesh)) return tc;
+    if (!do_lasers && (!Closure::RelaxationMode(pmesh) || Closure::OncePerCycle(pmesh)))
+      return tc;
     const Real dt = integrator->dt;
     const int num_partitions = pmesh->DefaultNumPartitions();
     auto &region = tc.AddRegion(num_partitions);
@@ -471,13 +512,16 @@ TaskCollection RiotDriver::RiotPostStepTasks() {
   using namespace ::parthenon::Update;
   TaskCollection tc;
   TaskID none(0);
+  const bool cycle_closure = do_hydro && Closure::OncePerCycle(pmesh);
 
   const int num_partitions = pmesh->DefaultNumPartitions();
   auto &reg = tc.AddRegion(num_partitions);
   for (int i = 0; i < num_partitions; i++) {
     auto &tl = reg[i];
     auto &mu0 = pmesh->mesh_data.GetOrAdd("base", i);
-    auto timestep = tl.AddTask(none, EstimateTimestep<MeshData<Real>>, mu0.get());
+    auto timestep = cycle_closure
+                        ? none
+                        : tl.AddTask(none, EstimateTimestep<MeshData<Real>>, mu0.get());
     auto refine = timestep;
     if (pmesh->adaptive) {
       refine =

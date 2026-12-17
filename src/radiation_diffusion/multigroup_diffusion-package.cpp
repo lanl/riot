@@ -455,7 +455,8 @@ MultiGroup<temperature>::Initialize(ParameterInput *pin, StateDescriptor *materi
     namespace ccmat = cell_variables::cell_averaged::mat;
     using parthenon::SparsePool;
     PARTHENON_REQUIRE_THROWS(local_nriter == 0, "diffusion: local_nriter > 0 is not "
-                                                "supported in relaxation mode");
+                                                "supported with separate material "
+                                                "temperatures");
     Metadata m({Metadata::Cell, Metadata::Derived, Metadata::OneCopy, Metadata::Sparse,
                 OperatorSplit});
     const auto &matids = materials->Param<std::vector<int>>("matids");

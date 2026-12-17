@@ -148,6 +148,14 @@ TaskStatus FillInteriorDerived(MeshData<Real> *md) {
 template TaskStatus FillInteriorDerived<true>(MeshData<Real> *md);
 template TaskStatus FillInteriorDerived<false>(MeshData<Real> *md);
 
+// The closure of the cycle, relaxing over the previous step dt.
+TaskStatus FillInteriorDerivedCycle(MeshData<Real> *md, const Real dt) {
+  Closure::RelaxCycle(md, dt);
+  FillInteriorFields(md);
+  Closure::FillInteriorDerived(md, /*cycle=*/true);
+  return TaskStatus::complete;
+}
+
 //----------------------------------------------------------------------------------------
 //! \fn  void Multiphysics::PostCommsFillDerived
 //! \brief The second step of setting the derived fields after a stage or remesh.

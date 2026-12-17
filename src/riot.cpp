@@ -213,8 +213,10 @@ Packages_t RiotDriver::ProcessPackages(std::unique_ptr<ParameterInput> &pin) {
     packages.Add(mat_pkg);
     auto closure = Closure::Initialize(pin.get(), *mat_pkg, model);
     const auto mode = closure->Param<Closure::Mode>("mode");
-    PARTHENON_REQUIRE_THROWS(!kinematic_advection || mode == Closure::Mode::pte,
-                             "Kinematic advection requires the PTE closure.");
+    PARTHENON_REQUIRE_THROWS(
+        !kinematic_advection ||
+            (mode == Closure::Mode::pte && model.schedule == Closure::Schedule::stage),
+        "Kinematic advection requires the PTE closure.");
     packages.Add(closure);
     if (do_thinc) packages.Add(THINC::Initialize(pin.get()));
     packages.Add(Hydro::Initialize(pin.get()));

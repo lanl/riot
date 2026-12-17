@@ -433,7 +433,7 @@ TaskStatus UpdateOpacities(MeshData<Real> *md) {
   namespace ccrad = cell_variables::cell_averaged::rad;
   static auto desc =
       MakePackDescriptor<cm::rho, ccmat::rho, ccmat::volume_fraction, temperature,
-                         ccrad::aa, ccrad::ss, cm::temperature, ccrad::rad_absorption,
+                         ccrad::aa, ccrad::ss, cm::temperature, ccrad::aam,
                          ccrad::material_temperature>(resolved_pkgs.get());
   auto pack = desc.GetPack(md);
 
@@ -472,11 +472,13 @@ TaskStatus UpdateOpacities(MeshData<Real> *md) {
                               : temp;
           const Real sigam =
               (rhobarm > 0.0) ? MMOpacity(oam, rm, rbarm, vfracm, tm, gg, mix_frac) : 0.0;
-          aa += sigam;
-          if (material_temperatures)
-            pack(b, ccrad::rad_absorption(ngroups * m + gg), k, j, i) = sigam;
-          ss +=
+          const Real sigsm =
               (rhobarm > 0.0) ? MMOpacity(osm, rm, rbarm, vfracm, tm, gg, mix_frac) : 0.0;
+          aa += sigam;
+          ss += sigsm;
+          if (material_temperatures) {
+            pack(b, ccrad::aam(ngroups * m + gg), k, j, i) = sigam;
+          }
         }
       });
 
@@ -511,7 +513,7 @@ TaskStatus SetSource(MeshData<Real> *md) {
   namespace ccrad = cell_variables::cell_averaged::rad;
   static auto desc =
       MakePackDescriptor<temperature, ccrad::aa, ccrad::ss, ccrad::intensity,
-                         ccrad::source, ccmat::rho, ccrad::rad_absorption,
+                         ccrad::source, ccmat::rho, ccrad::aam,
                          ccrad::material_temperature>(resolved_pkgs.get());
   auto pack = desc.GetPack(md);
 
@@ -797,8 +799,8 @@ TaskStatus ApplyRHS(MeshData<Real> *md, const Real dt) {
       ccmat::rho, cm::rho, temperature, internal_energy, ccbulk::velocity,
       cm::ionization_zbar, cm::lr_cache, cm::lT_cache, ccrad::aa, ccrad::ss, ccrad::s1,
       ccrad::s2, ccrad::s3, ccrad::intensity, ccrad::source, ccrad::material_temperature,
-      ccrad::rad_absorption, cm::specific_heat, ccmat::total_material_energy,
-      cm::temperature>(resolved_pkgs.get());
+      ccrad::aam, cm::specific_heat, ccmat::total_material_energy, cm::temperature>(
+      resolved_pkgs.get());
   auto pack = desc.GetPack(md);
 
   const bool material_temperatures =

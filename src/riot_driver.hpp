@@ -42,9 +42,11 @@ class RiotDriver : public EvolutionDriver {
   void RiotStepInit();
   TaskCollection RiotStepTasks();
   TaskCollection RiotPostStepTasks();
-  virtual TaskListStatus Step();
+  TaskListStatus Step() override;
+  void SetGlobalTimeStep() override;
+  void ApplyCycleClosureAndEstimateTimestep();
   void ReportBlockHistogram();
-  void OutputDownstreamCycleDiagnostics();
+  void OutputDownstreamCycleDiagnostics() override;
   void ReportMemUsage();
   static Packages_t ProcessPackages(std::unique_ptr<ParameterInput> &pin);
   static std::vector<TaskCollectionFnPtr> OperatorSplitTasks;

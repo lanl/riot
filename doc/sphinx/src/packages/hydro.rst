@@ -172,6 +172,15 @@ exchange advances only during the integration stages, so finite-rate
 components of an initial state start as given. Full PTE instead applies
 the direct closure in every derived fill.
 
+``closure/schedule`` is ``stage`` (default) for the behavior above, or
+``cycle``. With ``cycle`` the closure acts once a cycle, after the fluid
+update, the operator-split physics and mesh refinement, and before the
+outputs and the timestep estimate: relaxation over the step, or direct
+PTE. Between closures each derived fill takes every material's state
+from its own volume fraction, density and energy, so the physics uses
+separate material temperatures and, with ionization, the per-material
+electron–ion coupling. Kinematic advection requires ``stage``.
+
 With ionization, the electrons belong to the cell rather than to the
 materials in both modes: each material energy holds its ion and kinetic
 energy, and the bulk energy adds the electron internal energy density.

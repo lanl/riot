@@ -361,7 +361,7 @@ static TaskStatus EquilibrateElectronIons(MeshData<Real> *md, Real dt) {
 }
 
 TaskStatus ElectronIonEquilibration(MeshData<Real> *md, Real dt) {
-  if (Closure::RelaxationMode(md->GetParentPointer())) {
+  if (Closure::MaterialStates(md->GetParentPointer())) {
     return EquilibrateElectronIons<MaterialIons>(md, dt);
   }
   return EquilibrateElectronIons<BulkIons>(md, dt);

@@ -57,6 +57,12 @@ Model::Model(ParameterInput *pin) {
   };
   pressure = read("pressure");
   thermal = read("thermal");
+  schedule = pin->GetOrAddString("closure", "schedule", "stage",
+                                 std::vector<std::string>{"stage", "cycle"},
+                                 "Apply the closure after every stage, split task and "
+                                 "remesh, or once a cycle") == "cycle"
+                 ? Schedule::cycle
+                 : Schedule::stage;
 }
 
 //----------------------------------------------------------------------------------------
@@ -70,10 +76,13 @@ Initialize(ParameterInput *pin, const StateDescriptor &materials, const Model &m
   const auto thermal = model.thermal;
   params.Add("pressure", pressure);
   params.Add("thermal", thermal);
-  const auto mode = pressure == Relaxation::equilibrium && !model.SeparateTemperatures()
-                        ? Mode::pte
-                        : Mode::relaxation;
+  const auto mode =
+      pressure == Relaxation::equilibrium && thermal == Relaxation::equilibrium
+          ? Mode::pte
+          : Mode::relaxation;
   params.Add("mode", mode);
+  params.Add("schedule", model.schedule);
+  params.Add("cycle_dt", Real(0.0), Params::Mutability::Restart);
   // The exchange terms of the material volume and energy equations
   closure->RegisterMeshDataSubset("dudt", RiotUtils::MakePackageDudtRequirements(
                                               {ccmat::volume_fraction::name(),
@@ -191,14 +200,26 @@ void ApplyPTE(MeshData<Real> *md) {
 //----------------------------------------------------------------------------------------
 //! \fn  void Closure::RelaxInstantly
 void RelaxInstantly(MeshData<Real> *md) {
-  if (RelaxationMode(md->GetParentPointer())) Relax(md, Stage{});
+  auto pm = md->GetParentPointer();
+  if (RelaxationMode(pm) && !OncePerCycle(pm)) Relax(md, Stage{});
+}
+
+static Stage Duration(const Real dt) {
+  return (dt > 0.0) ? Stage{dt, 1.0, 0.0, 1.0, 0.0, 1.0} : Stage{};
+}
+
+//----------------------------------------------------------------------------------------
+//! \fn  void Closure::RelaxCycle
+void RelaxCycle(MeshData<Real> *md, const Real dt) {
+  if (RelaxationMode(md->GetParentPointer())) Relax(md, Duration(dt));
 }
 
 //----------------------------------------------------------------------------------------
 //! \fn  TaskID Closure::AddStageTask
 parthenon::TaskID AddStageTask(parthenon::TaskList &tl, parthenon::TaskID dep,
                                MeshData<Real> *md, const Stage &stage) {
-  if (!RelaxationMode(md->GetParentPointer())) return dep;
+  auto pm = md->GetParentPointer();
+  if (!RelaxationMode(pm) || OncePerCycle(pm)) return dep;
   return tl.AddTask(dep, Relax, md, stage);
 }
 
@@ -208,9 +229,7 @@ parthenon::TaskID AddStageTask(parthenon::TaskList &tl, parthenon::TaskID dep,
 //! constraints active.
 parthenon::TaskID AddPostSplitTask(parthenon::TaskList &tl, parthenon::TaskID dep,
                                    MeshData<Real> *md, Real relaxation_dt) {
-  const Stage stage =
-      (relaxation_dt > 0.0) ? Stage{relaxation_dt, 1.0, 0.0, 1.0, 0.0, 1.0} : Stage{};
-  return AddStageTask(tl, dep, md, stage);
+  return AddStageTask(tl, dep, md, Duration(relaxation_dt));
 }
 
 //----------------------------------------------------------------------------------------
@@ -550,9 +569,11 @@ static void FillMaterialStates(MeshData<Real> *md) {
 //! \brief The material states from the conserved variables, before communication. In
 //! pte mode, from rhobar_m and the cell energy under pressure-temperature equilibrium. In
 //! relaxation mode, from each material's own alpha_m, rhobar_m and E_m, since Relax
-//! exchanges them as a source over the stage.
-void FillInteriorDerived(MeshData<Real> *md) {
-  if (RelaxationMode(md->GetParentPointer())) {
+//! exchanges them as a source over the stage. Once a cycle, pte mode also takes the
+//! material states except at the cycle closure.
+void FillInteriorDerived(MeshData<Real> *md, const bool cycle) {
+  auto pm = md->GetParentPointer();
+  if (RelaxationMode(pm) || (OncePerCycle(pm) && !cycle)) {
     FillMaterialStates(md);
   } else {
     ApplyPTE(md);

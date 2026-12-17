@@ -334,7 +334,7 @@ inline SharedParams AddSharedParams(ParameterInput *pin, StateDescriptor *materi
 //! \fn void AddMaterialFields
 //! \brief With separate temperatures every material absorbs and emits
 //! at its own temperature.  Registers the part of the cell absorption opacity from each
-//! material, ccrad::rad_absorption, and the material temperatures of the local solve,
+//! material, ccrad::aam, and the material temperatures of the local solve,
 //! ccrad::material_temperature.
 inline void AddMaterialFields(StateDescriptor *materials, StateDescriptor *pkg,
                               const int ngroups) {
@@ -346,19 +346,19 @@ inline void AddMaterialFields(StateDescriptor *materials, StateDescriptor *pkg,
 
   // The material opacities are evaluated, so they cannot be fixed by the pgen
   PARTHENON_REQUIRE_THROWS(!params.Get<bool>("fixed_pgen_opac"),
-                           "Radiation: fixed_pgen_opac is not supported in relaxation "
-                           "mode");
+                           "Radiation: fixed_pgen_opac is not supported with separate "
+                           "material temperatures");
   Metadata m({Metadata::Cell, Metadata::Derived, Metadata::OneCopy, Metadata::Sparse},
              std::vector<int>({ngroups}));
-  auto rad_absorption = SparsePool::Make<ccrad::rad_absorption>(m, ccmat::rho::name());
+  auto aam = SparsePool::Make<ccrad::aam>(m, ccmat::rho::name());
   m = Metadata({Metadata::Cell, Metadata::Derived, Metadata::OneCopy, Metadata::Sparse});
   auto material_temperature =
       SparsePool::Make<ccrad::material_temperature>(m, ccmat::rho::name());
   for (const int matid : materials->Param<std::vector<int>>("matids")) {
-    rad_absorption.Add(matid, std::vector<int>{ngroups});
+    aam.Add(matid, std::vector<int>{ngroups});
     material_temperature.Add(matid);
   }
-  pkg->AddSparsePool(rad_absorption);
+  pkg->AddSparsePool(aam);
   pkg->AddSparsePool(material_temperature);
 }
 

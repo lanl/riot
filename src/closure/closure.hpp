@@ -36,6 +36,9 @@ enum class Relaxation { equilibrium, rate, frozen };
 //! \brief Direct PTE applies when pressure and temperature both equilibrate instantly.
 enum class Mode { pte, relaxation };
 
+//! \brief Apply the closure after every stage, split task and remesh, or once a cycle.
+enum class Schedule { stage, cycle };
+
 //! \brief Models of the pressure relaxation time tau_p: a constant, that of Pandare et
 //! al., c_tau max_m h / c_s,m, and the slowest acoustic rate of layers of thickness
 //! alpha_m h and impedance rho_m c_s,m
@@ -54,7 +57,10 @@ enum : int { alpha, rhobar, energy, size };
 struct Model {
   explicit Model(ParameterInput *pin);
   Relaxation pressure, thermal;
-  bool SeparateTemperatures() const { return thermal != Relaxation::equilibrium; }
+  Schedule schedule;
+  bool SeparateTemperatures() const {
+    return thermal != Relaxation::equilibrium || schedule == Schedule::cycle;
+  }
 };
 
 std::shared_ptr<StateDescriptor>
@@ -67,11 +73,24 @@ inline bool RelaxationMode(Mesh *pm) {
   return pm->packages.Get("closure")->Param<Mode>("mode") == Mode::relaxation;
 }
 
+//----------------------------------------------------------------------------------------
+//! \fn  bool Closure::OncePerCycle(Mesh *pm)
+//! \brief Check whether the closure is applied once a cycle, after remesh.
+inline bool OncePerCycle(Mesh *pm) {
+  return pm->packages.Get("closure")->Param<Schedule>("schedule") == Schedule::cycle;
+}
+
+//----------------------------------------------------------------------------------------
+//! \fn  bool Closure::MaterialStates(Mesh *pm)
+//! \brief Check whether the fills recover each material's state from its own alpha_m,
+//! rhobar_m and E_m.
+inline bool MaterialStates(Mesh *pm) { return RelaxationMode(pm) || OncePerCycle(pm); }
+
 void ApplyPTE(MeshData<Real> *md);
 
 //! \brief The material states from the conserved variables over the interior, before
 //! communication.
-void FillInteriorDerived(MeshData<Real> *md);
+void FillInteriorDerived(MeshData<Real> *md, bool cycle = false);
 
 //! \brief The low-storage Runge-Kutta stage seen by the exchange: the step dt, the
 //! register weights gam0 and gam1, the stage coefficient beta, and the step fractions at
@@ -109,6 +128,9 @@ TaskStatus Relax(MeshData<Real> *md, const Stage stage);
 //! \brief Relax over zero duration in relaxation mode, which the fills at initialization,
 //! restart and remesh need.
 void RelaxInstantly(MeshData<Real> *md);
+
+//! \brief Relax over the previous step dt, once a cycle.
+void RelaxCycle(MeshData<Real> *md, Real dt);
 
 //! \brief Relax over the stage. In pte mode the closure runs in the derived fill instead.
 parthenon::TaskID AddStageTask(parthenon::TaskList &tl, parthenon::TaskID dep,

@@ -919,8 +919,8 @@ TaskStatus SetOpacities(MeshData<Real> *rbase, MeshData<Real> *ubase) {
   namespace ccrad = cell_variables::cell_averaged::rad;
   static auto desc_u =
       MakePackDescriptor<cm::rho, ccmat::rho, ccmat::volume_fraction, temperature,
-                         cm::temperature, ccrad::rad_absorption,
-                         ccrad::material_temperature>(resolved_pkgs.get());
+                         cm::temperature, ccrad::aam, ccrad::material_temperature>(
+          resolved_pkgs.get());
   static auto desc_r =
       MakePackDescriptor<ccrad::aa, ccrad::ss, ccrad::temperature>(resolved_pkgs.get());
   auto vu = desc_u.GetPack(ubase);
@@ -966,12 +966,14 @@ TaskStatus SetOpacities(MeshData<Real> *rbase, MeshData<Real> *ubase) {
                 const Real sigam =
                     (rhobarm > 0.0) ? MMOpacity(oam, rm, rbarm, vfracm, tm, gg, mix_frac)
                                     : 0.0;
+                const Real sigsm =
+                    (rhobarm > 0.0) ? MMOpacity(osm, rm, rbarm, vfracm, tm, gg, mix_frac)
+                                    : 0.0;
                 aa += sigam;
-                if (material_temperatures)
-                  vu(b, ccrad::rad_absorption(ngroups * m + gg), k, j, i) = sigam;
-                ss += (rhobarm > 0.0)
-                          ? MMOpacity(osm, rm, rbarm, vfracm, tm, gg, mix_frac)
-                          : 0.0;
+                ss += sigsm;
+                if (material_temperatures) {
+                  vu(b, ccrad::aam(ngroups * m + gg), k, j, i) = sigam;
+                }
               }
             }
           }
@@ -1186,7 +1188,7 @@ TaskStatus ApplyRHS(MeshData<Real> *rbase, MeshData<Real> *rout, MeshData<Real> 
   static auto desc_u =
       MakePackDescriptor<ccmat::rho, cm::rho, temperature, internal_energy,
                          cm::ionization_zbar, cm::lr_cache, cm::lT_cache,
-                         ccmat::internal_energy, cm::temperature, ccrad::rad_absorption,
+                         ccmat::internal_energy, cm::temperature, ccrad::aam,
                          ccrad::material_temperature>(resolved_pkgs.get());
   static auto desc_o = MakePackDescriptor<ccrad::intensity>(resolved_pkgs.get());
   static auto desc_s = MakePackDescriptor<ccrad::source>(resolved_pkgs.get());

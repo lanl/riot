@@ -27,6 +27,7 @@ namespace Multiphysics {
 void PostCommsFillDerived(MeshData<Real> *rc);
 template <bool relax>
 TaskStatus FillInteriorDerived(MeshData<Real> *md);
+TaskStatus FillInteriorDerivedCycle(MeshData<Real> *md, Real dt);
 void FillInteriorFields(MeshData<Real> *md);
 
 // Helpers shared by the state fills (PostCommsFillDerived and
