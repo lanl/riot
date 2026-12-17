@@ -42,6 +42,7 @@
 #include "riot_utils/fpe_trap.hpp"
 #include "riot_utils/sparse_update.hpp"
 #include "scalars/scalars.hpp"
+#include "self_gravity/self_gravity.hpp"
 #include "strength/strength.hpp"
 #include "thinc/thinc.hpp"
 #include "tnburn/tnburn.hpp"
@@ -91,6 +92,7 @@ RiotDriver::RiotDriver(ParameterInput *pin, ApplicationInput *app_in, Mesh *pm)
   do_levelsets = riot_pkg->Param<bool>("do_levelsets");
   do_lasers = riot_pkg->Param<bool>("do_lasers");
   do_gravity = riot_pkg->Param<bool>("do_gravity");
+  do_self_gravity = riot_pkg->Param<bool>("do_self_gravity");
   do_ionization = riot_pkg->Param<bool>("do_ionization");
   curvilinear = riot_pkg->Param<bool>("curvilinear");
 
@@ -105,6 +107,7 @@ RiotDriver::RiotDriver(ParameterInput *pin, ApplicationInput *app_in, Mesh *pm)
   if (do_tn) tn_pkg = pm->packages.Get("TNBurn").get();
   if (do_lasers) laser_pkg = pm->packages.Get("laser").get();
   if (do_gravity) gravity_pkg = pm->packages.Get("gravity").get();
+  if (do_self_gravity) self_gravity_pkg = pm->packages.Get("self_gravity").get();
   if (do_strength) strength_pkg = pm->packages.Get("strength").get();
   if (do_ionization) ion_pkg = pm->packages.Get("ionization").get();
 
@@ -205,6 +208,11 @@ TaskCollection RiotDriver::RiotStepTasks() {
     const Real gam1 = integrator->gam1[stage - 1];
     const Real dt = integrator->dt;
     const Real stage_time = tm.time + integrator->c[stage - 1] * dt;
+
+    // solve for the gravitational potential at the start of each stage
+    if (do_self_gravity) {
+      SelfGravity::ComputePotential(tc, pmesh, stage_time);
+    }
 
     TaskRegion &tr = tc.AddRegion(num_partitions);
     for (int i = 0; i < num_partitions; i++) {
