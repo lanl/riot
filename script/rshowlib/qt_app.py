@@ -581,9 +581,7 @@ class ResultsViewerWidget(QWidget):
         panel_form.addRow(self.reverse_colormap)
         self.y_axis_label = QLineEdit()
         self.y_axis_label.setPlaceholderText("Automatic")
-        self.y_axis_label.editingFinished.connect(
-            lambda: self._panel_edited("y_label")
-        )
+        self.y_axis_label.editingFinished.connect(lambda: self._panel_edited("y_label"))
         panel_form.addRow("Y-axis label", self.y_axis_label)
         panel_layout.addLayout(panel_form)
         self.log_scale = QCheckBox("Log scale")
@@ -596,9 +594,7 @@ class ResultsViewerWidget(QWidget):
         panel_layout.addWidget(self.block_outlines)
         self.equal_aspect = QCheckBox("Equal aspect")
         self.equal_aspect.setChecked(True)
-        self.equal_aspect.toggled.connect(
-            lambda _enabled: self._panel_edited("aspect")
-        )
+        self.equal_aspect.toggled.connect(lambda _enabled: self._panel_edited("aspect"))
         panel_layout.addWidget(self.equal_aspect)
         limits_label = QLabel("Plot limits")
         limits_label.setObjectName("heading")
@@ -1485,9 +1481,7 @@ class ResultsViewerWidget(QWidget):
         if group == "aspect":
             return replace(target, equal_aspect=source.equal_aspect)
         if group == "lineout":
-            return replace(
-                target, as_lineout=source.as_lineout, lineout=source.lineout
-            )
+            return replace(target, as_lineout=source.as_lineout, lineout=source.lineout)
         if group == "reflection":
             return replace(target, reflection=source.reflection)
         names = {
@@ -1540,9 +1534,11 @@ class ResultsViewerWidget(QWidget):
                 )
                 item.setCheckState(
                     0,
-                    Qt.CheckState.Checked
-                    if spec.settings.hidden
-                    else Qt.CheckState.Unchecked,
+                    (
+                        Qt.CheckState.Checked
+                        if spec.settings.hidden
+                        else Qt.CheckState.Unchecked
+                    ),
                 )
                 item.setToolTip(0, "Hide this panel")
                 self.panels.addTopLevelItem(item)
@@ -1578,7 +1574,9 @@ class ResultsViewerWidget(QWidget):
         spec = self._panels[row]
         hidden = item.checkState(0) == Qt.CheckState.Checked
         if hidden != spec.settings.hidden:
-            self._panels[row] = replace(spec, settings=replace(spec.settings, hidden=hidden))
+            self._panels[row] = replace(
+                spec, settings=replace(spec.settings, hidden=hidden)
+            )
             self._render()
 
     def _selection_from_controls(self) -> Any:
@@ -1681,7 +1679,9 @@ class ResultsViewerWidget(QWidget):
 
     def _targets(self, group: Optional[str] = None) -> List[int]:
         """Panels a change should reach: the selected one, or all when applying to all."""
-        if self.apply_all.isChecked() and (group is None or group in self.COPYABLE_GROUPS):
+        if self.apply_all.isChecked() and (
+            group is None or group in self.COPYABLE_GROUPS
+        ):
             return list(range(len(self._panels)))
         return [self._current_panel]
 
@@ -1725,7 +1725,9 @@ class ResultsViewerWidget(QWidget):
                 if group != "limits_value":
                     settings = self._copy_group(group, source, settings)
             self._panels[index] = replace(other, settings=settings)
-        self._auto_ranges(panels=list(range(len(self._panels))), preserve_spatial_limits=True)
+        self._auto_ranges(
+            panels=list(range(len(self._panels))), preserve_spatial_limits=True
+        )
 
     @Slot()
     def _indices_edited(self) -> None:
@@ -1861,7 +1863,9 @@ class ResultsViewerWidget(QWidget):
         if self._updating or not self._lineout_capable or self._viewer is None:
             return
         self.lineout_timer.stop()
-        direction = self._rshow.LineoutDirection(str(self.lineout_direction.currentData()))
+        direction = self._rshow.LineoutDirection(
+            str(self.lineout_direction.currentData())
+        )
         state = self._viewer.lineout_state_for(self._rshow.LineoutSpec(direction, None))
         spec = self._panels[self._current_panel]
         self._panels[self._current_panel] = replace(
@@ -2011,7 +2015,8 @@ class ResultsViewerWidget(QWidget):
             for index in targets:
                 other = self._panels[index]
                 self._panels[index] = replace(
-                    other, settings=self._copy_group("logarithmic", source, other.settings)
+                    other,
+                    settings=self._copy_group("logarithmic", source, other.settings),
                 )
             if self._viewer is not None:
                 self._viewer.clear_locked_ranges()

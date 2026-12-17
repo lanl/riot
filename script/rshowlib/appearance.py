@@ -47,7 +47,14 @@ def available_colormaps() -> tuple[str, ...]:
         pass
     from matplotlib import colormaps
 
-    preferred = (DEFAULT_COLORMAP, "viridis", "plasma", "magma", "cividis", "gist_earth")
+    preferred = (
+        DEFAULT_COLORMAP,
+        "viridis",
+        "plasma",
+        "magma",
+        "cividis",
+        "gist_earth",
+    )
     registered = set(colormaps)
     leading = tuple(name for name in preferred if name in registered)
     remaining = tuple(sorted(registered - set(leading), key=str.casefold))

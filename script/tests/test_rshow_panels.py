@@ -69,7 +69,9 @@ class PerPanelRenderTests(unittest.TestCase):
         self.assertEqual(len(figure.texts), 1)
 
     def test_panels_mix_images_and_lineouts(self):
-        lineout = PanelSettings(as_lineout=True, lineout=LineoutSpec(LineoutDirection.X, 0.7))
+        lineout = PanelSettings(
+            as_lineout=True, lineout=LineoutSpec(LineoutDirection.X, 0.7)
+        )
         figure, result = render([PanelSpec(F), PanelSpec(F, lineout)])
         self.assertEqual(result.panel_count, 2)
         image, line = figure.axes
@@ -80,7 +82,12 @@ class PerPanelRenderTests(unittest.TestCase):
     def test_settings_are_applied_per_panel(self):
         panels = [
             PanelSpec(F, PanelSettings(colormap="plasma", logarithmic=True)),
-            PanelSpec(F, PanelSettings(colormap="gray", limits=AxisLimits(value_min=1, value_max=5))),
+            PanelSpec(
+                F,
+                PanelSettings(
+                    colormap="gray", limits=AxisLimits(value_min=1, value_max=5)
+                ),
+            ),
         ]
         figure, _ = render(panels)
         meshes = [axis.collections[0] for axis in figure.axes if axis.collections]
@@ -90,7 +97,10 @@ class PerPanelRenderTests(unittest.TestCase):
         self.assertEqual((meshes[1].norm.vmin, meshes[1].norm.vmax), (1, 5))
 
     def test_reflection_applies_only_to_its_panel(self):
-        panels = [PanelSpec(F, PanelSettings(reflection=Reflection(x_min=True))), PanelSpec(F)]
+        panels = [
+            PanelSpec(F, PanelSettings(reflection=Reflection(x_min=True))),
+            PanelSpec(F),
+        ]
         figure, _ = render(panels)
         images = [axis for axis in figure.axes if axis.collections]
         self.assertLess(min(images[0].dataLim.x0, images[0].get_xlim()[0]), 0.0)
@@ -101,7 +111,10 @@ class PerPanelRenderTests(unittest.TestCase):
         figure, _ = render(same)
         first, second = [axis for axis in figure.axes if axis.collections]
         self.assertIn(second, first.get_shared_x_axes().get_siblings(first))
-        different = [PanelSpec(F), PanelSpec(F, PanelSettings(limits=AxisLimits(x_min=1.0, x_max=2.0)))]
+        different = [
+            PanelSpec(F),
+            PanelSpec(F, PanelSettings(limits=AxisLimits(x_min=1.0, x_max=2.0))),
+        ]
         figure, _ = render(different)
         first, second = [axis for axis in figure.axes if axis.collections]
         self.assertNotIn(second, first.get_shared_x_axes().get_siblings(first))
@@ -139,7 +152,9 @@ class ViewerPanelTests(unittest.TestCase):
         ]
         viewer.set_panels(panels)
         request = viewer.plot_request()
-        self.assertEqual([panel.settings for panel in request.panels], [p.settings for p in panels])
+        self.assertEqual(
+            [panel.settings for panel in request.panels], [p.settings for p in panels]
+        )
         self.assertEqual(request.additional_panels, (F,))
         self.assertEqual(request.primary, F)
 
@@ -152,18 +167,25 @@ class ViewerPanelTests(unittest.TestCase):
 
     def test_lineouts_and_reflection_are_per_panel(self):
         viewer = self.make_viewer()
-        line = PanelSettings(as_lineout=True, lineout=LineoutSpec(LineoutDirection.X, 99.0))
+        line = PanelSettings(
+            as_lineout=True, lineout=LineoutSpec(LineoutDirection.X, 99.0)
+        )
         viewer.set_panels([PanelSpec(F), PanelSpec(F, line)])
         request = viewer.plot_request()
         self.assertFalse(request.panels[0].settings.as_lineout)
         self.assertEqual(request.panels[1].settings.lineout.position, 2.0)  # clamped
-        viewer.set_panel_settings(0, replace(request.panels[0].settings, reflection=Reflection(x_min=True)))
+        viewer.set_panel_settings(
+            0, replace(request.panels[0].settings, reflection=Reflection(x_min=True))
+        )
         self.assertFalse(viewer.panels[1].settings.reflection.any)
 
     def test_ranges_follow_the_panel_that_asks(self):
         viewer = self.make_viewer()
         viewer.set_panels(
-            [PanelSpec(F, PanelSettings(reflection=Reflection(x_min=True))), PanelSpec(F)]
+            [
+                PanelSpec(F, PanelSettings(reflection=Reflection(x_min=True))),
+                PanelSpec(F),
+            ]
         )
         reflected = viewer.suggested_ranges(panel=0).limits
         plain = viewer.suggested_ranges(panel=1).limits

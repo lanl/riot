@@ -57,4 +57,6 @@ def bounded_formatter_like(formatter):
     """Return a bounded replacement for a plain ``ScalarFormatter`` (else ``None``)."""
     if type(formatter) is not ScalarFormatter:
         return None
-    return BoundedScalarFormatter(useOffset=formatter.get_useOffset(), useMathText=formatter.get_useMathText())
+    return BoundedScalarFormatter(
+        useOffset=formatter.get_useOffset(), useMathText=formatter.get_useMathText()
+    )

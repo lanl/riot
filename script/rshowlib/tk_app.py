@@ -363,7 +363,9 @@ class PhdfPlotGui(tk.Tk):
 
         outer, outer_row = panel, row
         panels_frame = ttk.LabelFrame(outer, text="Panels", padding=4)
-        panels_frame.grid(row=outer_row, column=0, columnspan=2, sticky="ew", pady=(8, 2))
+        panels_frame.grid(
+            row=outer_row, column=0, columnspan=2, sticky="ew", pady=(8, 2)
+        )
         panels_frame.columnconfigure((0, 1, 2), weight=1)
         self.panel_rows_frame = ttk.Frame(panels_frame)
         self.panel_rows_frame.grid(row=0, column=0, columnspan=3, sticky="ew")
@@ -382,7 +384,9 @@ class PhdfPlotGui(tk.Tk):
         outer_row += 1
 
         selected_frame = ttk.LabelFrame(outer, text="Selected panel", padding=4)
-        selected_frame.grid(row=outer_row, column=0, columnspan=2, sticky="ew", pady=(8, 2))
+        selected_frame.grid(
+            row=outer_row, column=0, columnspan=2, sticky="ew", pady=(8, 2)
+        )
         selected_frame.columnconfigure(1, weight=1)
         panel, row = selected_frame, 0
         ttk.Checkbutton(
@@ -429,7 +433,9 @@ class PhdfPlotGui(tk.Tk):
         checks = ttk.Frame(panel)
         checks.grid(row=row, column=0, columnspan=2, sticky="w", pady=4)
         ttk.Checkbutton(
-            checks, text="Reverse colormap", variable=self.cmap_reverse,
+            checks,
+            text="Reverse colormap",
+            variable=self.cmap_reverse,
             command=self._colormap_changed,
         ).pack(anchor="w")
         ttk.Checkbutton(
@@ -439,7 +445,9 @@ class PhdfPlotGui(tk.Tk):
             checks, text="Block outlines", variable=self.mesh_var, command=self.plot
         ).pack(anchor="w")
         ttk.Checkbutton(
-            checks, text="Equal aspect", variable=self.equal_aspect_var,
+            checks,
+            text="Equal aspect",
+            variable=self.equal_aspect_var,
             command=self.plot,
         ).pack(anchor="w")
         row += 1
@@ -533,8 +541,12 @@ class PhdfPlotGui(tk.Tk):
         )
 
         outer_row += 1
-        global_frame = ttk.LabelFrame(outer, text="Global settings (all panels)", padding=4)
-        global_frame.grid(row=outer_row, column=0, columnspan=2, sticky="ew", pady=(8, 2))
+        global_frame = ttk.LabelFrame(
+            outer, text="Global settings (all panels)", padding=4
+        )
+        global_frame.grid(
+            row=outer_row, column=0, columnspan=2, sticky="ew", pady=(8, 2)
+        )
         global_frame.columnconfigure(1, weight=1)
         panel, row = global_frame, 0
         ttk.Label(panel, text="Theme").grid(row=row, column=0, sticky="w")
@@ -598,12 +610,16 @@ class PhdfPlotGui(tk.Tk):
         checks = ttk.Frame(panel)
         checks.grid(row=row, column=0, columnspan=2, sticky="w", pady=4)
         ttk.Checkbutton(
-            checks, text="Auto-scale plot styling", variable=self.auto_style_var,
+            checks,
+            text="Auto-scale plot styling",
+            variable=self.auto_style_var,
             command=self._replot_fresh,
         ).pack(anchor="w")
         ttk.Checkbutton(
-            checks, text="Lock value scale across dumps",
-            variable=self.lock_colorscale_var, command=self._lock_toggled,
+            checks,
+            text="Lock value scale across dumps",
+            variable=self.lock_colorscale_var,
+            command=self._lock_toggled,
         ).pack(anchor="w")
         ttk.Button(
             checks, text="Find ranges over series", command=self._find_series_ranges
@@ -611,11 +627,15 @@ class PhdfPlotGui(tk.Tk):
         self.series_ranges_label = ttk.Label(checks, text="", wraplength=260)
         self.series_ranges_label.pack(anchor="w")
         ttk.Checkbutton(
-            checks, text="Fast AMR rendering", variable=self.fast_render_var,
+            checks,
+            text="Fast AMR rendering",
+            variable=self.fast_render_var,
             command=self.plot,
         ).pack(anchor="w")
         ttk.Checkbutton(
-            checks, text="Show info in figure title", variable=self.figure_title_var,
+            checks,
+            text="Show info in figure title",
+            variable=self.figure_title_var,
             command=self._replot_fresh,
         ).pack(anchor="w")
         row += 1
@@ -744,7 +764,6 @@ class PhdfPlotGui(tk.Tk):
             self.scene_reset_button,
         )
         row += 1
-
 
         panel, row = outer, outer_row + 1
         ttk.Button(panel, text="Plot", command=self._replot_fresh).grid(
@@ -1396,15 +1415,11 @@ class PhdfPlotGui(tk.Tk):
         panels = list(self.viewer.panels)
         if self._panels:
             # Keep our settings; the viewer only reports which panels survived.
-            panels = [
-                PanelSpec(panel.selection, panel.settings) for panel in panels
-            ]
+            panels = [PanelSpec(panel.selection, panel.settings) for panel in panels]
         else:
             # First dump: seed the default panel from the restored preferences.
             first = panels[0]
-            panels[0] = PanelSpec(
-                first.selection, self._read_settings(first.settings)
-            )
+            panels[0] = PanelSpec(first.selection, self._read_settings(first.settings))
         self._panels = panels
         self._sel = min(self._sel, len(panels) - 1)
         self._refresh_panel_list()
@@ -1518,7 +1533,9 @@ class PhdfPlotGui(tk.Tk):
         if not self._panels:
             return
         old = self._panels[self._sel]
-        selection = self._field_selection(self.variable_var.get(), self.indices_var.get())
+        selection = self._field_selection(
+            self.variable_var.get(), self.indices_var.get()
+        )
         new = self._read_settings(old.settings)
         self._panels[self._sel] = PanelSpec(selection, new)
         if not self.apply_all_var.get():
@@ -1845,7 +1862,9 @@ class PhdfPlotGui(tk.Tk):
         except Exception:
             self.indices_var.set(",".join("0" for _ in range(count)))
 
-    def auto_ranges(self, redraw=True, preserve_spatial=False, all_panels=False) -> None:
+    def auto_ranges(
+        self, redraw=True, preserve_spatial=False, all_panels=False
+    ) -> None:
         """Fill in automatic ranges for the selected panel (or every panel)."""
         try:
             self._sync_viewer()
@@ -1853,7 +1872,9 @@ class PhdfPlotGui(tk.Tk):
             for index in indices:
                 panel = self._panels[index]
                 ranges = self.viewer.suggested_ranges(
-                    panel.selection, preserve_spatial_limits=preserve_spatial, panel=index
+                    panel.selection,
+                    preserve_spatial_limits=preserve_spatial,
+                    panel=index,
                 )
                 if index == self._sel:
                     self._apply_suggested_ranges(ranges)

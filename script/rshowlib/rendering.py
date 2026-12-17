@@ -362,10 +362,12 @@ class RshowRenderer:
             self._grid_panel_aspect = (
                 1.0
                 if scene_mode
-                else None
-                if first_image is None
-                else self._panel_aspect(
-                    panel_datasets[first_image][0], visible[first_image]
+                else (
+                    None
+                    if first_image is None
+                    else self._panel_aspect(
+                        panel_datasets[first_image][0], visible[first_image]
+                    )
                 )
             )
             axis_count = sum(
@@ -439,7 +441,11 @@ class RshowRenderer:
                 tuple(axes),
                 tuple(colorbars),
                 title_artist,
-                dimension if first_image is not None or scene_mode else PlotDimension.ONE_D,
+                (
+                    dimension
+                    if first_image is not None or scene_mode
+                    else PlotDimension.ONE_D
+                ),
             )
             if self._customizer is not None:
                 try:
@@ -476,7 +482,9 @@ class RshowRenderer:
         )
         line = lineout or dimension is PlotDimension.ONE_D
         panels = []
-        for index, selection in enumerate((request.primary, *request.additional_panels)):
+        for index, selection in enumerate(
+            (request.primary, *request.additional_panels)
+        ):
             limits = request.limits
             if index:
                 # Value limits belong to the primary panel; a line's y range is its own.
@@ -1015,9 +1023,7 @@ class RshowRenderer:
                 for block in candidate["blocks"]
             )
             if line:
-                self._draw_line(
-                    axis, request, spec, group_blocks, context, second_run
-                )
+                self._draw_line(axis, request, spec, group_blocks, context, second_run)
             else:
                 row, column = divmod(len(axes) - 1, columns)
                 colorbar = self._draw_image(
@@ -1097,8 +1103,7 @@ class RshowRenderer:
                 axis.tick_params(labelleft=False)
             else:
                 axis.set_ylabel(
-                    custom
-                    or self._axis_labels(spec["dataset"], spec["selection"])[1]
+                    custom or self._axis_labels(spec["dataset"], spec["selection"])[1]
                 )
 
     def _draw_line(self, axis, request, spec, group_blocks, context, second_run):
@@ -1203,7 +1208,9 @@ class RshowRenderer:
         validate_limits(low, high, logarithmic)
         axis.set_ylim(low, high)
 
-    def _draw_image(self, figure, axis, request, spec, group_blocks, context, comparing):
+    def _draw_image(
+        self, figure, axis, request, spec, group_blocks, context, comparing
+    ):
         settings = spec["settings"]
         selection = spec["selection"]
         blocks = spec["blocks"]
@@ -1314,9 +1321,7 @@ class RshowRenderer:
                 for _scene_slice, _slice_selection, blocks in candidate_groups
                 for block in blocks
             )
-            norm = self._norm(
-                group_blocks, request, spec["settings"], spec["locked"]
-            )
+            norm = self._norm(group_blocks, request, spec["settings"], spec["locked"])
             mappable = mpl.cm.ScalarMappable(norm=norm, cmap=context.colormap)
             scene_vertices = []
             scene_colors = []

@@ -174,7 +174,9 @@ class RshowViewer:
             return None
         low, high, step = lineout_bounds(self.dataset, spec.direction)
         position = spec.position
-        position = 0.5 * (low + high) if position is None else min(max(position, low), high)
+        position = (
+            0.5 * (low + high) if position is None else min(max(position, low), high)
+        )
         return LineoutState(replace(spec, position=position), low, high, step)
 
     @property
@@ -566,9 +568,11 @@ class RshowViewer:
             self._panel_settings = tuple(
                 replace(
                     settings,
-                    limits=limits
-                    if index == 0
-                    else replace(limits, value_min=None, value_max=None),
+                    limits=(
+                        limits
+                        if index == 0
+                        else replace(limits, value_min=None, value_max=None)
+                    ),
                 )
                 for index, settings in enumerate(self._panel_settings)
             )
@@ -627,9 +631,7 @@ class RshowViewer:
                     continue
                 for index, panel in enumerate(panels):
                     try:
-                        limits = self._series_limits(
-                            reader.dataset, extra, panel
-                        )
+                        limits = self._series_limits(reader.dataset, extra, panel)
                     except Exception:
                         continue
                     found[index] = (
@@ -658,9 +660,11 @@ class RshowViewer:
         settings = panel.settings
         selection = replace(
             panel.selection,
-            slice_spec=self.slice_state.spec
-            if self.dump_info.dimension is PlotDimension.THREE_D
-            else None,
+            slice_spec=(
+                self.slice_state.spec
+                if self.dump_info.dimension is PlotDimension.THREE_D
+                else None
+            ),
         )
         datasets = (dataset, *extra)
         if self._panel_lineout(settings):
@@ -708,16 +712,20 @@ class RshowViewer:
     ):
         """Automatic ranges for ``selection`` as shown by panel ``panel``."""
         selected = self._require_selection(selection)
-        settings = self._panel_settings[min(max(panel, 0), len(self._panel_settings) - 1)]
+        settings = self._panel_settings[
+            min(max(panel, 0), len(self._panel_settings) - 1)
+        ]
         lineout = self._panel_lineout(settings)
         ranges = suggest_ranges(
             self._view(self.dataset, settings),
             selected,
             settings.logarithmic,
             self._style.log_floor,
-            (self._view(self.comparison_dataset, settings),)
-            if self.comparison_active
-            else (),
+            (
+                (self._view(self.comparison_dataset, settings),)
+                if self.comparison_active
+                else ()
+            ),
         )
         limits = ranges.limits
         if (
@@ -1085,9 +1093,11 @@ class RshowViewer:
             self._lineout_spec = state.spec
         # Each panel's lineout must stay inside the (possibly new) domain.
         self._panel_settings = tuple(
-            replace(settings, lineout=self.lineout_state_for(settings.lineout).spec)
-            if self.lineout_state_for(settings.lineout) is not None
-            else settings
+            (
+                replace(settings, lineout=self.lineout_state_for(settings.lineout).spec)
+                if self.lineout_state_for(settings.lineout) is not None
+                else settings
+            )
             for settings in self._panel_settings
         )
 
