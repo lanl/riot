@@ -230,7 +230,15 @@ EquilibrateElectronIons(BulkIons, const RiotEOS::EOS_Array_t &ion_eos,
   // change, since internal energy is conserved. ions will be updated in FillDerived.
   v(b, ccbulk::temperature(), k, j, i) = tion1;
   v(b, ccbulk::electron_temperature(), k, j, i) = tele1;
-  v(b, ccbulk::electron_internal_energy(), k, j, i) += rhocve_sum * (tele1 - tele0);
+  // The electron energy at the new temperature, which keeps it within the EOS
+  Real ue1 = 0.0;
+  for (int m = 0; m < nmat; m++) {
+    const Real rhobar = v(b, ccmat::rho(m), k, j, i);
+    if (rhobar > 0.0)
+      ue1 += rhobar * electron_eos(eos_map[m]).InternalEnergyFromDensityTemperature(
+                          v(b, cm::rho(m), k, j, i), tele1, lambda[m]);
+  }
+  v(b, ccbulk::electron_internal_energy(), k, j, i) = ue1;
 }
 
 // relaxation mode (Closure::RelaxationMode): the ions of each material exchange with the

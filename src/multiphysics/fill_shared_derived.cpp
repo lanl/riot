@@ -296,6 +296,28 @@ void PostCommsFillDerived(MeshData<Real> *md) {
       // Resets bulk pressure and energy to totals, rather than ion-only
       Ionization::ConvertEnergyPressureBulkIon<Ionization::ToTotal>(idx_range, v, b);
 
+      // E_m holds the electron shares, which must sum to u_e. The residual of the
+      // electron temperature goes to the materials by mass.
+      if (!ion_energies) {
+        RiotLoop::inner(idx_range, [&](const auto kji) {
+          const auto [k, j, i] = idx_range.GetKJI(kji);
+          Real usum = 0.0;
+          for (int n = 0; n < nmat; ++n)
+            usum += v(b, ccmat::electron_internal_energy(n), k, j, i);
+          const Real de = (pv(ccbulk::electron_internal_energy(), kji) - usum) /
+                          pv(ccbulk::rho(), kji);
+          for (int n = 0; n < nmat; ++n) {
+            if (!(v(b, ccmat::rho(n), k, j, i) > 0.0)) continue;
+            v(b, ccmat::electron_internal_energy(n), k, j, i) +=
+                v(b, ccmat::rho(n), k, j, i) * de;
+            v(b, cm::electron_sie(n), k, j, i) += de;
+            v(b, cm::electron_internal_energy(n), k, j, i) =
+                v(b, cm::rho(n), k, j, i) * v(b, cm::electron_sie(n), k, j, i);
+          }
+        });
+        idx_range.TeamBarrier();
+      }
+
       // Set per-material internal energy by volume to be total, unless the electrons
       // belong to the cell and E_m holds the ion energy alone
       for (int n = 0; n < nmat && !ion_energies; ++n) {

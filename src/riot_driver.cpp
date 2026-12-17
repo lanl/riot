@@ -111,7 +111,6 @@ RiotDriver::RiotDriver(ParameterInput *pin, ApplicationInput *app_in, Mesh *pm)
   plugins.DriverParams(pin, app_in, pm);
 
   sparse_dealloc = riot_pkg->Param<bool>("sparse_dealloc");
-  use_general_pte = (do_hydro) ? mat_pkg->Param<bool>("use_general_pte") : false;
   do_mhd = (do_hydro) ? hydro_pkg->Param<bool>("do_mhd") : false;
   do_explicit_resistivity = riot_pkg->Param<bool>("do_resistivity") &&
                             !pm->packages.Get("resistivity")->Param<bool>("implicit");
@@ -452,9 +451,6 @@ TaskCollection RiotDriver::RiotStepTasks() {
       if (Closure::RelaxationMode(pmesh)) {
         ready = tl.AddTask(ready, Closure::Relax, mu0.get(),
                            Closure::MakeStage(*integrator, stage));
-      } else if (use_general_pte) {
-        // Keep the advected guesses, repairing any newly active materials.
-        ready = tl.AddTask(ready, Hydro::GuessCellVolumeFractions, mu0.get());
       }
       auto int_derived =
           tl.AddTask(ready, Multiphysics::FillInteriorDerived<false>, mu0.get());

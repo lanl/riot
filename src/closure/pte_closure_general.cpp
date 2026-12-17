@@ -123,9 +123,8 @@ void Closure::ApplyMixedCellClosure(MeshData<Real> *md) {
           const Real ccbulk_rho = pv(ccbulk::rho(), kji);
           for (int m = 0; m < nmat; m++) {
             const Real ccmat_rho = v(b, ccmat::rho(m), k, j, i);
-            if (ccmat_rho > mfrac_thr * ccbulk_rho) {
-              const Real ccmat_vfrac = v(b, ccmat::volume_fraction(m), k, j, i);
-              PARTHENON_REQUIRE(ccmat_vfrac > 0.0, "Negative vfrac in PTE setup");
+            const Real ccmat_vfrac = v(b, ccmat::volume_fraction(m), k, j, i);
+            if (ccmat_rho > mfrac_thr * ccbulk_rho && ccmat_vfrac > 0.0) {
 
               active_mat[m] = true;
               pte2slice[nmat_cell] = m;

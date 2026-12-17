@@ -209,7 +209,6 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin);
 TaskStatus CalculateStrainRate(MeshData<Real> *state, bool do_plasma_viscosity);
 TaskStatus CalculateGeometricSource(MeshData<Real> *state, MeshData<Real> *src);
 TaskStatus CalculateFluxes(MeshData<Real> *rc);
-TaskStatus GuessCellVolumeFractions(MeshData<Real> *rc);
 AmrTag CheckRefinement(MeshBlockData<Real> *rc);
 TaskStatus CalculateMaxSignalSpeed(MeshData<Real> *state);
 Real EstimateTimestepMesh(MeshData<Real> *rc);
