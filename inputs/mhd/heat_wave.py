@@ -23,15 +23,20 @@
 # held at rest, and runs until x_f has grown by --growth, in --nsteps equal steps.
 # The conduction is the electron conduction of the generalized Ohm's law, without the
 # resistivity or MHD. --iterations sets generalized_ohm/electron_conduction_iterations, 1
-# for the linearized step, --newton generalized_ohm/electron_conduction_newton, and
-# --flux_limit F the heat flux limiter, which bounds the flux by F T^(3/2). --model
-# constant takes kappa = 1 instead, and --ionization the linearized electron conduction
-# of the ionization package, with the constant kappa.
+# for the linearized step, --newton generalized_ohm/electron_conduction_newton, --tol and
+# --rtol its tolerances on the change and the residual, and --flux_limit F the heat flux
+# limiter, which bounds the flux by F T^(3/2). --model constant takes kappa = 1 instead,
+# and --ionization the linearized electron conduction of the ionization package, with the
+# constant kappa. --cosine replaces the wave by the decay of T = 1 + A cos(pi x) at kappa
+# = 1, A (1 + pi^2 dt)^(-n) after n backward Euler steps of the continuous operator, over
+# --tlim. --smr X refines |x| < X once, with blocks of an eighth of the mesh.
 
 import argparse
 import numpy as np
 
 N = 2.5
+# Amplitude of the cosine
+AMPLITUDE = 0.1
 
 
 def start_time(xf0, n=N):
@@ -44,6 +49,13 @@ def solution(x, t, xf0, tfloor, n=N):
     xf = xf0 * (t / start_time(xf0, n)) ** (1.0 / (n + 2.0))
     tc = (n * xf**2 / (2.0 * (n + 2.0) * t)) ** (1.0 / n)
     return np.maximum(tc * np.maximum(1.0 - (x / xf) ** 2, 0.0) ** (1.0 / n), tfloor)
+
+
+def cosine_solution(x, t, dt):
+    """The cosine after the steps of dt to t, of the continuous operator"""
+    return 1.0 + AMPLITUDE * np.cos(np.pi * x) * (1.0 + np.pi**2 * dt) ** (
+        -round(t / dt)
+    )
 
 
 def free_streaming_scale():
@@ -69,14 +81,19 @@ def make_input():
         "--ionization", action="store_true", help="Ionization package conduction"
     )
     parser.add_argument("--tol", type=float, default=1.0e-8, help="Nonlinear tolerance")
+    parser.add_argument("--rtol", type=float, default=0.0, help="Residual tolerance")
     parser.add_argument("--newton", action="store_true", help="Newton Jacobian")
     parser.add_argument(
         "--flux_limit", type=float, default=0.0, help="Flux bound F, 0 for none"
     )
+    parser.add_argument("--cosine", action="store_true", help="Decay of a cosine")
+    parser.add_argument("--tlim", type=float, default=0.05, help="End of the cosine")
+    parser.add_argument("--smr", type=float, default=0.0, help="Refine |x| < X")
     args = parser.parse_args()
 
     t0 = start_time(args.xf0)
-    tlim = t0 * (args.growth ** (N + 2.0) - 1.0)
+    tlim = args.tlim if args.cosine else t0 * (args.growth ** (N + 2.0) - 1.0)
+    model = "constant" if args.cosine else args.model
 
     riot.input("riot", problem="region_pgen")
     riot.input("parthenon/job", problem_id="heat_wave")
@@ -101,10 +118,17 @@ def make_input():
         dt_force=tlim / args.nsteps,
     )
 
+    smr = {}
+    if args.smr > 0.0:
+        smr = dict(refinement="static", numlevel=2)
+        riot.input(
+            "parthenon/static_refinement0", x1min=-args.smr, x1max=args.smr, level=1
+        )
     riot.input(
         "parthenon/mesh",
         nghost=2,
         multigrid=True,
+        **smr,
         nx1=args.nx,
         x1min=-1.0,
         x1max=1.0,
@@ -121,7 +145,8 @@ def make_input():
         ix3_bc="periodic",
         ox3_bc="periodic",
     )
-    riot.input("parthenon/meshblock", nx1=args.nx // 2, nx2=1, nx3=1)
+    nblock = args.nx // 8 if args.smr > 0.0 else args.nx // 2
+    riot.input("parthenon/meshblock", nx1=nblock, nx2=1, nx3=1)
 
     riot.input("material0", eos="eos", electron_eos="eos")
     riot.input(
@@ -167,12 +192,13 @@ def make_input():
             "generalized_ohm",
             resistivity=False,
             electron_conduction=True,
-            electron_conductivity_model=args.model,
+            electron_conductivity_model=model,
             electron_conductivity=1.0,
             electron_conductivity_temperature=1.0,
             electron_conductivity_exponent=N,
             electron_conduction_iterations=args.iterations,
             electron_conduction_tolerance=args.tol,
+            electron_conduction_residual_tolerance=args.rtol,
             electron_conduction_newton=args.newton,
             electron_flux_limiter=args.flux_limit / free_streaming_scale(),
             fractional_change_scale=1.0e10,
@@ -183,7 +209,13 @@ def make_input():
     riot.input(
         "region0", name="heat_wave", mask_type="background", matid=0, file=__file__
     )
-    riot.input("heat_wave/params", t0=t0, xf0=args.xf0, tfloor=args.tfloor)
+    riot.input(
+        "heat_wave/params",
+        t0=t0,
+        xf0=args.xf0,
+        tfloor=args.tfloor,
+        cosine=args.cosine,
+    )
 
 
 class heat_wave:
@@ -194,7 +226,10 @@ class heat_wave:
         temp[:] = 1.0
 
     def c_c_bulk_electron_temperature(self, pos, temp):
-        temp[:] = solution(pos[:, self.x], self.t0, self.xf0, self.tfloor)
+        if self.cosine:
+            temp[:] = cosine_solution(pos[:, self.x], 0.0, 1.0)
+        else:
+            temp[:] = solution(pos[:, self.x], self.t0, self.xf0, self.tfloor)
 
     def c_c_bulk_velocity(self, pos, vel):
         vel[:] = 0.0

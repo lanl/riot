@@ -218,10 +218,12 @@ the multigrid preconditioner keeps the lagged-coefficient operator), and
 otherwise the lagged-coefficient (Picard) Jacobian. An update that would lower
 :math:`T_e` by more than 90% is applied as :math:`T_e\,e^{\delta/T_e}`. The
 iterations stop when :math:`\sum|\delta|/\sum T_e` falls below
-``electron_conduction_tolerance``, otherwise the step continues with a
-warning. The energies are updated by the divergence of the heat flux at the
-final iterate, so the step conserves energy to round-off whether or not it
-converged. The solver is BiCGSTAB preconditioned by geometric multigrid
+``electron_conduction_tolerance`` or the RMS over the cells of the residual of
+the iterate relative to :math:`\rho c_{ve} T_e` falls below
+``electron_conduction_residual_tolerance`` (default ``0``, off), otherwise the
+step continues with a warning. The energies are updated by the divergence of
+the heat flux at the final iterate, so the step conserves energy to round-off
+whether or not it converged. The solver is BiCGSTAB preconditioned by geometric multigrid
 (``parthenon/mesh/multigrid = true`` is required), with its options in the
 ``<generalized_ohm/conduction_solver_params>`` block.
 
@@ -543,6 +545,10 @@ Input Parameters
      - Real
      - ``1e-8``
      - Tolerance on :math:`\sum|\delta T_e|/\sum T_e` of the iterations.
+   * - electron_conduction_residual_tolerance
+     - Real
+     - ``0``
+     - Tolerance on the RMS relative residual of the iterations; 0 for none.
    * - electron_conduction_newton
      - bool
      - ``true``

@@ -23,10 +23,15 @@
 # iterations converge (the energies are updated by the divergence of the heat flux). The
 # iterations of each step, from the history, are bounded, and the error decreases with
 # the step. With the Newton Jacobian (electron_conduction_newton) the step must converge
-# to the same solution in fewer iterations. With the heat flux limiter, a large f must
-# reproduce the unlimited step, and in a single limited step the flux through each face,
-# from the energy change, must be the flux of the final temperature with the cell limiter
-# of the initial temperature, about f n_e k_B T_e v_te at most.
+# to the same solution in fewer iterations, as it must when it stops on the residual
+# (electron_conduction_residual_tolerance) alone. With the heat flux limiter, a large f
+# must reproduce the unlimited step, and in a single limited step the flux through each
+# face, from the energy change, must be the flux of the final temperature with the cell
+# limiter of the initial temperature, about f n_e k_B T_e v_te at most. With a level of
+# static refinement the decay of a cosine of constant kappa, whose gradient peaks at the
+# fine-coarse boundaries, must be more accurate than without it, which needs the ghosts of
+# the boundaries to interpolate T_e linearly, and the Newton step must track the wave
+# across the boundaries.
 
 # Modules
 import logging
@@ -42,7 +47,7 @@ sys.path.insert(
 from phdf import phdf
 
 sys.path[:0] = [riot.riot_input_path, riot.singularity_path, "../inputs/mhd"]
-from heat_wave import solution, start_time
+from heat_wave import cosine_solution, solution, start_time
 
 logger = logging.getLogger("riot" + __name__[7:])  # set logger name
 
@@ -53,6 +58,9 @@ TFLOOR = 1.0e-3
 # the unlimited flux peaks at 1.5
 FLUX_LIMIT = 0.3
 LIMITED = ["--nsteps", "1", "--growth", "1.2", "--flux_limit", str(FLUX_LIMIT)]
+# The cosine, in 10 steps of dt = 0.005 on 64 cells
+COSINE = ["--iterations", "60", "--cosine", "--nx", "64"]
+COSINE_DT = 0.005
 # (problem_id, generator arguments)
 RUNS = [
     ("heat_wave_one", ["--iterations", "1"]),
@@ -62,14 +70,27 @@ RUNS = [
     ("heat_wave_20", ["--iterations", "60", "--nsteps", "20"]),
     ("heat_wave_loose", ["--iterations", "3", "--tol", "1.0e-2"]),
     ("heat_wave_newton", ["--iterations", "60", "--newton"]),
+    (
+        "heat_wave_residual",
+        ["--iterations", "60", "--newton", "--tol", "0", "--rtol", "1e-10"],
+    ),
     ("heat_wave_nolimit", ["--iterations", "60", "--flux_limit", "1.0e30"]),
     ("heat_wave_limited", ["--iterations", "60"] + LIMITED),
     ("heat_wave_limited_newton", ["--iterations", "60", "--newton"] + LIMITED),
+    ("heat_wave_smr", ["--iterations", "60", "--newton", "--smr", "0.25"]),
+    ("heat_wave_cosine", COSINE),
+    ("heat_wave_cosine_smr", COSINE + ["--smr", "0.5"]),
 ]
 # Max L1 error of the converged runs over the L1 norm of the solution, measured 0.0246
 # (10 steps) and 0.0140 (20 steps), and min of the linearized run (one iteration),
 # measured 0.309
-MAX_L1 = {"heat_wave": 0.03, "heat_wave_20": 0.017, "heat_wave_newton": 0.03}
+MAX_L1 = {
+    "heat_wave": 0.03,
+    "heat_wave_20": 0.017,
+    "heat_wave_newton": 0.03,
+    "heat_wave_residual": 0.03,
+    "heat_wave_smr": 0.03,
+}
 MIN_L1_LINEAR = 0.2
 # Max |T_constant - T_ionization| / T_c of the linearized steps of constant kappa
 # (measured 1.1e-14)
@@ -83,11 +104,16 @@ MAX_ITERS = {
     "heat_wave": 40,
     "heat_wave_20": 35,
     "heat_wave_newton": 14,
+    "heat_wave_residual": 14,
     "heat_wave_limited": 14,
     "heat_wave_limited_newton": 6,
+    "heat_wave_smr": 14,
 }
 # Max |T_newton - T_picard| / T_c, the two converged to the tolerance, measured 7.4e-9
 MAX_NEWTON_DIFF = 1.0e-7
+# Max |T_residual - T_newton| / T_c, the first converged on the residual alone to 1e-10,
+# in one iteration more, measured 1.1e-8
+MAX_RESIDUAL_DIFF = 1.0e-7
 # Max |T_nolimit - T| / T_c at f = 1e30, measured 0
 MAX_NOLIMIT_DIFF = 1.0e-12
 # Max |q - q_limited| / max |q| of the flux through the faces in the limited step, q from
@@ -99,6 +125,11 @@ MAX_LIMIT_ERR = 5.0e-6
 MAX_BOUND = 1.1
 # Min max |q_SH| / max |q| of the limited step, so the limiter acts, measured 8.7
 MIN_LIMITING = 4.0
+# Max L1 error of the cosine on the uniform cells, measured 2.97e-5, and max L1 error
+# with the refinement over that, measured 0.52, 1.93 with the coarse T_e in the ghosts of
+# the fine-coarse boundaries and 31 with their face fluxes rescaled for it
+MAX_COSINE_L1 = 4.0e-5
+MAX_COSINE_SMR_RATIO = 0.75
 
 
 def run_one(problem_id, generator_args):
@@ -184,11 +215,13 @@ def analyze():
     logger.debug("Analyzing test " + __name__)
     analyze_status = True
     final = {}
+    cosine = {}
     for problem_id, args in RUNS:
         base = "build/src/" + problem_id + ".out1."
         data0 = phdf(base + "00000.phdf")
         data = phdf(base + "final.phdf")
         x = data.x.ravel()
+        dx = np.diff(data.xf, axis=1).ravel()
         temp = data.Get("c.c.bulk.electron_temperature").ravel()
         final[problem_id] = temp
         if np.isnan(temp).any():
@@ -196,27 +229,30 @@ def analyze():
             analyze_status = False
             continue
 
-        # Uniform cells, so the totals are the sums over the cells. The ionization step
-        # updates the energies by rho c_ve delta, conservative only to the solver
-        # tolerance (measured 3e-13).
+        # The ionization step updates the energies by rho c_ve delta, conservative only
+        # to the solver tolerance (measured 3e-13).
         checked = ["electron_internal_energy", "total_material_energy"]
         for var in [] if problem_id == "heat_wave_ionization" else checked:
-            e0 = data0.Get("c.c.bulk." + var).sum()
-            de = abs(data.Get("c.c.bulk." + var).sum() - e0) / e0
+            e0 = (data0.Get("c.c.bulk." + var).ravel() * dx).sum()
+            de = abs((data.Get("c.c.bulk." + var).ravel() * dx).sum() - e0) / e0
             logger.debug("{0}: {1} change {2:g}".format(problem_id, var, de))
             if not de <= MAX_ENERGY_ERR:
                 logger.warning("{0}: {1} changed by {2:g}".format(problem_id, var, de))
                 analyze_status = False
 
+        if "cosine" in problem_id:
+            exact = cosine_solution(x, data.Time, COSINE_DT)
+            cosine[problem_id] = (np.abs(temp - exact) * dx).sum()
+            logger.debug("{0}: L1 error {1:g}".format(problem_id, cosine[problem_id]))
+            continue
         exact = solution(x, start_time(XF0) + data.Time, XF0, TFLOOR)
-        l1 = np.abs(temp - exact).sum() / exact.sum()
+        l1 = (np.abs(temp - exact) * dx).sum() / (exact * dx).sum()
         logger.debug(
             "{0}: L1 error {1:g}, front {2:g} (exact {3:g})".format(
                 problem_id, l1, front(x, temp), front(x, exact)
             )
         )
         if problem_id in MAX_L1:
-            dx = x[1] - x[0]
             if not l1 <= MAX_L1[problem_id]:
                 logger.warning(
                     "{0}: L1 error {1:g} > {2:g}".format(
@@ -224,7 +260,7 @@ def analyze():
                     )
                 )
                 analyze_status = False
-            if not abs(front(x, temp) - front(x, exact)) <= 1.01 * dx:
+            if not abs(front(x, temp) - front(x, exact)) <= 1.01 * dx.max():
                 logger.warning(
                     "{0}: front {1:g}, exact {2:g}".format(
                         problem_id, front(x, temp), front(x, exact)
@@ -254,6 +290,17 @@ def analyze():
                 )
                 analyze_status = False
 
+    l1, l1_smr = cosine["heat_wave_cosine"], cosine["heat_wave_cosine_smr"]
+    if not l1 <= MAX_COSINE_L1:
+        logger.warning("Cosine L1 error {0:g} > {1:g}".format(l1, MAX_COSINE_L1))
+        analyze_status = False
+    if not l1_smr <= MAX_COSINE_SMR_RATIO * l1:
+        logger.warning(
+            "Cosine L1 error {0:g} with the refinement, over {1:g} times {2:g} "
+            "without".format(l1_smr, MAX_COSINE_SMR_RATIO, l1)
+        )
+        analyze_status = False
+
     diff = np.abs(final["heat_wave_constant"] - final["heat_wave_ionization"]).max()
     logger.debug("One iteration - ionization linearized step {0:g}".format(diff))
     if not diff <= MAX_ONE_DIFF:
@@ -271,6 +318,15 @@ def analyze():
             "Newton and Picard iterations differ by {0:g} > {1:g}".format(
                 diff, MAX_NEWTON_DIFF
             )
+        )
+        analyze_status = False
+
+    diff = np.abs(final["heat_wave_residual"] - final["heat_wave_newton"]).max()
+    logger.debug("residual - change convergence {0:g}".format(diff))
+    if not diff <= MAX_RESIDUAL_DIFF:
+        logger.warning(
+            "Convergence on the residual differs from that on the change by "
+            "{0:g} > {1:g}".format(diff, MAX_RESIDUAL_DIFF)
         )
         analyze_status = False
 

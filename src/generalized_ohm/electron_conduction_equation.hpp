@@ -261,8 +261,9 @@ parthenon::TaskID AddConductionDivergence(parthenon::TaskList &tl,
   if (md_flux->grid.type() != parthenon::GridType::two_level_composite) {
     auto start = tl.AddTask(flux, parthenon::StartReceiveFluxCorrections, md_flux);
     auto send = tl.AddTask(flux, parthenon::LoadAndSendFluxCorrections, md_flux);
-    auto recv = tl.AddTask(send | start, parthenon::ReceiveFluxCorrections, md_flux);
-    flux = tl.AddTask(recv, parthenon::SetFluxCorrections, md_flux);
+    auto recv = tl.AddTask(start, parthenon::ReceiveFluxCorrections, md_flux);
+    // After both sides, so the next fluxes do not overwrite those still being sent
+    flux = tl.AddTask(send | recv, parthenon::SetFluxCorrections, md_flux);
   }
   return tl.AddTask(flux, ConductionDivergence<init>, md_mat.get(), md_flux.get(),
                     md_out.get());

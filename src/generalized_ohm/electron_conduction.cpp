@@ -617,22 +617,31 @@ TaskStatus SetRighiLeducCoefficient(MeshData<Real> *md, const Real dt) {
 
 //----------------------------------------------------------------------------------------
 //! \brief T_e -= delta, as T_e exp(-delta / T_e) where that would lower T_e by more than
-//!        90%, which keeps it positive. Adds sum |delta| and sum T_e over the interior to
-//!        l1, for the convergence test.
-TaskStatus ApplyUpdate(MeshData<Real> *md_base, MeshData<Real> *md_u, reduce_t *l1) {
+//!        90%, which keeps it positive. Adds sum |delta|, sum T_e, sum (R / (rho c_ve
+//!        T_e))^2 and the number of cells over the interior to l1, for the convergence
+//!        test, with the residual R of the iterate in delta of md_rhs, which the solve
+//!        leaves unchanged.
+TaskStatus ApplyUpdate(MeshData<Real> *md_base, MeshData<Real> *md, MeshData<Real> *md_u,
+                       MeshData<Real> *md_rhs, reduce_t *l1) {
   auto v = riot::MakePack<cv::delta>(md_u);
+  auto v_rhs = riot::MakePack<cv::delta>(md_rhs);
+  auto v_loc = riot::MakePack<cv::diag_loc>(md);
   auto v_base = riot::MakePack<ccbulk::electron_temperature>(md_base);
   const int nblocks = v.GetNBlocks();
 
   using rt =
-      RiotFlatReduce::ReductionType<RiotUtils::GlobalSum<Real, Kokkos::HostSpace, 2>>;
+      RiotFlatReduce::ReductionType<RiotUtils::GlobalSum<Real, Kokkos::HostSpace, 4>>;
   const auto sums = rt::four_d(
       "GeneralizedOhm::ConductionChange",
       rt::GetIndexSpace(IndexDomain::interior, nblocks, md_u),
       KOKKOS_LAMBDA(const int b, const int k, const int j, const int i,
-                    RiotUtils::array_type<Real, 2> &lsum) {
+                    RiotUtils::array_type<Real, 4> &lsum) {
+        const Real tele = v_base(b, ccbulk::electron_temperature(), k, j, i);
         lsum.my_array[0] += std::abs(v(b, cv::delta(), k, j, i));
-        lsum.my_array[1] += v_base(b, ccbulk::electron_temperature(), k, j, i);
+        lsum.my_array[1] += tele;
+        lsum.my_array[2] += SQR(parthenon::robust::ratio(
+            v_rhs(b, cv::delta(), k, j, i), v_loc(b, cv::diag_loc(), k, j, i) * tele));
+        lsum.my_array[3] += 1.0;
       });
   RiotFlatLoop::four_d(
       "GeneralizedOhm::ApplyConductionUpdate",
@@ -643,22 +652,27 @@ TaskStatus ApplyUpdate(MeshData<Real> *md_base, MeshData<Real> *md_u, reduce_t *
         tele = change < -0.9 * tele ? tele * std::exp(change / tele) : tele + change;
       });
   Kokkos::fence();
-  l1->val[0] += sums.my_array[0];
-  l1->val[1] += sums.my_array[1];
+  for (int n = 0; n < 4; ++n) {
+    l1->val[n] += sums.my_array[n];
+  }
   return TaskStatus::complete;
 }
 
 //----------------------------------------------------------------------------------------
-//! \brief Stop the iterations when sum |delta| / sum T_e is below the tolerance. After
-//!        the maximum iterations the step continues from the last iterate, and the
+//! \brief Stop the iterations when sum |delta| / sum T_e is below the tolerance or the
+//!        RMS relative residual of the iterate below the residual tolerance. After the
+//!        maximum iterations the step continues from the last iterate, and the
 //!        unconverged step is counted and reported.
 TaskStatus Completion(std::shared_ptr<reduce_t> l1, std::shared_ptr<int> passes,
                       Mesh *pmesh, const int partition) {
   auto &pkg = pmesh->packages.Get("generalized_ohm");
   const int max_iterations = pkg->Param<int>("electron_conduction_iterations");
   const Real tolerance = pkg->Param<Real>("electron_conduction_tolerance");
+  const Real residual_tolerance =
+      pkg->Param<Real>("electron_conduction_residual_tolerance");
   const Real change = parthenon::robust::ratio(l1->val[0], l1->val[1]);
-  const bool converged = change < tolerance;
+  const Real residual = std::sqrt(parthenon::robust::ratio(l1->val[2], l1->val[3]));
+  const bool converged = change < tolerance || residual < residual_tolerance;
   *passes += 1;
   if (partition == 0) {
     *pkg->MutableParam<int>("conduction_passes") = *passes;
@@ -673,8 +687,9 @@ TaskStatus Completion(std::shared_ptr<reduce_t> l1, std::shared_ptr<int> passes,
       *pkg->MutableParam<int>("conduction_unconverged_steps") += 1;
       if (parthenon::Globals::my_rank == 0) {
         printf("WARNING: electron conduction did not converge in %i iterations "
-               "(relative change %e, tolerance %e)\n",
-               *passes, change, tolerance);
+               "(relative change %e, tolerance %e; RMS relative residual %e, "
+               "tolerance %e)\n",
+               *passes, change, tolerance, residual, residual_tolerance);
       }
     }
   }
@@ -802,6 +817,11 @@ bool InitializeElectronConduction(StateDescriptor *pkg, ParameterInput *pin) {
              pin->GetOrAddReal("generalized_ohm", "electron_conduction_tolerance", 1.0e-8,
                                "Relative L1 change of T_e at which the electron "
                                "conduction iterations stop"));
+  params.Add(
+      "electron_conduction_residual_tolerance",
+      pin->GetOrAddReal("generalized_ohm", "electron_conduction_residual_tolerance", 0.0,
+                        "RMS of the residual relative to rho c_ve T_e at which the "
+                        "electron conduction iterations stop (0 for none)"));
   const bool newton = pin->GetOrAddBoolean(
       "generalized_ohm", "electron_conduction_newton", true,
       "Newton (rather than lagged-coefficient, Picard) Jacobian of the electron "
@@ -832,7 +852,11 @@ bool InitializeElectronConduction(StateDescriptor *pkg, ParameterInput *pin) {
   auto m_delta = Metadata({Metadata::Cell, Metadata::Derived, Metadata::FillGhost,
                            Metadata::WithFluxes, Metadata::GMGRestrict,
                            Metadata::GMGProlongate, OperatorSplit});
-  m_delta.RegisterRefinementOps<ProlongatePiecewiseConstant, RestrictAverage>();
+  // Linear, so the T_e of the ghosts of a fine-coarse boundary, the T_e^n prolongated
+  // with the state plus the prolongated delta of the iterations, stays a linear
+  // interpolation, whose gradient to the fine cell is that of a smooth T_e. A constant
+  // one would put the coarse T_e at a fine cell width from the face instead of 1.5.
+  m_delta.RegisterRefinementOps<ProlongateSharedLinear, RestrictAverage>();
   pkg->AddField<cv::delta>(m_delta);
   auto m_Dcell =
       Metadata({Metadata::Derived, Metadata::OneCopy, Metadata::Cell, OperatorSplit});
@@ -1060,7 +1084,7 @@ parthenon::TaskCollection ElectronConductionStep(Mesh *pmesh, parthenon::SimTime
       auto reset = itl.AddTask(
           TaskQualifier::once_per_region | TaskQualifier::local_sync, none,
           [](reduce_t *l1) {
-            l1->val.assign(2, 0.0);
+            l1->val.assign(4, 0.0);
             return TaskStatus::complete;
           },
           l1.get());
@@ -1080,8 +1104,9 @@ parthenon::TaskCollection ElectronConductionStep(Mesh *pmesh, parthenon::SimTime
       auto exchange = parthenon::AddBoundaryExchangeTasks<parthenon::BoundaryType::any>(
           solve, itl, md_u, pmesh->multilevel);
       // local_sync, so every partition has added its sums before the reduction starts
-      auto update = itl.AddTask(TaskQualifier::local_sync, exchange, ApplyUpdate,
-                                md_base.get(), md_u.get(), l1.get());
+      auto update =
+          itl.AddTask(TaskQualifier::local_sync, exchange, ApplyUpdate, md_base.get(),
+                      md.get(), md_u.get(), md_rhs.get(), l1.get());
       auto start = itl.AddTask(TaskQualifier::once_per_region, update,
                                &reduce_t::StartReduce, l1.get(), MPI_SUM);
       auto reduce =
