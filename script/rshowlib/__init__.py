@@ -29,6 +29,7 @@ RSHOW_CAPABILITIES = frozenset(
         "reflection_v1",
         "font_scale_v1",
         "figure_title_v1",
+        "per_panel_settings_v1",
     }
 )
 
@@ -60,6 +61,8 @@ from .models import (
     LineoutState,
     PanelLayout,
     PanelMargins,
+    PanelSettings,
+    PanelSpec,
     PlotAppearance,
     PlotColors,
     PlotDimension,
@@ -129,6 +132,8 @@ __all__ = [
     "LineoutView",
     "PanelLayout",
     "PanelMargins",
+    "PanelSettings",
+    "PanelSpec",
     "PlotAppearance",
     "PlotColors",
     "PlotDimension",

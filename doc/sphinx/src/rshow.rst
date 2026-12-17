@@ -147,7 +147,8 @@ Two-dimensional lineouts
 ------------------------
 
 For a two-dimensional dump, enable **Plot 1-D lineout instead of image** in the
-**2-D lineout** group to plot a one-dimensional cut through the data, in the
+**2-D lineout** group to plot a one-dimensional cut through the data for the
+selected panel (other panels can stay images, so one figure can mix both), in the
 same way a plane is chosen from a three-dimensional dump. **Direction** selects
 the axis the line runs along (**Along x** holds ``y`` fixed; **Along y** holds
 ``x`` fixed). Move the slider, enter a physical coordinate, or use **- cell**
@@ -157,7 +158,7 @@ blocks selects one side consistently, so cells are not duplicated.
 The lineout is drawn with the one-dimensional plot machinery, so log scale,
 **Fast AMR rendering**, block outlines, multiple panels, run comparison, still
 images, and movie export all work. The plotted position appears in the title.
-**Plot limits** apply to the line (``x min``/``x max`` to the coordinate and
+The panel's **Plot limits** apply to the line (``x min``/``x max`` to the coordinate and
 ``y min``/``y max`` to the plotted value). Playback keeps the lineout position
 and direction while stepping through a series.
 
@@ -220,9 +221,9 @@ used to determine an automatic logarithmic range.
 **Colormap** accepts any registered Matplotlib colormap name, including the
 ``cmasher`` maps when that package is installed. Type a name or choose one from
 the list. **Reverse colormap** uses the reversed variant of the selected map.
-**Theme** selects the dark or classic light plot appearance. **Y-axis labels**
-sets one label per panel, separated by ``|``; leave it blank for automatic
-labels.
+**Theme** selects the dark or classic light plot appearance. **Y-axis label**
+(in the selected-panel settings) overrides that panel's label; leave it blank
+for the automatic label.
 
 **Text rendering** selects how plot text is typeset, for publication-quality
 figures:
@@ -242,7 +243,7 @@ The setting applies to the display, saved figures, and movies, and is process-wi
 (it sets Matplotlib's ``text.usetex``, ``mathtext.fontset`` and related settings,
 as a ``matplotlibrc`` entry would; choosing **Standard** restores them). Variable
 names such as ``cons_rho`` are escaped automatically in LaTeX mode, while text you
-type into **Y-axis labels** is passed through unchanged, so you can write
+type into **Y-axis label** is passed through unchanged, so you can write
 ``$T$ [K]`` or ``$\rho$ [g\,cm$^{-3}$]``.
 
 Plot titles are kept to a minimum. The dump name and time, the slice or lineout
@@ -283,11 +284,28 @@ publication figures.
 Multiple panels
 ---------------
 
-Use **Add...** under **Additional panels** to select another variable and its
-selector indices. Additional panels work for both line and pseudocolor plots.
+The **Panels** list shows every panel, including the default one, each with a
+**Hide** checkbox that removes its plot from the figure without deleting the
+panel. Use **Add...** to add a panel for another variable and its selector
+indices (it starts with a copy of the selected panel's settings) and **Remove**
+to delete the selected panel; at least one panel always remains. Panels work
+for both line and pseudocolor plots.
 
-Select a panel and use **Edit...**, or double-click its list entry, to change
-its variable or selector indices. **Remove** deletes the selected panel.
+Controls are split into two sections:
+
+* **Selected panel** holds everything that belongs to one panel: its variable
+  and selector indices, colormap and reversal, log scale, block outlines, equal
+  aspect, 2-D lineout and reflection, plot limits, Y-axis label, and **Auto
+  ranges**. Choose a panel in the list to see and change its settings.
+  Check **Apply changes to all panels** to make each change you make reach every
+  panel (variables, hidden state, labels and color ranges are never copied this
+  way), or press **Copy to all** (Qt) / **Copy settings to all panels** (Tk) to
+  copy the selected panel's settings to the others once.
+* **Global settings (all panels)** holds what is shared by the whole figure:
+  theme, panel layout, base font size, font scale, text rendering, log floor,
+  auto-scaled styling, fast AMR rendering, the figure title, locking the value
+  scale across dumps, and the 3-D slice controls.
+
 **Layout** can arrange panels left-to-right, top-to-bottom, or automatically.
 **Auto** chooses the rows-by-columns grid that gives the largest plots for the
 window and for the shape of the data: equal-aspect images use the shape of the
@@ -319,7 +337,7 @@ Preferences
 
 Both front ends remember their settings between sessions in
 ``~/.rshow/preferences.json``: playback FPS and looping, colormap (and
-reversal), theme, panel layout, Y-axis labels, base font size, font scale, text rendering, figure-title option, log floor,
+reversal), theme, panel layout, base font size, font scale, text rendering, figure-title option, log floor,
 block outlines, equal aspect, auto-scaled styling, fast rendering, locked value
 scale, and run-comparison matching. The file is written when the viewer closes.
 Set ``RSHOW_HOME`` to use a different directory. A missing, unreadable, or
@@ -375,7 +393,23 @@ Two-dimensional lineouts and reflection are part of the same API:
 ``lineout`` and ``reflection`` so still rendering and ``export_movie`` honor
 them, and ``rshowlib.LineoutView`` exposes the line as a one-dimensional
 dataset for custom use. They are advertised by the ``lineout_v1`` and
-``reflection_v1`` capabilities.
+``reflection_v1`` capabilities. ``set_lineout``, ``set_reflection``, and
+``set_render_mode(RenderMode.LINEOUT_1D)`` apply to every panel; use the
+per-panel API below to set them for one panel.
+
+Per-panel settings (capability ``per_panel_settings_v1``) live in
+``rshowlib.PanelSettings``: ``hidden``, ``colormap`` (``_r`` reverses),
+``logarithmic``, ``show_block_outlines``, ``equal_aspect``, ``as_lineout`` with
+``lineout``, ``reflection``, ``limits`` (including the color range), and
+``y_label``. ``viewer.panels`` returns every panel as a ``PanelSpec`` (selection
+and settings, primary first); ``viewer.set_panels(specs)`` and
+``viewer.set_panel_settings(index, settings)`` change them,
+``viewer.lineout_state_for(spec)`` gives a lineout's position limits, and
+``viewer.suggested_ranges(selection, panel=index)`` computes ranges for the
+panel as configured. ``viewer.set_style(style)`` sets the figure-wide
+``PlotStyle`` without touching any panel. ``PlotRequest.panels``, when set, is
+authoritative over the request-wide ``limits``, ``lineout``, ``reflection``, and
+the per-panel fields of ``style``; hidden panels are skipped by the renderer.
 
 For example::
 

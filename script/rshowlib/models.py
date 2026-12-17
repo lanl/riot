@@ -318,7 +318,7 @@ def publication_appearance() -> PlotAppearance:
 
 @dataclass(frozen=True)
 class PlotStyle:
-    colormap: str = "viridis"
+    colormap: str = "inferno"
     logarithmic: bool = False
     log_floor: float = 1.0e-30
     show_block_outlines: bool = False
@@ -333,7 +333,48 @@ class PlotStyle:
 
 
 @dataclass(frozen=True)
+class PanelSettings:
+    """Presentation settings owned by one panel.
+
+    Everything a panel can set independently of the others lives here; options that
+    apply to the whole figure (theme, fonts, layout, log floor, fast rendering, ...)
+    stay in :class:`PlotStyle`. ``colormap`` is a matplotlib name (``_r`` reverses).
+    ``y_label`` overrides the automatic y-axis label when nonempty. ``lineout`` only
+    matters for 2-D dumps and only when ``as_lineout`` is set.
+    """
+
+    hidden: bool = False
+    colormap: str = "inferno"
+    logarithmic: bool = False
+    show_block_outlines: bool = False
+    equal_aspect: bool = True
+    as_lineout: bool = False
+    lineout: LineoutSpec = field(default_factory=LineoutSpec)
+    reflection: Reflection = field(default_factory=Reflection)
+    limits: AxisLimits = field(default_factory=AxisLimits)
+    y_label: str = ""
+
+
+@dataclass(frozen=True)
+class PanelSpec:
+    """One panel: the field it shows, how it looks, and an optional locked range."""
+
+    selection: FieldSelection
+    settings: PanelSettings = field(default_factory=PanelSettings)
+    locked_range: tuple[float, float] | None = None
+
+
+@dataclass(frozen=True)
 class PlotRequest:
+    """What to draw.
+
+    ``panels`` (when nonempty) is authoritative: the first entry is the primary panel
+    and each carries its own :class:`PanelSettings`, so the request's ``limits``,
+    ``lineout``, ``reflection`` and the per-panel fields of ``style`` are ignored. When
+    ``panels`` is empty the renderer derives the panels from ``primary`` and
+    ``additional_panels`` plus those request-wide fields.
+    """
+
     primary: FieldSelection
     additional_panels: tuple[FieldSelection, ...] = ()
     limits: AxisLimits = field(default_factory=AxisLimits)
@@ -344,6 +385,7 @@ class PlotRequest:
     camera: CameraState = field(default_factory=CameraState)
     lineout: LineoutSpec | None = None
     reflection: Reflection = field(default_factory=Reflection)
+    panels: tuple[PanelSpec, ...] = ()
 
 
 @dataclass(frozen=True)

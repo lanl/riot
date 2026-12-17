@@ -34,8 +34,11 @@ from .lineout import LineoutView, reflect_blocks, reflected_extent
 from .texfonts import typeset_text
 from .models import (
     DEFAULT_LINE_COLORS,
+    LineoutSpec,
     PanelLayout,
     PanelMargins,
+    PanelSettings,
+    PanelSpec,
     PlotDimension,
     PlotRequest,
     RenderMode,
@@ -242,6 +245,8 @@ class RshowRenderer:
         self._layout_memory = {}
         self._layout_seen = {}
         self._text_fit = {}
+        self._hold_text = False
+        self._held_scales = {}
         self._text_groups = []
         self._edge_start = 1 << 30
 
@@ -296,68 +301,126 @@ class RshowRenderer:
         comparison_dataset=None,
     ) -> RenderResult:
         try:
-            datasets = (
+            base_datasets = (
                 (dataset,)
                 if comparison_dataset is None
                 else (dataset, comparison_dataset)
             )
-            if (
-                request.render_mode is RenderMode.LINEOUT_1D
-                and request.lineout is not None
-                and dataset.info.dimension is PlotDimension.TWO_D
-            ):
-                # A lineout is a 1-D dataset view of the 2-D dump(s).
-                datasets = tuple(
-                    LineoutView(item, request.lineout, request.reflection)
-                    for item in datasets
-                )
-                dataset = datasets[0]
-            if any(
-                item.info.dimension is not dataset.info.dimension for item in datasets
-            ):
+            dimension = dataset.info.dimension
+            if any(item.info.dimension is not dimension for item in base_datasets):
                 raise RenderError("Compared dumps must have the same dimensionality")
-            selections = (request.primary, *request.additional_panels)
-            panel_runs = (
-                1 if dataset.info.dimension is PlotDimension.ONE_D else len(datasets)
-            )
             scene_mode = (
-                dataset.info.dimension is PlotDimension.THREE_D
+                dimension is PlotDimension.THREE_D
                 and request.render_mode is RenderMode.SCENE_3D
             )
-            self._grid_panel_aspect = self._panel_aspect(dataset, request, scene_mode)
+            panels = self._panels(request, dimension)
+            visible = [panel for panel in panels if not panel.settings.hidden]
+            comparing = len(base_datasets) == 2
+            title = self._title(base_datasets, request)
+            if not visible:
+                return self._render_nothing(
+                    figure, request, canvas_size, dimension, title
+                )
+            panel_datasets = []
+            for panel in visible:
+                settings = panel.settings
+                if (
+                    settings.as_lineout
+                    and dimension is PlotDimension.TWO_D
+                    and not scene_mode
+                ):
+                    # A lineout is a 1-D dataset view of the 2-D dump(s).
+                    panel_datasets.append(
+                        tuple(
+                            LineoutView(item, settings.lineout, settings.reflection)
+                            for item in base_datasets
+                        )
+                    )
+                else:
+                    panel_datasets.append(base_datasets)
+            suffixes = []
+            for datasets in panel_datasets:
+                suffix = getattr(datasets[0], "title_suffix", "").strip()
+                if suffix and suffix not in suffixes:
+                    suffixes.append(suffix)
+            if suffixes:
+                title = "   ·   ".join([title, *suffixes])
+            kinds = [
+                "line" if datasets[0].info.dimension is PlotDimension.ONE_D else "image"
+                for datasets in panel_datasets
+            ]
+            first_image = next(
+                (
+                    index
+                    for index, kind in enumerate(kinds)
+                    if kind == "image" and not scene_mode
+                ),
+                None,
+            )
+            self._grid_panel_aspect = (
+                1.0
+                if scene_mode
+                else None
+                if first_image is None
+                else self._panel_aspect(
+                    panel_datasets[first_image][0], visible[first_image]
+                )
+            )
+            axis_count = sum(
+                2 if comparing and kind == "image" else 1 for kind in kinds
+            )
             context = self._context(
                 request,
                 canvas_size,
-                panel_runs * len(selections),
+                axis_count,
                 self._grid_panel_aspect,
             )
-            specs = [
-                {
-                    "selection": selection,
-                    "dataset": selected_dataset,
-                    "blocks": (
-                        () if scene_mode else selected_dataset.select_blocks(selection)
-                    ),
-                    "primary": selection is request.primary,
-                    "run": run,
-                }
-                for selection in selections
-                for run, selected_dataset in enumerate(datasets)
-            ]
+            specs = []
+            for index, (panel, datasets, kind) in enumerate(
+                zip(visible, panel_datasets, kinds)
+            ):
+                colormap = self._build_colormap(
+                    panel.settings.colormap, request.style.appearance.colors
+                )
+                for run, selected_dataset in enumerate(datasets):
+                    specs.append(
+                        {
+                            "selection": panel.selection,
+                            "settings": panel.settings,
+                            "locked": panel.locked_range,
+                            "colormap": colormap,
+                            "kind": kind,
+                            "dataset": selected_dataset,
+                            "blocks": (
+                                ()
+                                if scene_mode
+                                else selected_dataset.select_blocks(panel.selection)
+                            ),
+                            "panel": index,
+                            "primary": index == 0,
+                            "run": run,
+                        }
+                    )
             figure.clear()
             figure.patch.set_facecolor(context.figure_background)
-            title = self._title(datasets, request)
             if scene_mode:
-                axes, colorbars = self._render_3d(
-                    figure, request, specs, context, len(datasets) == 2
+                first = visible[0].settings
+                scene_request = replace(
+                    request,
+                    style=replace(
+                        request.style,
+                        show_block_outlines=first.show_block_outlines,
+                        equal_aspect=first.equal_aspect,
+                        logarithmic=first.logarithmic,
+                    ),
                 )
-            elif dataset.info.dimension is PlotDimension.ONE_D:
-                axes, colorbars = self._render_1d(
-                    figure, request, specs, context, len(datasets) == 2
+                context = replace(context, colormap=specs[0]["colormap"])
+                axes, colorbars = self._render_3d(
+                    figure, scene_request, specs, context, comparing
                 )
             else:
-                axes, colorbars = self._render_2d(
-                    figure, request, specs, context, len(datasets) == 2
+                axes, colorbars = self._render_panels(
+                    figure, request, specs, context, comparing
                 )
             title_artist = self._finish(
                 figure,
@@ -374,20 +437,99 @@ class RshowRenderer:
                 tuple(axes),
                 tuple(colorbars),
                 title_artist,
-                dataset.info.dimension,
+                dimension if first_image is not None or scene_mode else PlotDimension.ONE_D,
             )
             if self._customizer is not None:
                 try:
                     self._customizer(artifacts, request)
                 except Exception as exc:
                     raise RenderError(f"Render customizer failed: {exc}") from exc
-            return RenderResult(len(axes), dataset.info.dimension, title)
+            return RenderResult(len(axes), artifacts.dimension, title)
         except InvalidStyleError:
             raise
         except RenderError:
             raise
         except Exception as exc:
             raise RenderError(str(exc)) from exc
+
+    @staticmethod
+    def _panels(request: PlotRequest, dimension) -> tuple[PanelSpec, ...]:
+        """Return the request's panels, deriving them from request-wide fields if needed."""
+        if request.panels:
+            return tuple(request.panels)
+        style = request.style
+        lineout = (
+            request.render_mode is RenderMode.LINEOUT_1D
+            and request.lineout is not None
+            and dimension is PlotDimension.TWO_D
+        )
+        base = PanelSettings(
+            colormap=style.colormap,
+            logarithmic=style.logarithmic,
+            show_block_outlines=style.show_block_outlines,
+            equal_aspect=style.equal_aspect,
+            as_lineout=lineout,
+            lineout=request.lineout if request.lineout is not None else LineoutSpec(),
+            reflection=request.reflection,
+        )
+        line = lineout or dimension is PlotDimension.ONE_D
+        panels = []
+        for index, selection in enumerate((request.primary, *request.additional_panels)):
+            limits = request.limits
+            if index:
+                # Value limits belong to the primary panel; a line's y range is its own.
+                limits = replace(
+                    limits,
+                    y_min=None if line else limits.y_min,
+                    y_max=None if line else limits.y_max,
+                    value_min=None,
+                    value_max=None,
+                )
+            locked = next(
+                (
+                    (low, high)
+                    for locked_selection, low, high in request.value_ranges
+                    if locked_selection == selection
+                ),
+                None,
+            )
+            panels.append(PanelSpec(selection, replace(base, limits=limits), locked))
+        return tuple(panels)
+
+    def _render_nothing(self, figure, request, canvas_size, dimension, title):
+        context = self._context(request, canvas_size, 1, None)
+        figure.clear()
+        figure.patch.set_facecolor(context.figure_background)
+        text = figure.text(
+            0.5,
+            0.5,
+            "All panels are hidden",
+            ha="center",
+            va="center",
+            color=context.text_color,
+            fontsize=context.tick_label_size,
+        )
+        self._set_font_family(text, context.font_family)
+        return RenderResult(0, dimension, title)
+
+    @staticmethod
+    def _build_colormap(name, colors):
+        try:
+            colormap = mpl.colormaps.get_cmap(name).copy()
+        except Exception as exc:
+            raise InvalidStyleError(f"colormap is invalid: {name!r}") from exc
+        extremes = {
+            key: value
+            for key, value in (
+                ("bad", colors.colormap_bad),
+                ("under", colors.colormap_under),
+                ("over", colors.colormap_over),
+            )
+            if value is not None
+        }
+        if extremes:
+            colormap = colormap.with_extremes(**extremes)
+        return colormap
 
     def _context(self, request, canvas_size, panel_count=1, panel_aspect=None):
         style = request.style
@@ -561,21 +703,7 @@ class RshowRenderer:
             raise InvalidStyleError(
                 "typography.font_family entries must be nonempty strings"
             )
-        try:
-            colormap = mpl.colormaps.get_cmap(style.colormap).copy()
-        except Exception as exc:
-            raise InvalidStyleError(f"colormap is invalid: {style.colormap!r}") from exc
-        extremes = {
-            key: value
-            for key, value in (
-                ("bad", colors.colormap_bad),
-                ("under", colors.colormap_under),
-                ("over", colors.colormap_over),
-            )
-            if value is not None
-        }
-        if extremes:
-            colormap = colormap.with_extremes(**extremes)
+        colormap = self._build_colormap(style.colormap, colors)
 
         def metric(name, value, default):
             return default if value is None else self._positive(name, value) * scale
@@ -797,145 +925,121 @@ class RshowRenderer:
         axis.set_prop_cycle(cycler(color=context.line_palette))
         return axis
 
-    def _render_1d(self, figure, request, specs, context, comparing):
-        # With two runs, run B's line is drawn on run A's axis for each selection
-        # (one-dimensional data overlays cleanly) instead of getting its own panel.
-        overlay = comparing
-        panel_count = len(specs) // 2 if overlay else len(specs)
-        rows, columns, grid = self._grid(
-            figure, panel_count, request, PlotDimension.ONE_D, context, False
+    def _norm(self, blocks, request, settings, locked=None):
+        logarithmic = settings.logarithmic
+        low, high = finite_range(blocks, logarithmic, request.style.log_floor)
+        if locked is not None:
+            low, high = locked
+        else:
+            limits = settings.limits
+            low = low if limits.value_min is None else limits.value_min
+            high = high if limits.value_max is None else limits.value_max
+        if low == high:
+            if logarithmic:
+                low, high = low / 1.1, high * 1.1
+            else:
+                delta = max(abs(low) * 1.0e-6, 1.0e-6)
+                low, high = low - delta, high + delta
+        low = max(low, request.style.log_floor) if logarithmic else low
+        validate_limits(low, high, logarithmic)
+        return (mcolors.LogNorm if logarithmic else mcolors.Normalize)(
+            vmin=low, vmax=high
         )
-        axes = []
-        for spec_index, spec in enumerate(specs):
+
+    @staticmethod
+    def _share_keys(spec):
+        """Return keys deciding which panels link their x and y axes.
+
+        Panels share an axis only when they show the same coordinate with the same
+        limits (and, for images, the same reflection and aspect), so panning one
+        moves the others that are comparable but never forces unlike panels together.
+        """
+        settings = spec["settings"]
+        limits = settings.limits
+        if spec["kind"] == "line":
+            label = getattr(spec["dataset"], "axis_label", "x")
+            return ("line", label, limits.x_min, limits.x_max), None
+        shape = (settings.reflection, settings.equal_aspect)
+        return (
+            ("image", shape, limits.x_min, limits.x_max),
+            ("image", shape, limits.y_min, limits.y_max),
+        )
+
+    def _render_panels(self, figure, request, specs, context, comparing):
+        """Draw every visible panel; images and line plots may be mixed.
+
+        Image panels take two axes (run A and B) when comparing, line panels overlay
+        the second run on one axis.
+        """
+        kinds = {spec["kind"] for spec in specs}
+        all_images = kinds == {"image"}
+        dimension = PlotDimension.TWO_D if "image" in kinds else PlotDimension.ONE_D
+        axis_total = sum(
+            1 for spec in specs if not (spec["kind"] == "line" and spec["run"] == 1)
+        )
+        pairs = comparing and all_images
+        rows, columns, grid = self._grid(
+            figure, axis_total, request, dimension, context, pairs
+        )
+        paired_rows = bool(pairs and columns == 2 and rows * 2 == axis_total)
+        axes, colorbars, placed = [], [], {}
+        leaders = {}
+        panel_axes = {}
+        for spec in specs:
+            settings = spec["settings"]
             selection = spec["selection"]
             blocks = spec["blocks"]
             dataset = spec["dataset"]
-            second_run = overlay and spec["run"] == 1
-            panel_index = spec_index // 2 if overlay else spec_index
-            row, column = divmod(panel_index, columns)
+            line = spec["kind"] == "line"
+            second_run = line and spec["run"] == 1
             if second_run:
-                axis = axes[panel_index]
+                axis = panel_axes[spec["panel"]]
             else:
+                index = len(axes)
+                row, column = divmod(index, columns)
+                x_key, y_key = self._share_keys(spec)
                 axis = self._new_axis(
                     figure,
                     grid[row, column],
                     context,
-                    sharex=axes[0] if axes else None,
+                    sharex=leaders.get(("x", x_key)),
+                    sharey=None if y_key is None else leaders.get(("y", y_key)),
                 )
+                leaders.setdefault(("x", x_key), axis)
+                if y_key is not None:
+                    leaders.setdefault(("y", y_key), axis)
                 axes.append(axis)
-            block_series = []
-            for block_index, data in enumerate(blocks):
-                x = np.asarray(dataset.x_coordinates[block_index, :])
-                if data.shape != x.shape:
-                    raise RenderError(
-                        f"{selection.variable}, block {block_index}: data shape {data.shape} does not match x-coordinate shape {x.shape}"
-                    )
-                edges = coordinate_edges(x)
-                block_series.append(
-                    (
-                        edges[0],
-                        edges[-1],
-                        edges[1] - edges[0],
-                        edges[-1] - edges[-2],
-                        x,
-                        data,
-                    )
-                )
-                if not request.style.fast_render:
-                    axis.plot(
-                        x,
-                        data,
-                        color=context.line_palette[spec["run"]],
-                        linewidth=context.data_line_width,
-                    )
-                if (
-                    request.style.show_block_outlines
-                    and not request.style.fast_render
-                    and not second_run
-                ):
-                    for edge in (edges[0], edges[-1]):
-                        axis.axvline(
-                            edge,
-                            color=context.block_outline_color,
-                            linewidth=context.block_outline_width,
-                        )
-            block_series.sort(key=lambda series: series[0])
-            if request.style.fast_render:
-                x_values, y_values = [], []
-                for index, series in enumerate(block_series):
-                    if index:
-                        left = block_series[index - 1]
-                        scale = max(abs(left[1]), abs(series[0]), 1.0)
-                        tolerance = max(
-                            32.0 * np.finfo(float).eps * scale,
-                            0.05 * min(abs(left[3]), abs(series[2])),
-                        )
-                        if abs(left[1] - series[0]) > tolerance:
-                            x_values.append(np.array([np.nan]))
-                            y_values.append(np.array([np.nan]))
-                    x_values.append(series[4])
-                    y_values.append(series[5])
-                axis.plot(
-                    np.concatenate(x_values),
-                    np.concatenate(y_values),
-                    color=context.line_palette[spec["run"]],
-                    linewidth=context.data_line_width,
-                )
-                if request.style.show_block_outlines and not second_run:
-                    boundaries = np.unique(
-                        [value for series in block_series for value in series[:2]]
-                    )
-                    axis.vlines(
-                        boundaries,
-                        0.0,
-                        1.0,
-                        transform=axis.get_xaxis_transform(),
-                        color=context.block_outline_color,
-                        linewidth=context.block_outline_width,
-                    )
-            else:
-                for left, right in zip(block_series, block_series[1:]):
-                    scale = max(abs(left[1]), abs(right[0]), 1.0)
-                    tolerance = max(
-                        32.0 * np.finfo(float).eps * scale,
-                        0.05 * min(abs(left[3]), abs(right[2])),
-                    )
-                    if abs(left[1] - right[0]) <= tolerance:
-                        axis.plot(
-                            [left[4][-1], right[4][0]],
-                            [left[5][-1], right[5][0]],
-                            color=context.line_palette[spec["run"]],
-                            linewidth=context.data_line_width,
-                        )
-            if second_run:
-                continue
-            axis.set_ylabel(typeset_text(selection.variable))
-            axis.set_yscale("log" if request.style.logarithmic else "linear")
+                panel_axes[spec["panel"]] = axis
+                placed[index] = (row, column, x_key, y_key, spec)
             group_blocks = tuple(
                 block
                 for candidate in specs
-                if candidate["selection"] == selection
+                if candidate["panel"] == spec["panel"]
                 for block in candidate["blocks"]
             )
-            if spec["primary"] and (
-                request.limits.y_min is not None or request.limits.y_max is not None
-            ):
-                auto_low, auto_high = line_y_limits(
-                    group_blocks, request.style.logarithmic, request.style.log_floor
-                )
-                low = auto_low if request.limits.y_min is None else request.limits.y_min
-                high = (
-                    auto_high if request.limits.y_max is None else request.limits.y_max
+            if line:
+                self._draw_line(
+                    axis, request, spec, group_blocks, context, second_run
                 )
             else:
-                low, high = line_y_limits(
-                    group_blocks, request.style.logarithmic, request.style.log_floor
+                row, column = divmod(len(axes) - 1, columns)
+                colorbar = self._draw_image(
+                    figure, axis, request, spec, group_blocks, context, comparing
                 )
-            validate_limits(low, high, request.style.logarithmic)
-            axis.set_ylim(low, high)
-            if row < rows - 1:
-                axis.tick_params(labelbottom=False)
-        if overlay:
+                if colorbar is not None:
+                    colorbars.append(colorbar)
+                if comparing and (not paired_rows or row == 0):
+                    self._set_header(
+                        figure, axis, self._run_header(dataset, spec["run"]), context
+                    )
+        if comparing and "line" in kinds:
+            first_line = next(
+                axis
+                for axis, spec in zip(
+                    axes, (placed[index][4] for index in range(len(axes)))
+                )
+                if spec["kind"] == "line"
+            )
             labels = [typeset_text(f"Run {'AB'[run]}") for run in (0, 1)]
             handles = [
                 Line2D(
@@ -946,8 +1050,8 @@ class RshowRenderer:
                 )
                 for run in (0, 1)
             ]
-            # One legend (on the first panel) identifies the runs for every panel.
-            legend = axes[0].legend(
+            # One legend (on the first line panel) identifies the runs for every panel.
+            legend = first_line.legend(
                 handles,
                 labels,
                 loc="best",
@@ -957,168 +1061,229 @@ class RshowRenderer:
             )
             for text in legend.get_texts():
                 self._set_font_family(text, context.font_family)
-        self._apply_shared_limits(axes[0], request, False)
-        self._set_x_labels(
-            axes, rows, columns, getattr(specs[0]["dataset"], "axis_label", "x")
-        )
-        return axes, []
-
-    def _norm(self, blocks, request, primary, selection=None):
-        low, high = finite_range(
-            blocks, request.style.logarithmic, request.style.log_floor
-        )
-        locked = next(
-            (
-                (locked_low, locked_high)
-                for locked_selection, locked_low, locked_high in request.value_ranges
-                if locked_selection == selection
-            ),
-            None,
-        )
-        if locked is not None:
-            low, high = locked
-        elif primary:
-            low = low if request.limits.value_min is None else request.limits.value_min
-            high = (
-                high if request.limits.value_max is None else request.limits.value_max
-            )
-        if low == high:
-            if request.style.logarithmic:
-                low, high = low / 1.1, high * 1.1
-            else:
-                delta = max(abs(low) * 1.0e-6, 1.0e-6)
-                low, high = low - delta, high + delta
-        low = max(low, request.style.log_floor) if request.style.logarithmic else low
-        validate_limits(low, high, request.style.logarithmic)
-        return (mcolors.LogNorm if request.style.logarithmic else mcolors.Normalize)(
-            vmin=low, vmax=high
-        )
-
-    def _render_2d(self, figure, request, specs, context, comparing):
-        rows, columns, grid = self._grid(
-            figure, len(specs), request, PlotDimension.TWO_D, context, comparing
-        )
-        axes, colorbars = [], []
-        # Run headers label the top row when each row is an A/B pair; in other
-        # arrangements every panel carries its own header.
-        paired_rows = bool(comparing and columns == 2 and rows * 2 == len(specs))
-        for panel_index, spec in enumerate(specs):
-            selection = spec["selection"]
-            blocks = spec["blocks"]
-            dataset = spec["dataset"]
-            row, column = divmod(panel_index, columns)
-            axis = self._new_axis(
-                figure,
-                grid[row, column],
-                context,
-                sharex=axes[0] if axes else None,
-                sharey=axes[0] if axes else None,
-            )
-            axes.append(axis)
-            group_blocks = tuple(
-                block
-                for candidate in specs
-                if candidate["selection"] == selection
-                for block in candidate["blocks"]
-            )
-            norm = self._norm(group_blocks, request, spec["primary"], selection)
-            mesh = None
-            edges = self._plane_edges(dataset, selection)
-            if request.reflection.any and dataset.info.dimension is PlotDimension.TWO_D:
-                blocks, edges = reflect_blocks(blocks, edges, request.reflection)
-            for block_index, (data, (x_edges, y_edges)) in enumerate(
-                zip(blocks, edges)
-            ):
-                expected = (len(y_edges) - 1, len(x_edges) - 1)
-                if data.shape != expected:
-                    raise RenderError(
-                        f"{selection.variable}, block {block_index}: data shape {data.shape} does not match coordinate shape {expected}"
-                    )
-                if not request.style.fast_render:
-                    mesh = axis.pcolormesh(
-                        x_edges,
-                        y_edges,
-                        data,
-                        norm=norm,
-                        cmap=context.colormap,
-                        shading="flat",
-                        rasterized=context.rasterize_mesh,
-                    )
-            x_limits = (
-                min(float(pair[0][0]) for pair in edges),
-                max(float(pair[0][-1]) for pair in edges),
-            )
-            y_limits = (
-                min(float(pair[1][0]) for pair in edges),
-                max(float(pair[1][-1]) for pair in edges),
-            )
-            if request.style.fast_render:
-                mesh = mpl.cm.ScalarMappable(norm=norm, cmap=context.colormap)
-                axis._rshow_raster = {
-                    "blocks": blocks,
-                    "edges": edges,
-                    "norm": norm,
-                    "cmap": context.colormap,
-                    "image": None,
-                }
-                axis.set_xlim(*x_limits)
-                axis.set_ylim(*y_limits)
-            if request.style.show_block_outlines and edges:
-                outlines = np.array(
-                    [
-                        [
-                            [x_edges[0], y_edges[0]],
-                            [x_edges[-1], y_edges[0]],
-                            [x_edges[-1], y_edges[-1]],
-                            [x_edges[0], y_edges[-1]],
-                            [x_edges[0], y_edges[0]],
-                        ]
-                        for x_edges, y_edges in edges
-                    ]
-                )
-                axis.add_collection(
-                    LineCollection(
-                        outlines,
-                        colors=context.block_outline_color,
-                        linewidths=context.block_outline_width,
-                    ),
-                    autolim=False,
-                )
-            if not comparing or spec["run"] == 1:
-                colorbar_axis = axis.inset_axes(
-                    [
-                        1.0 + context.colorbar_padding,
-                        0.0,
-                        context.colorbar_size,
-                        1.0,
-                    ]
-                )
-                colorbar_axis.set_facecolor(context.axes_background)
-                colorbar = figure.colorbar(mesh, cax=colorbar_axis)
-                colorbar.set_label(typeset_text(selection.variable))
-                colorbars.append(colorbar)
-            x_label, y_label = self._axis_labels(dataset, selection)
-            if column == 0:
-                axis.set_ylabel(y_label)
-            else:
-                axis.tick_params(labelleft=False)
-            axis.set_aspect("equal" if request.style.equal_aspect else "auto")
-            if comparing and (not paired_rows or row == 0):
-                self._set_header(
-                    figure, axis, self._run_header(dataset, spec["run"]), context
-                )
-            if row < rows - 1:
-                axis.tick_params(labelbottom=False)
-        self._apply_shared_limits(axes[0], request, True)
-        self._set_x_labels(
-            axes,
-            rows,
-            columns,
-            self._axis_labels(specs[0]["dataset"], specs[0]["selection"])[0],
-        )
+        self._finish_panel_axes(axes, placed, rows, columns)
         if request.style.fast_render:
             self.refresh_rasters(figure)
         return axes, colorbars
+
+    def _finish_panel_axes(self, axes, placed, rows, columns):
+        """Apply each panel's own limits and place shared tick and axis labels."""
+        total = len(axes)
+        for index, axis in enumerate(axes):
+            row, column, x_key, y_key, spec = placed[index]
+            limits = spec["settings"].limits
+            line = spec["kind"] == "line"
+            if limits.x_min is not None or limits.x_max is not None:
+                axis.set_xlim(left=limits.x_min, right=limits.x_max)
+            if not line and (limits.y_min is not None or limits.y_max is not None):
+                axis.set_ylim(bottom=limits.y_min, top=limits.y_max)
+            below = index + columns
+            shares_below = below < total and placed[below][2] == x_key
+            if shares_below:
+                axis.tick_params(labelbottom=False)
+            else:
+                axis.set_xlabel(
+                    getattr(spec["dataset"], "axis_label", "x")
+                    if line
+                    else self._axis_labels(spec["dataset"], spec["selection"])[0]
+                )
+            custom = spec["settings"].y_label.strip()
+            if line:
+                axis.set_ylabel(custom or typeset_text(spec["selection"].variable))
+                continue
+            shares_left = (
+                column > 0
+                and placed[index - 1][3] == y_key
+                and placed[index - 1][4]["kind"] == "image"
+            )
+            if shares_left:
+                axis.tick_params(labelleft=False)
+            else:
+                axis.set_ylabel(
+                    custom
+                    or self._axis_labels(spec["dataset"], spec["selection"])[1]
+                )
+
+    def _draw_line(self, axis, request, spec, group_blocks, context, second_run):
+        settings = spec["settings"]
+        selection = spec["selection"]
+        blocks = spec["blocks"]
+        dataset = spec["dataset"]
+        style = request.style
+        block_series = []
+        for block_index, data in enumerate(blocks):
+            x = np.asarray(dataset.x_coordinates[block_index, :])
+            if data.shape != x.shape:
+                raise RenderError(
+                    f"{selection.variable}, block {block_index}: data shape {data.shape} does not match x-coordinate shape {x.shape}"
+                )
+            edges = coordinate_edges(x)
+            block_series.append(
+                (
+                    edges[0],
+                    edges[-1],
+                    edges[1] - edges[0],
+                    edges[-1] - edges[-2],
+                    x,
+                    data,
+                )
+            )
+            if not style.fast_render:
+                axis.plot(
+                    x,
+                    data,
+                    color=context.line_palette[spec["run"]],
+                    linewidth=context.data_line_width,
+                )
+            if (
+                settings.show_block_outlines
+                and not style.fast_render
+                and not second_run
+            ):
+                for edge in (edges[0], edges[-1]):
+                    axis.axvline(
+                        edge,
+                        color=context.block_outline_color,
+                        linewidth=context.block_outline_width,
+                    )
+        block_series.sort(key=lambda series: series[0])
+        if style.fast_render:
+            x_values, y_values = [], []
+            for index, series in enumerate(block_series):
+                if index:
+                    left = block_series[index - 1]
+                    scale = max(abs(left[1]), abs(series[0]), 1.0)
+                    tolerance = max(
+                        32.0 * np.finfo(float).eps * scale,
+                        0.05 * min(abs(left[3]), abs(series[2])),
+                    )
+                    if abs(left[1] - series[0]) > tolerance:
+                        x_values.append(np.array([np.nan]))
+                        y_values.append(np.array([np.nan]))
+                x_values.append(series[4])
+                y_values.append(series[5])
+            axis.plot(
+                np.concatenate(x_values),
+                np.concatenate(y_values),
+                color=context.line_palette[spec["run"]],
+                linewidth=context.data_line_width,
+            )
+            if settings.show_block_outlines and not second_run:
+                boundaries = np.unique(
+                    [value for series in block_series for value in series[:2]]
+                )
+                axis.vlines(
+                    boundaries,
+                    0.0,
+                    1.0,
+                    transform=axis.get_xaxis_transform(),
+                    color=context.block_outline_color,
+                    linewidth=context.block_outline_width,
+                )
+        else:
+            for left, right in zip(block_series, block_series[1:]):
+                scale = max(abs(left[1]), abs(right[0]), 1.0)
+                tolerance = max(
+                    32.0 * np.finfo(float).eps * scale,
+                    0.05 * min(abs(left[3]), abs(right[2])),
+                )
+                if abs(left[1] - right[0]) <= tolerance:
+                    axis.plot(
+                        [left[4][-1], right[4][0]],
+                        [left[5][-1], right[5][0]],
+                        color=context.line_palette[spec["run"]],
+                        linewidth=context.data_line_width,
+                    )
+        if second_run:
+            return
+        logarithmic = settings.logarithmic
+        axis.set_yscale("log" if logarithmic else "linear")
+        low, high = line_y_limits(group_blocks, logarithmic, style.log_floor)
+        limits = settings.limits
+        if limits.y_min is not None or limits.y_max is not None:
+            low = low if limits.y_min is None else limits.y_min
+            high = high if limits.y_max is None else limits.y_max
+        validate_limits(low, high, logarithmic)
+        axis.set_ylim(low, high)
+
+    def _draw_image(self, figure, axis, request, spec, group_blocks, context, comparing):
+        settings = spec["settings"]
+        selection = spec["selection"]
+        blocks = spec["blocks"]
+        dataset = spec["dataset"]
+        style = request.style
+        colormap = spec["colormap"]
+        norm = self._norm(group_blocks, request, settings, spec["locked"])
+        mesh = None
+        edges = self._plane_edges(dataset, selection)
+        if settings.reflection.any and dataset.info.dimension is PlotDimension.TWO_D:
+            blocks, edges = reflect_blocks(blocks, edges, settings.reflection)
+        for block_index, (data, (x_edges, y_edges)) in enumerate(zip(blocks, edges)):
+            expected = (len(y_edges) - 1, len(x_edges) - 1)
+            if data.shape != expected:
+                raise RenderError(
+                    f"{selection.variable}, block {block_index}: data shape {data.shape} does not match coordinate shape {expected}"
+                )
+            if not style.fast_render:
+                mesh = axis.pcolormesh(
+                    x_edges,
+                    y_edges,
+                    data,
+                    norm=norm,
+                    cmap=colormap,
+                    shading="flat",
+                    rasterized=context.rasterize_mesh,
+                )
+        x_limits = (
+            min(float(pair[0][0]) for pair in edges),
+            max(float(pair[0][-1]) for pair in edges),
+        )
+        y_limits = (
+            min(float(pair[1][0]) for pair in edges),
+            max(float(pair[1][-1]) for pair in edges),
+        )
+        if style.fast_render:
+            mesh = mpl.cm.ScalarMappable(norm=norm, cmap=colormap)
+            axis._rshow_raster = {
+                "blocks": blocks,
+                "edges": edges,
+                "norm": norm,
+                "cmap": colormap,
+                "image": None,
+            }
+            axis.set_xlim(*x_limits)
+            axis.set_ylim(*y_limits)
+        if settings.show_block_outlines and edges:
+            outlines = np.array(
+                [
+                    [
+                        [x_edges[0], y_edges[0]],
+                        [x_edges[-1], y_edges[0]],
+                        [x_edges[-1], y_edges[-1]],
+                        [x_edges[0], y_edges[-1]],
+                        [x_edges[0], y_edges[0]],
+                    ]
+                    for x_edges, y_edges in edges
+                ]
+            )
+            axis.add_collection(
+                LineCollection(
+                    outlines,
+                    colors=context.block_outline_color,
+                    linewidths=context.block_outline_width,
+                ),
+                autolim=False,
+            )
+        colorbar = None
+        if not comparing or spec["run"] == 1:
+            colorbar_axis = axis.inset_axes(
+                [1.0 + context.colorbar_padding, 0.0, context.colorbar_size, 1.0]
+            )
+            colorbar_axis.set_facecolor(context.axes_background)
+            colorbar = figure.colorbar(mesh, cax=colorbar_axis)
+            colorbar.set_label(typeset_text(selection.variable))
+        axis.set_aspect("equal" if settings.equal_aspect else "auto")
+        return colorbar
 
     def _render_3d(self, figure, request, specs, context, comparing):
         rows, columns, grid = self._grid(
@@ -1152,7 +1317,9 @@ class RshowRenderer:
                 for _scene_slice, _slice_selection, blocks in candidate_groups
                 for block in blocks
             )
-            norm = self._norm(group_blocks, request, spec["primary"], selection)
+            norm = self._norm(
+                group_blocks, request, spec["settings"], spec["locked"]
+            )
             mappable = mpl.cm.ScalarMappable(norm=norm, cmap=context.colormap)
             scene_vertices = []
             scene_colors = []
@@ -1340,31 +1507,30 @@ class RshowRenderer:
         ):
             setter(*(automatic if selected is None else selected))
 
-    def _panel_aspect(self, dataset, request, scene_mode):
-        """Width/height each panel needs to show its data undistorted, or ``None``.
+    def _panel_aspect(self, dataset, panel):
+        """Width/height an image panel needs to show its data undistorted, or ``None``.
 
         Automatic panel layout uses this to pick the grid with the largest plots:
         equal-aspect images want the domain's shape, a 3-D scene a roughly cubic
         box, and line plots can take any shape.
         """
-        dimension = dataset.info.dimension
-        if dimension is PlotDimension.ONE_D:
-            return None
-        if scene_mode:
-            return 1.0
-        if not request.style.equal_aspect:
+        settings = panel.settings
+        if dataset.info.dimension is PlotDimension.ONE_D or not settings.equal_aspect:
             return None
         try:
-            edges = self._plane_edges(dataset, request.primary)
+            edges = self._plane_edges(dataset, panel.selection)
             x_min = min(float(pair[0][0]) for pair in edges)
             x_max = max(float(pair[0][-1]) for pair in edges)
             y_min = min(float(pair[1][0]) for pair in edges)
             y_max = max(float(pair[1][-1]) for pair in edges)
-            if dimension is PlotDimension.TWO_D and request.reflection.any:
+            if (
+                dataset.info.dimension is PlotDimension.TWO_D
+                and settings.reflection.any
+            ):
                 x_min, x_max, y_min, y_max = reflected_extent(
-                    (x_min, x_max, y_min, y_max), request.reflection
+                    (x_min, x_max, y_min, y_max), settings.reflection
                 )
-            limits = request.limits
+            limits = settings.limits
             if limits.x_min is not None and limits.x_max is not None:
                 x_min, x_max = limits.x_min, limits.x_max
             if limits.y_min is not None and limits.y_max is not None:
@@ -1437,10 +1603,21 @@ class RshowRenderer:
             parts.append(suffix)
         return "   ·   ".join(parts)
 
+    def hold_text_scales(self, enabled: bool) -> None:
+        """Keep text sizes steady between frames (for playback and movies).
+
+        While enabled, the shrink applied to a figure's text to avoid overlaps is
+        remembered per layout and never relaxed, so fonts do not jump as tick
+        labels change from frame to frame. Disabling forgets it.
+        """
+        self._hold_text = bool(enabled)
+        self._held_scales.clear()
+
     def reset_layout(self, figure=None):
         if figure is None:
             self._layout_memory.clear()
             self._layout_seen.clear()
+            self._held_scales.clear()
             return
         figure_id = id(figure)
         self._layout_memory = {
@@ -1489,19 +1666,6 @@ class RshowRenderer:
             else:
                 raster["image"].set_data(data)
                 raster["image"].set_extent(extent)
-
-    def _apply_shared_limits(self, axis, request, include_y):
-        limits = request.limits
-        if limits.x_min is not None or limits.x_max is not None:
-            axis.set_xlim(left=limits.x_min, right=limits.x_max)
-        if include_y and (limits.y_min is not None or limits.y_max is not None):
-            axis.set_ylim(bottom=limits.y_min, top=limits.y_max)
-
-    def _set_x_labels(self, axes, rows, columns, label):
-        for index, axis in enumerate(axes):
-            row, _ = divmod(index, columns)
-            if row == rows - 1:
-                axis.set_xlabel(label)
 
     def _finish(self, figure, axes, colorbars, title, context, show_title=False):
         for axis in axes:
@@ -1560,7 +1724,11 @@ class RshowRenderer:
                 for axis, position in zip(axes, remembered):
                     axis.set_position(position)
                 self._fit_text(
-                    figure, axes, colorbars, self._fit_key(structure, signature, axes)
+                    figure,
+                    axes,
+                    colorbars,
+                    self._fit_key(structure, signature, axes),
+                    structure,
                 )
                 return title_artist
             if not is_3d:
@@ -1598,6 +1766,7 @@ class RshowRenderer:
                     if signature is None
                     else self._fit_key(structure, signature, axes)
                 ),
+                structure,
             )
         return title_artist
 
@@ -1626,6 +1795,25 @@ class RshowRenderer:
     _TEXT_FIT_ROUNDS = 4
 
     @staticmethod
+    def _drawn_tick_labels(axis):
+        """Tick labels Matplotlib will actually draw.
+
+        ``get_ticklabels`` also returns labels of ticks outside the view interval
+        (for example the wide ``10^n`` labels a logarithmic colorbar keeps around
+        for ticks it does not draw). Those never appear, so they must not take part
+        in overlap tests or they force every panel's tick text to shrink.
+        """
+        try:
+            ticks = axis._update_ticks()
+        except Exception:
+            return [
+                text
+                for minor in (False, True)
+                for text in axis.get_ticklabels(minor=minor)
+            ]
+        return [label for tick in ticks for label in (tick.label1, tick.label2)]
+
+    @staticmethod
     def _owner_texts(owner):
         """Return ``{category: [Text, ...]}`` for the visible text of one axes."""
         groups = {"title": [], "label": [], "tick": []}
@@ -1638,16 +1826,15 @@ class RshowRenderer:
         for axis in (owner.xaxis, owner.yaxis):
             if axis.label.get_visible() and axis.label.get_text():
                 groups["label"].append(axis.label)
-            for minor in (False, True):
-                for text in axis.get_ticklabels(minor=minor):
-                    if text.get_visible() and text.get_text():
-                        groups["tick"].append(text)
+            for text in RshowRenderer._drawn_tick_labels(axis):
+                if text.get_visible() and text.get_text():
+                    groups["tick"].append(text)
             offset = axis.get_offset_text()
             if offset.get_visible() and offset.get_text():
                 groups["tick"].append(offset)
         return groups
 
-    def _fit_text(self, figure, axes, colorbars, key):
+    def _fit_text(self, figure, axes, colorbars, key, structure=None):
         """Shrink text until no text of one panel overlaps text of another.
 
         Panels keep their size; only fonts shrink. Titles of side-by-side panels
@@ -1682,6 +1869,7 @@ class RshowRenderer:
             groups.append(len(groups))
         self._text_groups = groups
         scales = self._text_fit.get(key) if key is not None else None
+        base = self._base_sizes(owners) if self._hold_text else None
         try:
             if scales is None:
                 self._text_fit_cacheable = True
@@ -1692,6 +1880,14 @@ class RshowRenderer:
                     self._text_fit[key] = scales
             else:
                 self._apply_text_scales(owners, scales, self._base_sizes(owners))
+            if self._hold_text and structure is not None:
+                # Keep type sizes steady across frames: a layout only ever gets
+                # smaller text than an earlier frame needed, never larger again.
+                held = self._held_scales.setdefault(structure, {})
+                for tag, factor in scales.items():
+                    held[tag] = min(held.get(tag, 1.0), factor)
+                if any(held.get(tag, 1.0) < scales.get(tag, 1.0) for tag in held):
+                    self._apply_text_scales(owners, held, base)
         except Exception:
             # Fitting is a refinement; never let it fail a render.
             pass

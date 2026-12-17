@@ -130,12 +130,10 @@ class TkFrontendTest(unittest.TestCase):
             self.assertEqual(app.winfo_reqwidth(), before)
             app.theme_var.set("Classic Light")
             app.cmap_reverse.set(True)
-            app.y_labels_var.set("T")
             app.close()
             saved = json.loads((Path(directory) / "preferences.json").read_text())
             self.assertEqual(saved["visualization/theme"], "classic")
             self.assertIs(saved["visualization/reverseColormap"], True)
-            self.assertEqual(saved["visualization/yAxisLabels"], "T")
         finally:
             try:
                 app.destroy()

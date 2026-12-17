@@ -26,6 +26,7 @@ Python installations on macOS.
 
 from __future__ import annotations
 
+from dataclasses import replace
 import importlib
 from pathlib import Path
 import tkinter as tk
@@ -49,7 +50,6 @@ from .appearance import (
     customize_render,
     is_valid_colormap,
     normalize_theme,
-    parse_y_axis_labels,
     restore_colormap_setting,
     supports_plot_appearance,
     supports_render_customizer,
@@ -66,7 +66,10 @@ from .models import (
     ComparisonMode,
     LineoutDirection,
     FieldSelection,
+    LineoutSpec,
     PanelLayout,
+    PanelSettings,
+    PanelSpec,
     PlotDimension,
     PlotStyle,
     Reflection,
@@ -203,7 +206,13 @@ class PhdfPlotGui(tk.Tk):
             value=dict(COMPARISON_MODE_LABELS)["time"]
         )
         self.theme_var = tk.StringVar(value=dict(THEMES)[DEFAULT_THEME])
-        self.y_labels_var = tk.StringVar()
+        self.y_label_var = tk.StringVar()
+        self.apply_all_var = tk.BooleanVar(value=False)
+        self.sel_var = tk.IntVar(value=0)
+        self._panels: list[PanelSpec] = []
+        self._sel = 0
+        self._hidden_vars: list[tk.BooleanVar] = []
+        self._pushed_style = None
         self.opacity_var = tk.StringVar(value="1.0")
         self.lineout_mode_var = tk.BooleanVar(value=False)
         self.lineout_direction_var = tk.StringVar(value=LINEOUT_DIRECTION_LABELS[0][1])
@@ -352,6 +361,38 @@ class PhdfPlotGui(tk.Tk):
         )
         row += 1
 
+        outer, outer_row = panel, row
+        panels_frame = ttk.LabelFrame(outer, text="Panels", padding=4)
+        panels_frame.grid(row=outer_row, column=0, columnspan=2, sticky="ew", pady=(8, 2))
+        panels_frame.columnconfigure((0, 1, 2), weight=1)
+        self.panel_rows_frame = ttk.Frame(panels_frame)
+        self.panel_rows_frame.grid(row=0, column=0, columnspan=3, sticky="ew")
+        ttk.Button(panels_frame, text="Add…", command=self.add_line_panel).grid(
+            row=1, column=0, sticky="ew", padx=(0, 2), pady=(3, 0)
+        )
+        ttk.Button(panels_frame, text="Edit…", command=self.edit_line_panel).grid(
+            row=1, column=1, sticky="ew", padx=2, pady=(3, 0)
+        )
+        self.remove_panel_button = ttk.Button(
+            panels_frame, text="Remove", command=self.remove_line_panel
+        )
+        self.remove_panel_button.grid(
+            row=1, column=2, sticky="ew", padx=(2, 0), pady=(3, 0)
+        )
+        outer_row += 1
+
+        selected_frame = ttk.LabelFrame(outer, text="Selected panel", padding=4)
+        selected_frame.grid(row=outer_row, column=0, columnspan=2, sticky="ew", pady=(8, 2))
+        selected_frame.columnconfigure(1, weight=1)
+        panel, row = selected_frame, 0
+        ttk.Checkbutton(
+            panel, text="Apply changes to all panels", variable=self.apply_all_var
+        ).grid(row=row, column=0, columnspan=2, sticky="w")
+        row += 1
+        ttk.Button(
+            panel, text="Copy settings to all panels", command=self.copy_to_all_panels
+        ).grid(row=row, column=0, columnspan=2, sticky="ew", pady=2)
+        row += 1
         ttk.Label(panel, text="Variable").grid(
             row=row, column=0, sticky="w", pady=(8, 2)
         )
@@ -374,6 +415,210 @@ class PhdfPlotGui(tk.Tk):
         )
         row += 1
 
+        ttk.Label(panel, text="Colormap").grid(row=row, column=0, sticky="w")
+        self.cmap_combo = ttk.Combobox(
+            panel,
+            textvariable=self.cmap_var,
+            values=available_colormaps(),
+            width=16,
+        )
+        self.cmap_combo.grid(row=row, column=1, sticky="ew", padx=2, pady=2)
+        self.cmap_combo.bind("<<ComboboxSelected>>", self._colormap_changed)
+        self.cmap_combo.bind("<Return>", self._colormap_changed)
+        row += 1
+        checks = ttk.Frame(panel)
+        checks.grid(row=row, column=0, columnspan=2, sticky="w", pady=4)
+        ttk.Checkbutton(
+            checks, text="Reverse colormap", variable=self.cmap_reverse,
+            command=self._colormap_changed,
+        ).pack(anchor="w")
+        ttk.Checkbutton(
+            checks, text="Log scale", variable=self.log_var, command=self._log_toggled
+        ).pack(anchor="w")
+        ttk.Checkbutton(
+            checks, text="Block outlines", variable=self.mesh_var, command=self.plot
+        ).pack(anchor="w")
+        ttk.Checkbutton(
+            checks, text="Equal aspect", variable=self.equal_aspect_var,
+            command=self.plot,
+        ).pack(anchor="w")
+        row += 1
+        self.lineout_frame = ttk.LabelFrame(panel, text="2-D lineout", padding=4)
+        self.lineout_frame.grid(
+            row=row, column=0, columnspan=2, sticky="ew", pady=(6, 2)
+        )
+        self.lineout_frame.columnconfigure(1, weight=1)
+        ttk.Checkbutton(
+            self.lineout_frame,
+            text="Plot 1-D lineout instead of image",
+            variable=self.lineout_mode_var,
+            command=self._lineout_mode_toggled,
+        ).grid(row=0, column=0, columnspan=3, sticky="w")
+        ttk.Label(self.lineout_frame, text="Direction").grid(
+            row=1, column=0, sticky="w"
+        )
+        self.lineout_direction_combo = ttk.Combobox(
+            self.lineout_frame,
+            textvariable=self.lineout_direction_var,
+            values=[label for _, label in LINEOUT_DIRECTION_LABELS],
+            state="readonly",
+            width=10,
+        )
+        self.lineout_direction_combo.grid(row=1, column=1, sticky="w")
+        self.lineout_direction_combo.bind(
+            "<<ComboboxSelected>>", self._lineout_direction_changed
+        )
+        ttk.Label(self.lineout_frame, textvariable=self.lineout_axis_label).grid(
+            row=2, column=0, sticky="w"
+        )
+        self.lineout_scale = ttk.Scale(
+            self.lineout_frame,
+            variable=self.lineout_position_var,
+            command=self._lineout_scale_moved,
+        )
+        self.lineout_scale.grid(row=2, column=1, columnspan=2, sticky="ew", padx=3)
+        lineout_navigation = ttk.Frame(self.lineout_frame)
+        lineout_navigation.grid(row=3, column=0, columnspan=3, sticky="ew")
+        ttk.Button(
+            lineout_navigation, text="− cell", command=lambda: self._lineout_step(-1)
+        ).pack(side=tk.LEFT)
+        lineout_entry = ttk.Entry(
+            lineout_navigation, textvariable=self.lineout_position_text, width=12
+        )
+        lineout_entry.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=3)
+        lineout_entry.bind("<Return>", self._lineout_entry_set)
+        ttk.Button(
+            lineout_navigation, text="+ cell", command=lambda: self._lineout_step(1)
+        ).pack(side=tk.LEFT)
+        row += 1
+
+        self.reflect_frame = ttk.LabelFrame(
+            panel, text="Reflect across domain boundary", padding=4
+        )
+        self.reflect_frame.grid(
+            row=row, column=0, columnspan=2, sticky="ew", pady=(6, 2)
+        )
+        for index, (name, label) in enumerate(
+            (
+                ("x_min", "x min"),
+                ("x_max", "x max"),
+                ("y_min", "y min"),
+                ("y_max", "y max"),
+            )
+        ):
+            ttk.Checkbutton(
+                self.reflect_frame,
+                text=label,
+                variable=self.reflect_vars[name],
+                command=self._reflection_toggled,
+            ).grid(row=index // 2, column=index % 2, sticky="w", padx=(0, 12))
+        self.lineout_frame.grid_remove()
+        self.reflect_frame.grid_remove()
+        row += 1
+
+        for label, variable in (
+            ("x min", self.xmin_var),
+            ("x max", self.xmax_var),
+            ("y min", self.ymin_var),
+            ("y max", self.ymax_var),
+            ("Color min", self.vmin_var),
+            ("Color max", self.vmax_var),
+        ):
+            self._entry_row(panel, row, label, variable)
+            row += 1
+        self._entry_row(panel, row, "Y-axis label", self.y_label_var)
+        row += 1
+        ttk.Button(panel, text="Auto ranges", command=self.auto_ranges).grid(
+            row=row, column=0, columnspan=2, sticky="ew", pady=(4, 0)
+        )
+
+        outer_row += 1
+        global_frame = ttk.LabelFrame(outer, text="Global settings (all panels)", padding=4)
+        global_frame.grid(row=outer_row, column=0, columnspan=2, sticky="ew", pady=(8, 2))
+        global_frame.columnconfigure(1, weight=1)
+        panel, row = global_frame, 0
+        ttk.Label(panel, text="Theme").grid(row=row, column=0, sticky="w")
+        themes = [
+            label
+            for key, label in THEMES
+            if key != "dark" or supports_plot_appearance(self._rshow)
+        ]
+        self.theme_combo = ttk.Combobox(
+            panel,
+            textvariable=self.theme_var,
+            values=themes,
+            state="readonly",
+            width=16,
+        )
+        self.theme_combo.grid(row=row, column=1, sticky="ew", padx=2, pady=2)
+        self.theme_combo.bind("<<ComboboxSelected>>", self._theme_changed)
+        row += 1
+        ttk.Label(panel, text="Panel layout").grid(row=row, column=0, sticky="w")
+        panel_layout = ttk.Combobox(
+            panel,
+            textvariable=self.panel_layout_var,
+            values=("Auto", "Left–right", "Top–bottom"),
+            state="readonly",
+            width=16,
+        )
+        panel_layout.grid(row=row, column=1, sticky="ew", padx=2, pady=2)
+        panel_layout.bind("<<ComboboxSelected>>", self._panel_layout_changed)
+        row += 1
+        self._entry_row(panel, row, "Base font size", self.font_size_var)
+        row += 1
+        ttk.Label(panel, text="Text rendering").grid(row=row, column=0, sticky="w")
+        self.text_rendering_combo = ttk.Combobox(
+            panel,
+            textvariable=self.text_rendering_var,
+            values=[label for _, label in available_text_rendering()],
+            state="readonly",
+            width=16,
+        )
+        self.text_rendering_combo.grid(row=row, column=1, sticky="ew", padx=2, pady=2)
+        self.text_rendering_combo.bind(
+            "<<ComboboxSelected>>", self._text_rendering_changed
+        )
+        row += 1
+        ttk.Label(panel, text="Font scale (%)").grid(row=row, column=0, sticky="w")
+        font_scale = ttk.Spinbox(
+            panel,
+            from_=25,
+            to=400,
+            increment=5,
+            textvariable=self.font_scale_var,
+            width=17,
+            command=self._replot_fresh,
+        )
+        font_scale.grid(row=row, column=1, sticky="ew", padx=2, pady=2)
+        font_scale.bind("<Return>", lambda _event: self._replot_fresh())
+        font_scale.bind("<FocusOut>", lambda _event: self._replot_fresh())
+        row += 1
+        self._entry_row(panel, row, "Log floor", self.floor_var)
+        row += 1
+        checks = ttk.Frame(panel)
+        checks.grid(row=row, column=0, columnspan=2, sticky="w", pady=4)
+        ttk.Checkbutton(
+            checks, text="Auto-scale plot styling", variable=self.auto_style_var,
+            command=self._replot_fresh,
+        ).pack(anchor="w")
+        ttk.Checkbutton(
+            checks, text="Lock value scale across dumps",
+            variable=self.lock_colorscale_var, command=self._lock_toggled,
+        ).pack(anchor="w")
+        ttk.Button(
+            checks, text="Find ranges over series", command=self._find_series_ranges
+        ).pack(anchor="w", pady=2)
+        self.series_ranges_label = ttk.Label(checks, text="", wraplength=260)
+        self.series_ranges_label.pack(anchor="w")
+        ttk.Checkbutton(
+            checks, text="Fast AMR rendering", variable=self.fast_render_var,
+            command=self.plot,
+        ).pack(anchor="w")
+        ttk.Checkbutton(
+            checks, text="Show info in figure title", variable=self.figure_title_var,
+            command=self._replot_fresh,
+        ).pack(anchor="w")
+        row += 1
         slicing = ttk.LabelFrame(panel, text="3-D slice", padding=4)
         slicing.grid(row=row, column=0, columnspan=2, sticky="ew", pady=(6, 2))
         slicing.columnconfigure(1, weight=1)
@@ -500,247 +745,10 @@ class PhdfPlotGui(tk.Tk):
         )
         row += 1
 
-        self.lineout_frame = ttk.LabelFrame(panel, text="2-D lineout", padding=4)
-        self.lineout_frame.grid(
-            row=row, column=0, columnspan=2, sticky="ew", pady=(6, 2)
-        )
-        self.lineout_frame.columnconfigure(1, weight=1)
-        ttk.Checkbutton(
-            self.lineout_frame,
-            text="Plot 1-D lineout instead of image",
-            variable=self.lineout_mode_var,
-            command=self._lineout_mode_toggled,
-        ).grid(row=0, column=0, columnspan=3, sticky="w")
-        ttk.Label(self.lineout_frame, text="Direction").grid(
-            row=1, column=0, sticky="w"
-        )
-        self.lineout_direction_combo = ttk.Combobox(
-            self.lineout_frame,
-            textvariable=self.lineout_direction_var,
-            values=[label for _, label in LINEOUT_DIRECTION_LABELS],
-            state="readonly",
-            width=10,
-        )
-        self.lineout_direction_combo.grid(row=1, column=1, sticky="w")
-        self.lineout_direction_combo.bind(
-            "<<ComboboxSelected>>", self._lineout_direction_changed
-        )
-        ttk.Label(self.lineout_frame, textvariable=self.lineout_axis_label).grid(
-            row=2, column=0, sticky="w"
-        )
-        self.lineout_scale = ttk.Scale(
-            self.lineout_frame,
-            variable=self.lineout_position_var,
-            command=self._lineout_scale_moved,
-        )
-        self.lineout_scale.grid(row=2, column=1, columnspan=2, sticky="ew", padx=3)
-        lineout_navigation = ttk.Frame(self.lineout_frame)
-        lineout_navigation.grid(row=3, column=0, columnspan=3, sticky="ew")
-        ttk.Button(
-            lineout_navigation, text="− cell", command=lambda: self._lineout_step(-1)
-        ).pack(side=tk.LEFT)
-        lineout_entry = ttk.Entry(
-            lineout_navigation, textvariable=self.lineout_position_text, width=12
-        )
-        lineout_entry.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=3)
-        lineout_entry.bind("<Return>", self._lineout_entry_set)
-        ttk.Button(
-            lineout_navigation, text="+ cell", command=lambda: self._lineout_step(1)
-        ).pack(side=tk.LEFT)
-        row += 1
 
-        self.reflect_frame = ttk.LabelFrame(
-            panel, text="Reflect across domain boundary", padding=4
-        )
-        self.reflect_frame.grid(
-            row=row, column=0, columnspan=2, sticky="ew", pady=(6, 2)
-        )
-        for index, (name, label) in enumerate(
-            (
-                ("x_min", "x min"),
-                ("x_max", "x max"),
-                ("y_min", "y min"),
-                ("y_max", "y max"),
-            )
-        ):
-            ttk.Checkbutton(
-                self.reflect_frame,
-                text=label,
-                variable=self.reflect_vars[name],
-                command=self._reflection_toggled,
-            ).grid(row=index // 2, column=index % 2, sticky="w", padx=(0, 12))
-        self.lineout_frame.grid_remove()
-        self.reflect_frame.grid_remove()
-        row += 1
-
-        line_panels = ttk.LabelFrame(panel, text="Additional panels", padding=4)
-        line_panels.grid(row=row, column=0, columnspan=2, sticky="ew", pady=(6, 2))
-        line_panels.columnconfigure((0, 1, 2), weight=1)
-        ttk.Label(line_panels, text="Panel layout").grid(row=0, column=0, sticky="w")
-        panel_layout = ttk.Combobox(
-            line_panels,
-            textvariable=self.panel_layout_var,
-            values=("Auto", "Left–right", "Top–bottom"),
-            state="readonly",
-            width=15,
-        )
-        panel_layout.grid(
-            row=0, column=1, columnspan=2, sticky="ew", padx=(5, 0), pady=(0, 3)
-        )
-        panel_layout.bind("<<ComboboxSelected>>", self._panel_layout_changed)
-        self.line_panel_list = tk.Listbox(
-            line_panels, height=2, exportselection=False, activestyle="dotbox"
-        )
-        self.line_panel_list.grid(row=1, column=0, columnspan=3, sticky="ew")
-        self.line_panel_list.bind("<Double-Button-1>", self.edit_line_panel)
-        ttk.Button(line_panels, text="Add…", command=self.add_line_panel).grid(
-            row=2, column=0, sticky="ew", padx=(0, 2), pady=(3, 0)
-        )
-        ttk.Button(line_panels, text="Edit…", command=self.edit_line_panel).grid(
-            row=2, column=1, sticky="ew", padx=2, pady=(3, 0)
-        )
-        ttk.Button(line_panels, text="Remove", command=self.remove_line_panel).grid(
-            row=2, column=2, sticky="ew", padx=(2, 0), pady=(3, 0)
-        )
-        row += 1
-
-        ttk.Separator(panel).grid(row=row, column=0, columnspan=2, sticky="ew", pady=8)
-        row += 1
-        ttk.Label(panel, text="Theme").grid(row=row, column=0, sticky="w")
-        themes = [
-            label
-            for key, label in THEMES
-            if key != "dark" or supports_plot_appearance(self._rshow)
-        ]
-        self.theme_combo = ttk.Combobox(
-            panel,
-            textvariable=self.theme_var,
-            values=themes,
-            state="readonly",
-            width=16,
-        )
-        self.theme_combo.grid(row=row, column=1, sticky="ew", padx=2, pady=2)
-        self.theme_combo.bind("<<ComboboxSelected>>", self._theme_changed)
-        row += 1
-        ttk.Label(panel, text="Colormap").grid(row=row, column=0, sticky="w")
-        self.cmap_combo = ttk.Combobox(
-            panel,
-            textvariable=self.cmap_var,
-            values=available_colormaps(),
-            width=16,
-        )
-        self.cmap_combo.grid(row=row, column=1, sticky="ew", padx=2, pady=2)
-        self.cmap_combo.bind("<<ComboboxSelected>>", self._colormap_changed)
-        self.cmap_combo.bind("<Return>", self._colormap_changed)
-        row += 1
-        self._entry_row(panel, row, "Y-axis labels", self.y_labels_var)
-        if not supports_render_customizer(self._rshow):
-            panel.grid_slaves(row=row, column=1)[0].configure(state="disabled")
-        row += 1
-        self._entry_row(panel, row, "Base font size", self.font_size_var)
-        row += 1
-        ttk.Label(panel, text="Text rendering").grid(row=row, column=0, sticky="w")
-        self.text_rendering_combo = ttk.Combobox(
-            panel,
-            textvariable=self.text_rendering_var,
-            values=[label for _, label in available_text_rendering()],
-            state="readonly",
-            width=16,
-        )
-        self.text_rendering_combo.grid(row=row, column=1, sticky="ew", padx=2, pady=2)
-        self.text_rendering_combo.bind(
-            "<<ComboboxSelected>>", self._text_rendering_changed
-        )
-        row += 1
-        ttk.Label(panel, text="Font scale (%)").grid(row=row, column=0, sticky="w")
-        font_scale = ttk.Spinbox(
-            panel,
-            from_=25,
-            to=400,
-            increment=5,
-            textvariable=self.font_scale_var,
-            width=17,
-            command=self._replot_fresh,
-        )
-        font_scale.grid(row=row, column=1, sticky="ew", padx=2, pady=2)
-        font_scale.bind("<Return>", lambda _event: self._replot_fresh())
-        font_scale.bind("<FocusOut>", lambda _event: self._replot_fresh())
-        row += 1
-        self._entry_row(panel, row, "Color min", self.vmin_var)
-        row += 1
-        self._entry_row(panel, row, "Color max", self.vmax_var)
-        row += 1
-        self._entry_row(panel, row, "Log floor", self.floor_var)
-        row += 1
-
-        checks = ttk.Frame(panel)
-        checks.grid(row=row, column=0, columnspan=2, sticky="w", pady=4)
-        ttk.Checkbutton(
-            checks,
-            text="Auto-scale plot styling",
-            variable=self.auto_style_var,
-            command=self._replot_fresh,
-        ).pack(anchor="w")
-        ttk.Checkbutton(
-            checks,
-            text="Log scale",
-            variable=self.log_var,
-            command=self._log_toggled,
-        ).pack(anchor="w")
-        ttk.Checkbutton(
-            checks,
-            text="Reverse colormap",
-            variable=self.cmap_reverse,
-            command=self._colormap_changed,
-        ).pack(anchor="w")
-        ttk.Checkbutton(
-            checks,
-            text="Block outlines",
-            variable=self.mesh_var,
-            command=self.plot,
-        ).pack(anchor="w")
-        ttk.Checkbutton(
-            checks, text="Equal aspect", variable=self.equal_aspect_var
-        ).pack(anchor="w")
-        ttk.Checkbutton(
-            checks,
-            text="Lock value scale across dumps",
-            variable=self.lock_colorscale_var,
-            command=self._lock_toggled,
-        ).pack(anchor="w")
-        ttk.Checkbutton(
-            checks,
-            text="Fast AMR rendering",
-            variable=self.fast_render_var,
-            command=self.plot,
-        ).pack(anchor="w")
-        ttk.Checkbutton(
-            checks,
-            text="Show info in figure title",
-            variable=self.figure_title_var,
-            command=self._replot_fresh,
-        ).pack(anchor="w")
-        row += 1
-
-        ttk.Separator(panel).grid(row=row, column=0, columnspan=2, sticky="ew", pady=8)
-        row += 1
-        for label, variable in (
-            ("x min", self.xmin_var),
-            ("x max", self.xmax_var),
-            ("y min", self.ymin_var),
-            ("y max", self.ymax_var),
-        ):
-            self._entry_row(panel, row, label, variable)
-            row += 1
-
-        buttons = ttk.Frame(panel)
-        buttons.grid(row=row, column=0, columnspan=2, sticky="ew", pady=(10, 2))
-        buttons.columnconfigure((0, 1), weight=1)
-        ttk.Button(buttons, text="Plot", command=self._replot_fresh).grid(
-            row=0, column=0, sticky="ew", padx=(0, 2)
-        )
-        ttk.Button(buttons, text="Auto ranges", command=self.auto_ranges).grid(
-            row=0, column=1, sticky="ew", padx=(2, 0)
+        panel, row = outer, outer_row + 1
+        ttk.Button(panel, text="Plot", command=self._replot_fresh).grid(
+            row=row, column=0, columnspan=2, sticky="ew", padx=2, pady=(10, 2)
         )
         row += 1
         ttk.Button(panel, text="Save figure…", command=self.save_figure).grid(
@@ -917,12 +925,15 @@ class PhdfPlotGui(tk.Tk):
             if len(self.dump_paths) < 2:
                 raise ValueError("Open a directory containing at least two PHDF dumps")
             self.playing = True
+            self.renderer.hold_text_scales(True)
             self.play_button.configure(text="⏸ Pause")
             self._schedule_next_frame()
         except Exception as exc:
             self._show_error("Could not start playback", exc)
 
     def pause_playback(self) -> None:
+        if self.playing:
+            self.renderer.hold_text_scales(False)
         self.playing = False
         if self._play_job is not None:
             self.after_cancel(self._play_job)
@@ -1050,12 +1061,9 @@ class PhdfPlotGui(tk.Tk):
             self.variable_combo["values"] = [
                 variable.name for variable in info.variables
             ]
-            primary = self.viewer.primary_selection
-            self.variable_var.set(primary.variable)
-            self.indices_var.set(",".join(str(index) for index in primary.indices))
+            self._sync_panels_from_viewer()
 
         attempt(populate)
-        attempt(self._refresh_line_panel_list)
         attempt(self._refresh_scene_slice_list)
         attempt(self.load_variable)
         same_series = self.viewer.last_result_transition is ResultTransition.SAME_SERIES
@@ -1063,7 +1071,6 @@ class PhdfPlotGui(tk.Tk):
             self._update_slice_range,
             reset=not same_series or not self._slice_initialized,
         )
-        attempt(self._sync_lineout_controls)
         comparison = self.viewer.comparison_info
         self.comparison_label_var.set(
             "Run B: (none)" if comparison is None else f"Run B: {comparison.path.name}"
@@ -1073,7 +1080,13 @@ class PhdfPlotGui(tk.Tk):
         if failure is not None:
             self._show_error("Could not load dump", failure)
             return
-        attempt(self.auto_ranges, redraw=False, preserve_spatial=same_series)
+        attempt(self._sync_lineout_controls)
+        attempt(
+            self.auto_ranges,
+            redraw=False,
+            preserve_spatial=same_series,
+            all_panels=True,
+        )
         self.plot()
         if notices:
             self.status_var.set(notices[-1])
@@ -1081,6 +1094,7 @@ class PhdfPlotGui(tk.Tk):
     def _variable_selected(self, _event=None) -> None:
         self.load_variable()
         self.auto_ranges(redraw=False)
+        self._refresh_panel_list()
         self.plot()
 
     def _set_slice_controls_enabled(self, enabled: bool) -> None:
@@ -1237,17 +1251,12 @@ class PhdfPlotGui(tk.Tk):
             **{name: var.get() for name, var in self.reflect_vars.items()}
         )
 
-    def _sync_lineout_controls(self) -> None:
-        state = self.viewer.lineout_state
-        if state is None:
-            self.lineout_frame.grid_remove()
-            self.reflect_frame.grid_remove()
-            self.lineout_mode_var.set(False)
-            if self.viewer.render_mode is RenderMode.LINEOUT_1D:
-                self.viewer.set_render_mode(RenderMode.SLICE_2D)
-            return
-        self.lineout_frame.grid()
-        self.reflect_frame.grid()
+    def _lineout_spec(self) -> LineoutSpec:
+        return LineoutSpec(
+            self._lineout_direction(), float(self.lineout_position_var.get())
+        )
+
+    def _set_lineout_vars(self, state) -> None:
         self.lineout_direction_var.set(
             dict(LINEOUT_DIRECTION_LABELS)[state.spec.direction.value]
         )
@@ -1257,31 +1266,42 @@ class PhdfPlotGui(tk.Tk):
         self.lineout_axis_label.set(
             "{} =".format("y" if state.spec.direction is LineoutDirection.X else "x")
         )
-        self.lineout_mode_var.set(self.viewer.lineout_active)
+
+    def _sync_lineout_controls(self) -> None:
+        """Show the selected panel's lineout and reflection settings."""
+        probe = self.viewer.lineout_state_for(LineoutSpec())
+        if probe is None or not self._panels:
+            self.lineout_frame.grid_remove()
+            self.reflect_frame.grid_remove()
+            self.lineout_mode_var.set(False)
+            return
+        settings = self._panels[self._sel].settings
+        self.lineout_frame.grid()
+        self.reflect_frame.grid()
+        self._set_lineout_vars(self.viewer.lineout_state_for(settings.lineout))
+        self.lineout_mode_var.set(settings.as_lineout)
+        for name, var in self.reflect_vars.items():
+            var.set(getattr(settings.reflection, name))
 
     def _lineout_mode_toggled(self) -> None:
-        if self.viewer.lineout_state is None:
+        if self.viewer.lineout_state_for(LineoutSpec()) is None:
             return
         try:
-            self.viewer.set_render_mode(
-                RenderMode.LINEOUT_1D
-                if self.lineout_mode_var.get()
-                else RenderMode.SLICE_2D
-            )
-            self.auto_ranges(redraw=False)
+            self.auto_ranges(redraw=False, all_panels=self.apply_all_var.get())
             self.plot()
         except Exception as exc:
             self._show_error("Could not update lineout", exc)
 
     def _lineout_direction_changed(self, _event=None) -> None:
-        if self.viewer.lineout_state is None:
+        if self.viewer.lineout_state_for(LineoutSpec()) is None:
             return
         try:
-            self.viewer.set_lineout(self._lineout_direction(), reset_position=True)
-            self._sync_lineout_controls()
-            if self.viewer.lineout_active:
-                self.auto_ranges(redraw=False)
-                self.plot()
+            self._set_lineout_vars(
+                self.viewer.lineout_state_for(LineoutSpec(self._lineout_direction()))
+            )
+            if self.lineout_mode_var.get():
+                self.auto_ranges(redraw=False, all_panels=self.apply_all_var.get())
+            self.plot()
         except Exception as exc:
             self._show_error("Could not update lineout", exc)
 
@@ -1301,37 +1321,46 @@ class PhdfPlotGui(tk.Tk):
 
     def _lineout_changed(self) -> None:
         self._lineout_job = None
-        if self.viewer.lineout_state is None:
+        if self.viewer.lineout_state_for(LineoutSpec()) is None:
             return
         try:
-            self.viewer.set_lineout(
-                self._lineout_direction(), float(self.lineout_position_var.get())
-            )
-            self._sync_lineout_controls()
-            if self.viewer.lineout_active:
-                self.auto_ranges(redraw=False)
+            self._set_lineout_vars(self.viewer.lineout_state_for(self._lineout_spec()))
+            if self.lineout_mode_var.get():
+                self.auto_ranges(
+                    redraw=False,
+                    preserve_spatial=True,
+                    all_panels=self.apply_all_var.get(),
+                )
                 self.plot()
         except Exception as exc:
             self._show_error("Could not update lineout", exc)
 
     def _lineout_step(self, cells: int) -> None:
-        if self.viewer.lineout_state is None:
+        state = self.viewer.lineout_state_for(self._lineout_spec())
+        if state is None:
             return
         try:
-            self.viewer.step_lineout(cells)
-            self._sync_lineout_controls()
-            if self.viewer.lineout_active:
-                self.auto_ranges(redraw=False)
+            position = state.spec.position + cells * state.step
+            self._set_lineout_vars(
+                self.viewer.lineout_state_for(
+                    LineoutSpec(state.spec.direction, position)
+                )
+            )
+            if self.lineout_mode_var.get():
+                self.auto_ranges(
+                    redraw=False,
+                    preserve_spatial=True,
+                    all_panels=self.apply_all_var.get(),
+                )
                 self.plot()
         except Exception as exc:
             self._show_error("Could not update lineout", exc)
 
     def _reflection_toggled(self) -> None:
-        if self.viewer.lineout_state is None:
+        if self.viewer.lineout_state_for(LineoutSpec()) is None:
             return
         try:
-            self.viewer.set_reflection(self._reflection())
-            self.auto_ranges(redraw=False)
+            self.auto_ranges(redraw=False, all_panels=self.apply_all_var.get())
             self.plot()
         except Exception as exc:
             self._show_error("Could not update reflection", exc)
@@ -1355,27 +1384,221 @@ class PhdfPlotGui(tk.Tk):
         self.slice_position_text.set(f"{self.slice_position_var.get():.8g}")
         self._slice_changed()
 
+    # -- panels ------------------------------------------------------------------
+
+    @staticmethod
+    def _panel_label(selection: FieldSelection) -> str:
+        indices = ",".join(str(index) for index in selection.indices)
+        return f"{selection.variable} [{indices}]" if indices else selection.variable
+
+    def _sync_panels_from_viewer(self) -> None:
+        """Adopt the viewer's panels (it drops ones that do not fit a new dump)."""
+        panels = list(self.viewer.panels)
+        if self._panels:
+            # Keep our settings; the viewer only reports which panels survived.
+            panels = [
+                PanelSpec(panel.selection, panel.settings) for panel in panels
+            ]
+        else:
+            # First dump: seed the default panel from the restored preferences.
+            first = panels[0]
+            panels[0] = PanelSpec(
+                first.selection, self._read_settings(first.settings)
+            )
+        self._panels = panels
+        self._sel = min(self._sel, len(panels) - 1)
+        self._refresh_panel_list()
+        self._load_panel(self._sel)
+
+    def _refresh_panel_list(self) -> None:
+        for child in self.panel_rows_frame.winfo_children():
+            child.destroy()
+        self.panel_rows_frame.columnconfigure(1, weight=1)
+        self._hidden_vars = []
+        self.sel_var.set(self._sel)
+        for index, panel in enumerate(self._panels):
+            hidden = tk.BooleanVar(value=panel.settings.hidden)
+            self._hidden_vars.append(hidden)
+            ttk.Checkbutton(
+                self.panel_rows_frame,
+                text="Hide",
+                variable=hidden,
+                command=lambda i=index: self._hidden_toggled(i),
+            ).grid(row=index, column=0, sticky="w")
+            ttk.Radiobutton(
+                self.panel_rows_frame,
+                text=self._panel_label(panel.selection),
+                variable=self.sel_var,
+                value=index,
+                command=lambda i=index: self._select_panel(i),
+            ).grid(row=index, column=1, sticky="w", padx=(6, 0))
+        self.remove_panel_button.configure(
+            state="normal" if len(self._panels) > 1 else "disabled"
+        )
+        self._install_controls_scroll_tag(self.panel_rows_frame)
+
+    def _hidden_toggled(self, index: int) -> None:
+        settings = self._panels[index].settings
+        self._panels[index] = replace(
+            self._panels[index],
+            settings=replace(settings, hidden=self._hidden_vars[index].get()),
+        )
+        if self.viewer.dataset is not None:
+            self.plot()
+
+    def _select_panel(self, index: int) -> None:
+        if index == self._sel:
+            return
+        try:
+            self._store_panel()
+        except Exception as exc:
+            self.sel_var.set(self._sel)
+            self._show_error("Could not select panel", exc)
+            return
+        self._sel = index
+        self._load_panel(index)
+
+    def _load_panel(self, index: int) -> None:
+        """Show panel ``index``'s variable and settings in the controls."""
+        panel = self._panels[index]
+        settings = panel.settings
+        self.variable_var.set(panel.selection.variable)
+        self.indices_var.set(",".join(str(i) for i in panel.selection.indices))
+        name = settings.colormap
+        reverse = name.endswith("_r")
+        self.cmap_var.set(name[:-2] if reverse else name)
+        self.cmap_reverse.set(reverse)
+        self.log_var.set(settings.logarithmic)
+        self.mesh_var.set(settings.show_block_outlines)
+        self.equal_aspect_var.set(settings.equal_aspect)
+        limits = settings.limits
+        for variable, value in (
+            (self.xmin_var, limits.x_min),
+            (self.xmax_var, limits.x_max),
+            (self.ymin_var, limits.y_min),
+            (self.ymax_var, limits.y_max),
+            (self.vmin_var, limits.value_min),
+            (self.vmax_var, limits.value_max),
+        ):
+            variable.set("" if value is None else f"{value:.8g}")
+        self.y_label_var.set(settings.y_label)
+        if self.viewer.dataset is not None:
+            self.load_variable()
+            self._sync_lineout_controls()
+
+    def _read_settings(self, base: PanelSettings) -> PanelSettings:
+        """Return ``base`` updated from the selected-panel controls."""
+        settings = replace(
+            base,
+            colormap=colormap_name(self.cmap_var.get(), self.cmap_reverse.get()),
+            logarithmic=self.log_var.get(),
+            show_block_outlines=self.mesh_var.get(),
+            equal_aspect=self.equal_aspect_var.get(),
+            limits=AxisLimits(
+                optional_float(self.xmin_var.get()),
+                optional_float(self.xmax_var.get()),
+                optional_float(self.ymin_var.get()),
+                optional_float(self.ymax_var.get()),
+                optional_float(self.vmin_var.get()),
+                optional_float(self.vmax_var.get()),
+            ),
+            y_label=self.y_label_var.get().strip(),
+        )
+        if self.viewer.lineout_state_for(LineoutSpec()) is not None:
+            settings = replace(
+                settings,
+                as_lineout=self.lineout_mode_var.get(),
+                lineout=self._lineout_spec(),
+                reflection=self._reflection(),
+            )
+        return settings
+
+    def _store_panel(self) -> None:
+        """Write the controls into the selected panel (and others if requested)."""
+        if not self._panels:
+            return
+        old = self._panels[self._sel]
+        selection = self._field_selection(self.variable_var.get(), self.indices_var.get())
+        new = self._read_settings(old.settings)
+        self._panels[self._sel] = PanelSpec(selection, new)
+        if not self.apply_all_var.get():
+            return
+        changed = {}
+        for group in (
+            ("colormap",),
+            ("logarithmic",),
+            ("show_block_outlines",),
+            ("equal_aspect",),
+            ("as_lineout", "lineout"),
+            ("reflection",),
+        ):
+            if any(getattr(new, name) != getattr(old.settings, name) for name in group):
+                changed.update({name: getattr(new, name) for name in group})
+        limit_changes = {
+            name: getattr(new.limits, name)
+            for name in ("x_min", "x_max", "y_min", "y_max", "value_min", "value_max")
+            if getattr(new.limits, name) != getattr(old.settings.limits, name)
+        }
+        for index, panel in enumerate(self._panels):
+            if index == self._sel:
+                continue
+            settings = replace(panel.settings, **changed)
+            if limit_changes:
+                settings = replace(
+                    settings, limits=replace(settings.limits, **limit_changes)
+                )
+            self._panels[index] = replace(panel, settings=settings)
+
+    def copy_to_all_panels(self) -> None:
+        """Copy the selected panel's look to every panel (not its field or labels)."""
+        try:
+            self._store_panel()
+        except Exception as exc:
+            self._show_error("Could not copy settings", exc)
+            return
+        source = self._panels[self._sel].settings
+        for index, panel in enumerate(self._panels):
+            if index == self._sel:
+                continue
+            target = panel.settings
+            self._panels[index] = replace(
+                panel,
+                settings=replace(
+                    source,
+                    hidden=target.hidden,
+                    y_label=target.y_label,
+                    limits=replace(
+                        source.limits,
+                        value_min=target.limits.value_min,
+                        value_max=target.limits.value_max,
+                    ),
+                ),
+            )
+        if self.viewer.dataset is not None:
+            self.plot()
+
     def add_line_panel(self) -> None:
         self._open_panel_dialog(None)
 
     def edit_line_panel(self, _event=None) -> None:
-        selection = self.line_panel_list.curselection()
-        if not selection:
-            return
-        self._open_panel_dialog(selection[0])
+        if self._panels:
+            self._open_panel_dialog(self._sel)
 
     def _open_panel_dialog(self, panel_index: int | None) -> None:
         """Add a panel or edit an existing panel's variable and selectors."""
-        if self.viewer.dataset is None:
+        if self.viewer.dataset is None or not self._panels:
             return
-
         variables = list(self.variable_combo["values"])
         if not variables:
             return
+        try:
+            self._store_panel()
+        except Exception as exc:
+            self._show_error("Could not update panel", exc)
+            return
         editing = panel_index is not None
-        panels = list(self.viewer.additional_panels)
         if editing:
-            current = panels[panel_index]
+            current = self._panels[panel_index].selection
             preferred = current.variable
             initial_indices = ",".join(str(index) for index in current.indices)
         else:
@@ -1427,12 +1650,19 @@ class PhdfPlotGui(tk.Tk):
                     variable.get(), parse_indices(indices.get(), selector_count)
                 )
                 if editing:
-                    panels[panel_index] = updated
+                    self._panels[panel_index] = replace(
+                        self._panels[panel_index], selection=updated
+                    )
+                    target = panel_index
                 else:
-                    panels.append(updated)
-                self.viewer.set_additional_panels(panels)
-                self._refresh_line_panel_list()
+                    template = replace(self._panels[self._sel].settings, hidden=False)
+                    self._panels.append(PanelSpec(updated, template))
+                    target = len(self._panels) - 1
+                self._sel = target
+                self._refresh_panel_list()
+                self._load_panel(target)
                 dialog.destroy()
+                self.auto_ranges(redraw=False)
                 self.plot()
             except Exception as exc:
                 action = "edit" if editing else "add"
@@ -1456,22 +1686,14 @@ class PhdfPlotGui(tk.Tk):
         combo.focus_set()
 
     def remove_line_panel(self) -> None:
-        selection = self.line_panel_list.curselection()
-        if not selection:
+        if len(self._panels) < 2:
             return
-        panels = list(self.viewer.additional_panels)
-        del panels[selection[0]]
-        self.viewer.set_additional_panels(panels)
-        self._refresh_line_panel_list()
+        del self._panels[self._sel]
+        self._sel = min(self._sel, len(self._panels) - 1)
+        self._refresh_panel_list()
+        self._load_panel(self._sel)
         if self.viewer.dataset is not None:
             self.plot()
-
-    def _refresh_line_panel_list(self) -> None:
-        self.line_panel_list.delete(0, tk.END)
-        for panel in self.viewer.additional_panels:
-            indices = ",".join(str(index) for index in panel.indices)
-            suffix = f" [{indices}]" if indices else ""
-            self.line_panel_list.insert(tk.END, f"{panel.variable}{suffix}")
 
     def _panel_layout_changed(self, _event=None) -> None:
         if self.viewer.dataset is not None:
@@ -1481,7 +1703,11 @@ class PhdfPlotGui(tk.Tk):
         """Apply log color scaling in 2-D or a log y axis in 1-D."""
         if self.viewer.dataset is not None and self.variable_var.get():
             self.viewer.clear_locked_ranges()
-            self.auto_ranges(redraw=True, preserve_spatial=True)
+            self.auto_ranges(
+                redraw=True,
+                preserve_spatial=True,
+                all_panels=self.apply_all_var.get(),
+            )
 
     def _colormap_changed(self, _event=None) -> None:
         if not is_valid_colormap(colormap_name(self.cmap_var.get(), False)):
@@ -1528,7 +1754,7 @@ class PhdfPlotGui(tk.Tk):
             self._rshow,
             artifacts,
             self._theme_id(),
-            parse_y_axis_labels(self.y_labels_var.get()),
+            [],
         )
 
     def _reset_scene_camera(self) -> None:
@@ -1554,7 +1780,6 @@ class PhdfPlotGui(tk.Tk):
             theme = "classic"
         self.theme_var.set(dict(THEMES)[theme])
         self.cmap_reverse.set(self._as_bool(self._pref("reverseColormap", False)))
-        self.y_labels_var.set(str(self._pref("yAxisLabels", "")))
         self.fps_var.set(str(self._pref("fps", 5.0)))
         self.loop_var.set(self._as_bool(self._pref("loop", True)))
         layout = str(self._pref("layout", "auto"))
@@ -1587,7 +1812,6 @@ class PhdfPlotGui(tk.Tk):
             "colormap": self.cmap_var.get(),
             "reverseColormap": self.cmap_reverse.get(),
             "theme": self._theme_id(),
-            "yAxisLabels": self.y_labels_var.get(),
             "layout": layouts.get(self.panel_layout_var.get(), "auto"),
             "fontSize": self.font_size_var.get(),
             "fontScale": self.font_scale_var.get(),
@@ -1621,13 +1845,23 @@ class PhdfPlotGui(tk.Tk):
         except Exception:
             self.indices_var.set(",".join("0" for _ in range(count)))
 
-    def auto_ranges(self, redraw=True, preserve_spatial=False) -> None:
+    def auto_ranges(self, redraw=True, preserve_spatial=False, all_panels=False) -> None:
+        """Fill in automatic ranges for the selected panel (or every panel)."""
         try:
-            request = self._plot_request_from_controls()
-            ranges = self.viewer.suggested_ranges(
-                request.primary, preserve_spatial_limits=preserve_spatial
-            )
-            self._apply_suggested_ranges(ranges)
+            self._sync_viewer()
+            indices = range(len(self._panels)) if all_panels else (self._sel,)
+            for index in indices:
+                panel = self._panels[index]
+                ranges = self.viewer.suggested_ranges(
+                    panel.selection, preserve_spatial_limits=preserve_spatial, panel=index
+                )
+                if index == self._sel:
+                    self._apply_suggested_ranges(ranges)
+                    self._store_panel()
+                else:
+                    self._panels[index] = replace(
+                        panel, settings=replace(panel.settings, limits=ranges.limits)
+                    )
             if redraw:
                 self.plot()
         except Exception as exc:
@@ -1640,68 +1874,90 @@ class PhdfPlotGui(tk.Tk):
             parse_indices(indices_text, len(info.selectable_shape)),
         )
 
-    def _plot_request_from_controls(self):
+    def _sync_viewer(self) -> None:
+        """Store the controls and hand the viewer every panel and global option."""
         layout = {
             "Auto": PanelLayout.AUTO,
             "Left–right": PanelLayout.HORIZONTAL,
             "Top–bottom": PanelLayout.VERTICAL,
         }[self.panel_layout_var.get()]
-        primary = self._field_selection(self.variable_var.get(), self.indices_var.get())
         self.viewer.set_slice(
             SlicePlane(self.slice_plane_var.get()),
             float(self.slice_position_var.get()),
             self.slice_swap_var.get(),
         )
-        if self.viewer.lineout_state is not None:
-            self.viewer.set_lineout(
-                self._lineout_direction(), float(self.lineout_position_var.get())
-            )
-            self.viewer.set_reflection(self._reflection())
-            self.viewer.set_render_mode(
-                RenderMode.LINEOUT_1D
-                if self.lineout_mode_var.get()
-                else RenderMode.SLICE_2D
-            )
-        else:
+        if self.viewer.lineout_state_for(LineoutSpec()) is None:
             self.viewer.set_render_mode(
                 RenderMode.SCENE_3D
                 if self.scene_mode_var.get()
                 else RenderMode.SLICE_2D
             )
-        self.viewer.configure(
-            primary=primary,
-            limits=AxisLimits(
-                optional_float(self.xmin_var.get()),
-                optional_float(self.xmax_var.get()),
-                optional_float(self.ymin_var.get()),
-                optional_float(self.ymax_var.get()),
-                optional_float(self.vmin_var.get()),
-                optional_float(self.vmax_var.get()),
+        self._store_panel()
+        style = PlotStyle(
+            log_floor=float(self.floor_var.get()),
+            auto_scale_style=self.auto_style_var.get(),
+            base_font_size=float(self.font_size_var.get()),
+            font_scale=float(self.font_scale_var.get()) / 100.0,
+            panel_layout=layout,
+            appearance=build_plot_appearance(
+                self._rshow, self._theme_id(), self._activate_text_rendering()
             ),
-            style=PlotStyle(
-                colormap=colormap_name(self.cmap_var.get(), self.cmap_reverse.get()),
-                logarithmic=self.log_var.get(),
-                log_floor=float(self.floor_var.get()),
-                show_block_outlines=self.mesh_var.get(),
-                equal_aspect=self.equal_aspect_var.get(),
-                auto_scale_style=self.auto_style_var.get(),
-                base_font_size=float(self.font_size_var.get()),
-                font_scale=float(self.font_scale_var.get()) / 100.0,
-                panel_layout=layout,
-                appearance=build_plot_appearance(
-                    self._rshow, self._theme_id(), self._activate_text_rendering()
-                ),
-                fast_render=self.fast_render_var.get(),
-                show_figure_title=self.figure_title_var.get(),
-            ),
+            fast_render=self.fast_render_var.get(),
+            show_figure_title=self.figure_title_var.get(),
         )
+        if style != self._pushed_style:
+            self.viewer.set_style(style)
+            self._pushed_style = style
+        self.viewer.set_panels(self._panels)
         self.viewer.set_value_scale_locked(self.lock_colorscale_var.get())
+
+    def _plot_request_from_controls(self):
+        self._sync_viewer()
         return self.viewer.plot_request()
 
+    def _find_series_ranges(self) -> None:
+        if self.session.dataset is None:
+            return
+        self.pause_playback()
+        try:
+            self._sync_viewer()
+            self.config(cursor="watch")
+
+            def report(done, total):
+                self.series_ranges_label.configure(
+                    text="Scanning the series… {}/{}".format(done, total)
+                )
+                self.update()
+                return True
+
+            found = self.viewer.find_series_ranges(report)
+        except Exception as exc:
+            self.config(cursor="")
+            self.series_ranges_label.configure(text="")
+            self._show_error("Find series ranges", exc)
+            return
+        self.config(cursor="")
+        self.lock_colorscale_var.set(True)
+        lines = [
+            "{}: {:.6g} … {:.6g}".format(
+                panel.selection.variable, limits.value_min, limits.value_max
+            )
+            for panel, limits in zip(self._panels, found)
+            if limits.value_min is not None
+        ]
+        self.series_ranges_label.configure(
+            text="Range over {} dumps (locked)\n{}".format(
+                len(self.dump_paths) or 1, "\n".join(lines)
+            )
+        )
+        self.auto_ranges(redraw=True, all_panels=True)
+
     def _lock_toggled(self) -> None:
+        if not self.lock_colorscale_var.get():
+            self.series_ranges_label.configure(text="")
         self.viewer.set_value_scale_locked(self.lock_colorscale_var.get())
         if self.session.dataset is not None:
-            self.auto_ranges(redraw=True)
+            self.auto_ranges(redraw=True, all_panels=True)
 
     def _view_changed(self, _event=None) -> None:
         if self.viewer.render_mode is RenderMode.SCENE_3D and self.figure.axes:

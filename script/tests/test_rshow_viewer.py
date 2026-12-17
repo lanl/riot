@@ -133,6 +133,38 @@ class ViewerTests(unittest.TestCase):
             self.assertEqual(selection.slice_spec.plane, SlicePlane.XZ)
             self.assertTrue(selection.slice_spec.swap_axes)
 
+    def test_series_ranges_cover_every_dump_and_lock_the_scale(self):
+        paths = self.add_series("run.out0", (0.0, 1.0, 2.0))
+        with self.viewer() as viewer:
+            viewer.open(paths[0])
+            viewer.select_primary("rho")
+            current = viewer.suggested_ranges().limits
+            calls = []
+            found = viewer.find_series_ranges(lambda done, total: calls.append(done))
+            self.assertEqual(calls, [0, 1, 2, 3])
+            # offsets 0, 1, 2 shift rho by one per dump, so the span grows by two
+            self.assertEqual(found[0].value_min, current.value_min)
+            self.assertEqual(found[0].value_max, current.value_max + 2.0)
+            self.assertTrue(viewer.value_scale_locked)
+            viewer.step(1)
+            later = viewer.suggested_ranges().limits
+            self.assertEqual(
+                (later.value_min, later.value_max),
+                (found[0].value_min, found[0].value_max),
+            )
+            self.assertEqual(
+                viewer.plot_request().panels[0].locked_range,
+                (found[0].value_min, found[0].value_max),
+            )
+
+    def test_cancelled_series_search_changes_nothing(self):
+        paths = self.add_series("run.out0", (0.0, 1.0))
+        with self.viewer() as viewer:
+            viewer.open(paths[0])
+            viewer.select_primary("rho")
+            self.assertIsNone(viewer.find_series_ranges(lambda done, total: False))
+            self.assertFalse(viewer.value_scale_locked)
+
     def test_navigation_clamps_steps_and_only_loops_when_requested(self):
         primary = self.add_series("run.out0", (0.0, 1.0))
         with self.viewer() as viewer:

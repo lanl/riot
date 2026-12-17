@@ -26,6 +26,8 @@ from .models import (
     LineoutState,
     Reflection,
     FieldSelection,
+    PanelSettings,
+    PanelSpec,
     PlotDimension,
     PlotRequest,
     PlotStyle,
@@ -67,6 +69,7 @@ class RshowViewer:
         self._comparison_mode = ComparisonMode.TIME
         self._primary = None
         self._additional_panels = ()
+        self._panel_settings = (PanelSettings(),)
         self._slice_spec = SliceSpec()
         self._lineout_spec = LineoutSpec()
         self._notices = []
@@ -75,6 +78,7 @@ class RshowViewer:
         self._style = PlotStyle()
         self._value_scale_locked = False
         self._locked_ranges = {}
+        self._series_ranges = {}
         self._last_result_transition = ResultTransition.NEW_RESULT
         self._render_mode = RenderMode.SLICE_2D
         self._scene_slices = ()
@@ -121,6 +125,17 @@ class RshowViewer:
         )
 
     @property
+    def panels(self) -> tuple[PanelSpec, ...]:
+        """All panels, primary first, with resolved selections and their settings."""
+        if self._primary is None:
+            return ()
+        selections = (self.primary_selection, *self.additional_panels)
+        return tuple(
+            PanelSpec(selection, settings)
+            for selection, settings in zip(selections, self._panel_settings)
+        )
+
+    @property
     def slice_state(self) -> SliceState | None:
         if (
             self.dataset is None
@@ -150,15 +165,31 @@ class RshowViewer:
             replace(self._lineout_spec, position=position), low, high, step
         )
 
+    def lineout_state_for(self, spec: LineoutSpec) -> LineoutState | None:
+        """Position limits for ``spec`` on the open 2-D dump (``None`` otherwise).
+
+        The returned state's spec has its position clamped into the domain.
+        """
+        if self.dataset is None or self.dump_info.dimension is not PlotDimension.TWO_D:
+            return None
+        low, high, step = lineout_bounds(self.dataset, spec.direction)
+        position = spec.position
+        position = 0.5 * (low + high) if position is None else min(max(position, low), high)
+        return LineoutState(replace(spec, position=position), low, high, step)
+
     @property
     def reflection(self) -> Reflection:
         return self._reflection
 
     @property
     def lineout_active(self) -> bool:
-        """True when a 2-D dump is currently shown as a 1-D lineout."""
+        """True when the primary panel of a 2-D dump is shown as a 1-D lineout."""
+        return self._panel_lineout(self._panel_settings[0])
+
+    def _panel_lineout(self, settings: PanelSettings) -> bool:
         return (
-            self._render_mode is RenderMode.LINEOUT_1D
+            settings.as_lineout
+            and self._render_mode is not RenderMode.SCENE_3D
             and self.dataset is not None
             and self.dump_info.dimension is PlotDimension.TWO_D
         )
@@ -198,6 +229,7 @@ class RshowViewer:
             else ResultTransition.NEW_RESULT
         )
         if self._last_result_transition is ResultTransition.NEW_RESULT:
+            self.clear_series_ranges()
             self._camera = replace(
                 self._camera,
                 x_limits=None,
@@ -304,7 +336,58 @@ class RshowViewer:
         if normalized != self._additional_panels:
             self.clear_locked_ranges()
         self._additional_panels = normalized
+        self._panel_settings = self._fit_settings(
+            self._panel_settings, len(normalized) + 1
+        )
         return self.additional_panels
+
+    @staticmethod
+    def _fit_settings(settings, count):
+        """Resize ``settings`` to ``count`` entries; new panels copy the primary's."""
+        template = replace(settings[0], hidden=False)
+        return tuple(
+            settings[index] if index < len(settings) else template
+            for index in range(count)
+        )
+
+    def set_panels(self, panels) -> tuple[PanelSpec, ...]:
+        """Replace every panel (primary first) together with its settings."""
+        panels = tuple(panels)
+        if not panels:
+            raise InvalidSelectionError("At least one panel is required")
+        selections = tuple(
+            self._validate_selection(
+                FieldSelection(panel.selection.variable, tuple(panel.selection.indices))
+            )
+            for panel in panels
+        )
+        settings = tuple(self._validated_settings(panel.settings) for panel in panels)
+        if selections != (self._primary, *self._additional_panels):
+            self.clear_locked_ranges()
+        self._primary = selections[0]
+        self._additional_panels = selections[1:]
+        self._panel_settings = settings
+        return self.panels
+
+    def set_panel_settings(self, index: int, settings: PanelSettings) -> PanelSettings:
+        if not 0 <= index < len(self._panel_settings):
+            raise InvalidSelectionError(f"There is no panel {index}")
+        settings = self._validated_settings(settings)
+        updated = list(self._panel_settings)
+        updated[index] = settings
+        self._panel_settings = tuple(updated)
+        return settings
+
+    @staticmethod
+    def _validated_settings(settings: PanelSettings) -> PanelSettings:
+        if not isinstance(settings, PanelSettings):
+            raise InvalidSelectionError("Panel settings are required")
+        return settings
+
+    def _apply_to_all_panels(self, **fields) -> None:
+        self._panel_settings = tuple(
+            replace(settings, **fields) for settings in self._panel_settings
+        )
 
     def set_slice(
         self,
@@ -356,6 +439,7 @@ class RshowViewer:
             self._lineout_spec = state.spec
         if self._lineout_spec != previous:
             self.clear_locked_ranges()
+        self._apply_to_all_panels(lineout=self._lineout_spec)
         return state
 
     def step_lineout(self, cells: int) -> LineoutState | None:
@@ -377,6 +461,7 @@ class RshowViewer:
         if selected != self._reflection:
             self.clear_locked_ranges()
         self._reflection = selected
+        self._apply_to_all_panels(reflection=selected)
         return selected
 
     def step_slice(self, cells: int) -> SliceState | None:
@@ -396,7 +481,12 @@ class RshowViewer:
             state = self.slice_state
             if state is not None:
                 self._scene_slices = (SceneSlice(state.spec),)
+        was_lineout = self._render_mode is RenderMode.LINEOUT_1D
         self._render_mode = selected
+        if selected is RenderMode.LINEOUT_1D:
+            self._apply_to_all_panels(as_lineout=True)
+        elif was_lineout:
+            self._apply_to_all_panels(as_lineout=False)
         return selected
 
     def set_scene_slices(self, slices) -> tuple[SceneSlice, ...]:
@@ -473,8 +563,133 @@ class RshowViewer:
             self.set_additional_panels(additional_panels)
         if limits is not None:
             self._limits = limits
+            self._panel_settings = tuple(
+                replace(
+                    settings,
+                    limits=limits
+                    if index == 0
+                    else replace(limits, value_min=None, value_max=None),
+                )
+                for index, settings in enumerate(self._panel_settings)
+            )
         if style is not None:
             self._style = style
+            self._apply_to_all_panels(
+                colormap=style.colormap,
+                logarithmic=style.logarithmic,
+                show_block_outlines=style.show_block_outlines,
+                equal_aspect=style.equal_aspect,
+            )
+
+    def set_style(self, style: PlotStyle) -> None:
+        """Set the figure-wide style without touching any panel's own settings."""
+        self._style = style
+
+    def clear_series_ranges(self) -> None:
+        self._series_ranges.clear()
+
+    @property
+    def series_ranges_active(self) -> bool:
+        return bool(self._series_ranges) and self._value_scale_locked
+
+    def find_series_ranges(self, progress=None) -> list[AxisLimits] | None:
+        """Find every panel's value range over the whole output series and lock to it.
+
+        Each dump of the open series (and run B's matching dumps while a comparison
+        is shown) is read once. The union of the panels' value ranges, plus the
+        y range of line plots, is remembered and the value scale is locked, so the
+        ranges stay fixed while stepping or playing through the series. Dumps that
+        cannot be read or lack a panel's variable are skipped. ``progress(done,
+        total)`` may return ``False`` to cancel, in which case nothing changes and
+        ``None`` is returned. The result has one :class:`AxisLimits` per panel
+        (hidden ones included) holding the ``value_*`` range and, for line plots,
+        ``y_*``.
+        """
+        if self.dataset is None or self._primary is None:
+            raise DumpOpenError("No dump is open")
+        panels = self.panels
+        paths = tuple(self.dump_info.neighboring_dumps) or (self.dump_info.path,)
+        partners = self.comparison_paths_for(paths) if self.comparison_active else None
+        found = [None] * len(panels)
+        reader = RshowSession(self._reader_factory)
+        partner_reader = RshowSession(self._reader_factory)
+        try:
+            for done, path in enumerate(paths):
+                if progress is not None and progress(done, len(paths)) is False:
+                    return None
+                try:
+                    reader.open(path)
+                    extra = ()
+                    if partners is not None:
+                        partner_reader.open(partners[done])
+                        extra = (partner_reader.dataset,)
+                except Exception:
+                    continue
+                for index, panel in enumerate(panels):
+                    try:
+                        limits = self._series_limits(
+                            reader.dataset, extra, panel
+                        )
+                    except Exception:
+                        continue
+                    found[index] = (
+                        limits
+                        if found[index] is None
+                        else self._union_limits(found[index], limits)
+                    )
+            if progress is not None:
+                progress(len(paths), len(paths))
+        finally:
+            reader.close()
+            partner_reader.close()
+        if all(item is None for item in found):
+            raise InvalidSelectionError("No dump in the series could be read")
+        self.set_value_scale_locked(True)
+        results = []
+        for panel, limits in zip(panels, found):
+            results.append(limits if limits is not None else AxisLimits())
+            if limits is not None:
+                self._series_ranges[
+                    self._range_key(panel.selection, panel.settings)
+                ] = limits
+        return results
+
+    def _series_limits(self, dataset, extra, panel) -> AxisLimits:
+        settings = panel.settings
+        selection = replace(
+            panel.selection,
+            slice_spec=self.slice_state.spec
+            if self.dump_info.dimension is PlotDimension.THREE_D
+            else None,
+        )
+        datasets = (dataset, *extra)
+        if self._panel_lineout(settings):
+            datasets = tuple(
+                LineoutView(item, settings.lineout, settings.reflection)
+                for item in datasets
+            )
+        limits = suggest_ranges(
+            datasets[0],
+            selection,
+            settings.logarithmic,
+            self._style.log_floor,
+            datasets[1:],
+        ).limits
+        return AxisLimits(
+            y_min=limits.y_min,
+            y_max=limits.y_max,
+            value_min=limits.value_min,
+            value_max=limits.value_max,
+        )
+
+    @staticmethod
+    def _union_limits(first: AxisLimits, second: AxisLimits) -> AxisLimits:
+        return AxisLimits(
+            y_min=min(first.y_min, second.y_min),
+            y_max=max(first.y_max, second.y_max),
+            value_min=min(first.value_min, second.value_min),
+            value_max=max(first.value_max, second.value_max),
+        )
 
     def set_value_scale_locked(self, enabled: bool) -> None:
         enabled = bool(enabled)
@@ -489,25 +704,30 @@ class RshowViewer:
         self,
         selection: FieldSelection | None = None,
         preserve_spatial_limits: bool = False,
+        panel: int = 0,
     ):
+        """Automatic ranges for ``selection`` as shown by panel ``panel``."""
         selected = self._require_selection(selection)
-        lineout = self.lineout_active
+        settings = self._panel_settings[min(max(panel, 0), len(self._panel_settings) - 1)]
+        lineout = self._panel_lineout(settings)
         ranges = suggest_ranges(
-            self._view(self.dataset),
+            self._view(self.dataset, settings),
             selected,
-            self._style.logarithmic,
+            settings.logarithmic,
             self._style.log_floor,
-            (self._view(self.comparison_dataset),) if self.comparison_active else (),
+            (self._view(self.comparison_dataset, settings),)
+            if self.comparison_active
+            else (),
         )
         limits = ranges.limits
         if (
-            self._reflection.any
+            settings.reflection.any
             and not lineout
             and self.dump_info.dimension is PlotDimension.TWO_D
         ):
             x_min, x_max, y_min, y_max = reflected_extent(
                 (limits.x_min, limits.x_max, limits.y_min, limits.y_max),
-                self._reflection,
+                settings.reflection,
             )
             limits = replace(limits, x_min=x_min, x_max=x_max, y_min=y_min, y_max=y_max)
         if (
@@ -528,64 +748,85 @@ class RshowViewer:
                 )
             )
             low, high = finite_range(
-                blocks, self._style.logarithmic, self._style.log_floor
+                blocks, settings.logarithmic, self._style.log_floor
             )
             limits = replace(limits, value_min=low, value_max=high)
         if self._value_scale_locked:
-            low, high = self._range_for(selected, limits.value_min, limits.value_max)
+            low, high = self._range_for(
+                selected, limits.value_min, limits.value_max, settings
+            )
             limits = replace(limits, value_min=low, value_max=high)
+            series = self._series_ranges.get(self._range_key(selected, settings))
+            if series is not None and (
+                lineout or self.dump_info.dimension is PlotDimension.ONE_D
+            ):
+                limits = replace(limits, y_min=series.y_min, y_max=series.y_max)
         if preserve_spatial_limits:
+            current = settings.limits
             if self.dump_info.dimension is PlotDimension.ONE_D or lineout:
-                limits = replace(
-                    limits,
-                    x_min=self._limits.x_min,
-                    x_max=self._limits.x_max,
-                )
+                limits = replace(limits, x_min=current.x_min, x_max=current.x_max)
             else:
                 limits = replace(
                     limits,
-                    x_min=self._limits.x_min,
-                    x_max=self._limits.x_max,
-                    y_min=self._limits.y_min,
-                    y_max=self._limits.y_max,
+                    x_min=current.x_min,
+                    x_max=current.x_max,
+                    y_min=current.y_min,
+                    y_max=current.y_max,
                 )
         return replace(ranges, limits=limits)
 
     def plot_request(self) -> PlotRequest:
         primary = self._require_selection()
         additional = self.additional_panels
-        value_ranges = ()
-        if self._value_scale_locked:
-            value_ranges = tuple(
-                (selection, *self._range_for(selection))
-                for selection in (primary, *additional)
-            )
         dimension = self.dump_info.dimension
+        panels = []
+        for selection, settings in zip((primary, *additional), self._panel_settings):
+            if dimension is PlotDimension.TWO_D and settings.as_lineout:
+                settings = replace(
+                    settings, lineout=self.lineout_state_for(settings.lineout).spec
+                )
+            locked = (
+                self._range_for(selection, settings=settings)
+                if self._value_scale_locked
+                else None
+            )
+            panels.append(PanelSpec(selection, settings, locked))
+        value_ranges = tuple(
+            (panel.selection, *panel.locked_range)
+            for panel in panels
+            if panel.locked_range is not None
+        )
+        first = panels[0].settings
+        lineout_panel = next(
+            (
+                panel.settings
+                for panel in panels
+                if dimension is PlotDimension.TWO_D and panel.settings.as_lineout
+            ),
+            None,
+        )
         if dimension is PlotDimension.THREE_D:
             mode = (
                 self._render_mode
                 if self._render_mode is not RenderMode.LINEOUT_1D
                 else RenderMode.SLICE_2D
             )
-        elif dimension is PlotDimension.TWO_D:
-            mode = (
-                RenderMode.LINEOUT_1D
-                if self._render_mode is RenderMode.LINEOUT_1D
-                else RenderMode.SLICE_2D
-            )
+        elif lineout_panel is not None:
+            mode = RenderMode.LINEOUT_1D
         else:
             mode = RenderMode.SLICE_2D
         return PlotRequest(
             primary,
             additional,
-            self._limits,
+            first.limits,
             self._style,
             value_ranges,
             mode,
             self._scene_slices,
             self._camera,
-            self.lineout_state.spec if mode is RenderMode.LINEOUT_1D else None,
-            self._reflection,
+            None if lineout_panel is None else lineout_panel.lineout,
+            first.reflection,
+            tuple(panels),
         )
 
     def render(self, renderer, figure, canvas_size=None):
@@ -812,11 +1053,16 @@ class RshowViewer:
             self._primary = FieldSelection(
                 variable.name, tuple(0 for _ in variable.selectable_shape)
             )
-        self._additional_panels = tuple(
-            panel
-            for panel in self._additional_panels
+        keep = [
+            index
+            for index, panel in enumerate(self._additional_panels)
             if self._selection_fits_dump(panel)
+        ]
+        settings = self._fit_settings(
+            self._panel_settings, len(self._additional_panels) + 1
         )
+        self._additional_panels = tuple(self._additional_panels[i] for i in keep)
+        self._panel_settings = (settings[0], *(settings[i + 1] for i in keep))
 
     def _selection_fits_dump(self, selection: FieldSelection) -> bool:
         try:
@@ -837,12 +1083,20 @@ class RshowViewer:
         state = self.lineout_state
         if state is not None:
             self._lineout_spec = state.spec
+        # Each panel's lineout must stay inside the (possibly new) domain.
+        self._panel_settings = tuple(
+            replace(settings, lineout=self.lineout_state_for(settings.lineout).spec)
+            if self.lineout_state_for(settings.lineout) is not None
+            else settings
+            for settings in self._panel_settings
+        )
 
-    def _view(self, dataset):
-        """Return ``dataset`` or, in lineout mode, its 1-D lineout view."""
-        if dataset is None or not self.lineout_active:
+    def _view(self, dataset, settings: PanelSettings | None = None):
+        """Return ``dataset`` or, for a lineout panel, its 1-D lineout view."""
+        settings = self._panel_settings[0] if settings is None else settings
+        if dataset is None or not self._panel_lineout(settings):
             return dataset
-        return LineoutView(dataset, self._lineout_spec, self._reflection)
+        return LineoutView(dataset, settings.lineout, settings.reflection)
 
     def _normalize_scene_slices(self) -> None:
         if (
@@ -869,13 +1123,27 @@ class RshowViewer:
             raise InvalidSelectionError("Scene slice opacity must be between 0 and 1")
         return replace(item, opacity=opacity, visible=bool(item.visible))
 
+    def _range_key(self, selection, settings):
+        return (
+            selection,
+            settings.logarithmic,
+            self._style.log_floor,
+            settings.lineout if self._panel_lineout(settings) else None,
+            settings.reflection,
+        )
+
     def _range_for(
         self,
         selection: FieldSelection,
         suggested_low: float | None = None,
         suggested_high: float | None = None,
+        settings: PanelSettings | None = None,
     ) -> tuple[float, float]:
-        key = (selection, self._style.logarithmic, self._style.log_floor)
+        settings = self._panel_settings[0] if settings is None else settings
+        key = self._range_key(selection, settings)
+        series = self._series_ranges.get(key)
+        if series is not None:
+            return series.value_min, series.value_max
         if key not in self._locked_ranges:
             if suggested_low is None or suggested_high is None:
                 datasets = (self.dataset,) + (
@@ -884,10 +1152,10 @@ class RshowViewer:
                 blocks = tuple(
                     block
                     for dataset in datasets
-                    for block in self._view(dataset).select_blocks(selection)
+                    for block in self._view(dataset, settings).select_blocks(selection)
                 )
                 suggested_low, suggested_high = finite_range(
-                    blocks, self._style.logarithmic, self._style.log_floor
+                    blocks, settings.logarithmic, self._style.log_floor
                 )
             self._locked_ranges[key] = (suggested_low, suggested_high)
         return self._locked_ranges[key]

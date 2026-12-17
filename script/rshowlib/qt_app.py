@@ -27,6 +27,7 @@ import math
 import re
 import sys
 import time
+from dataclasses import replace
 from pathlib import Path
 from types import ModuleType
 from typing import Any, Dict, List, Optional, Sequence
@@ -73,6 +74,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QHeaderView,
     QListWidget,
     QMessageBox,
     QProgressDialog,
@@ -81,6 +83,8 @@ from PySide6.QtWidgets import (
     QSizePolicy,
     QSlider,
     QSplitter,
+    QTreeWidget,
+    QTreeWidgetItem,
     QVBoxLayout,
     QWidget,
 )
@@ -294,7 +298,10 @@ class ResultsViewerWidget(QWidget):
             self._renderer = rshow.RshowRenderer(customizer=self._customize_render)
         else:
             self._renderer = rshow.RshowRenderer()
-        self._additional_panels: List[Any] = []
+        self._panels: List[Any] = []
+        self._current_panel = 0
+        self._lineout_capable = False
+        self._lineout_step = 1.0
         self._updating = False
         self._showing_error = False
         self._playing = False
@@ -454,20 +461,180 @@ class ResultsViewerWidget(QWidget):
         )
         controls_layout.addWidget(comparison_group)
 
+        panels_group = QGroupBox("Panels")
+        panels_layout = QVBoxLayout(panels_group)
+        self.panels = QTreeWidget()
+        self.panels.setColumnCount(2)
+        self.panels.setHeaderLabels(["Hide", "Panel"])
+        self.panels.setRootIsDecorated(False)
+        self.panels.setMaximumHeight(130)
+        self.panels.header().setSectionResizeMode(
+            0, QHeaderView.ResizeMode.ResizeToContents
+        )
+        self.panels.header().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        self.panels.currentItemChanged.connect(self._panel_row_changed)
+        self.panels.itemChanged.connect(self._panel_item_changed)
+        panels_layout.addWidget(self.panels)
+        panel_buttons = QHBoxLayout()
+        add_panel = QPushButton("Add…")
+        add_panel.clicked.connect(self._add_panel)
+        panel_buttons.addWidget(add_panel)
+        self.remove_panel_button = QPushButton("Remove")
+        self.remove_panel_button.clicked.connect(self._remove_panel)
+        panel_buttons.addWidget(self.remove_panel_button)
+        panels_layout.addLayout(panel_buttons)
+        controls_layout.addWidget(panels_group)
+
+        panel_group = QGroupBox("Selected panel")
+        panel_layout = QVBoxLayout(panel_group)
+        apply_row = QHBoxLayout()
+        self.apply_all = QCheckBox("Apply changes to all panels")
+        self.apply_all.setToolTip(
+            "When checked, changing a setting below sets it on every panel, not only "
+            "the selected one."
+        )
+        apply_row.addWidget(self.apply_all)
+        copy_all = QPushButton("Copy to all")
+        copy_all.setToolTip(
+            "Copy the selected panel's settings (not its variable, hidden state, "
+            "label or color range) to every other panel."
+        )
+        copy_all.clicked.connect(self._copy_settings_to_all)
+        apply_row.addWidget(copy_all)
+        panel_layout.addLayout(apply_row)
         self.variable = QComboBox()
         self.variable.currentTextChanged.connect(self._variable_changed)
-        controls_layout.addWidget(self._labeled("Variable", self.variable))
+        panel_layout.addWidget(self._labeled("Variable", self.variable))
         self.indices = QLineEdit()
-        self.indices.editingFinished.connect(self._auto_ranges)
-        controls_layout.addWidget(self._labeled("Selector indices", self.indices))
+        self.indices.editingFinished.connect(self._indices_edited)
+        panel_layout.addWidget(self._labeled("Selector indices", self.indices))
         self.shape = QLabel("No field loaded")
         self.shape.setWordWrap(True)
         self.shape.setObjectName("secondary")
-        controls_layout.addWidget(self.shape)
+        panel_layout.addWidget(self.shape)
         indices_hint = QLabel("Example: component,z = 4,0")
         indices_hint.setObjectName("secondary")
-        controls_layout.addWidget(indices_hint)
+        panel_layout.addWidget(indices_hint)
 
+        self.lineout_group = QGroupBox("2-D lineout")
+        lineout_layout = QFormLayout(self.lineout_group)
+        self.lineout_mode = QCheckBox("Plot 1-D lineout instead of image")
+        self.lineout_mode.toggled.connect(self._lineout_mode_changed)
+        lineout_layout.addRow(self.lineout_mode)
+        self.lineout_direction = QComboBox()
+        self.lineout_direction.addItem("Along x", "x")
+        self.lineout_direction.addItem("Along y", "y")
+        self.lineout_direction.currentIndexChanged.connect(
+            self._lineout_direction_changed
+        )
+        lineout_layout.addRow("Direction", self.lineout_direction)
+        self.lineout_axis_label = QLabel("Position")
+        self.lineout_slider = QSlider(Qt.Orientation.Horizontal)
+        self.lineout_slider.setRange(0, SLICE_SLIDER_STEPS)
+        self.lineout_slider.valueChanged.connect(self._lineout_slider_moved)
+        lineout_layout.addRow(self.lineout_axis_label, self.lineout_slider)
+        lineout_position_row = QHBoxLayout()
+        lineout_previous = QPushButton("− cell")
+        lineout_previous.clicked.connect(lambda: self._step_lineout(-1))
+        lineout_position_row.addWidget(lineout_previous)
+        self.lineout_position = ScientificDoubleSpinBox()
+        self.lineout_position.setDecimals(100)
+        self.lineout_position.setRange(-1.0e100, 1.0e100)
+        self.lineout_position.editingFinished.connect(self._lineout_changed)
+        lineout_position_row.addWidget(self.lineout_position, 1)
+        lineout_next = QPushButton("+ cell")
+        lineout_next.clicked.connect(lambda: self._step_lineout(1))
+        lineout_position_row.addWidget(lineout_next)
+        lineout_layout.addRow("Position", lineout_position_row)
+        self.lineout_group.setVisible(False)
+        panel_layout.addWidget(self.lineout_group)
+
+        self.reflect_group = QGroupBox("Reflect across domain boundary")
+        reflect_layout = QGridLayout(self.reflect_group)
+        self.reflect_boxes: Dict[str, QCheckBox] = {}
+        for index, (name, label) in enumerate(
+            (
+                ("x_min", "x min"),
+                ("x_max", "x max"),
+                ("y_min", "y min"),
+                ("y_max", "y max"),
+            )
+        ):
+            box = QCheckBox(label)
+            box.toggled.connect(self._reflection_changed)
+            self.reflect_boxes[name] = box
+            reflect_layout.addWidget(box, index // 2, index % 2)
+        self.reflect_group.setVisible(False)
+        panel_layout.addWidget(self.reflect_group)
+
+        panel_form = QFormLayout()
+        self.colormap = QComboBox()
+        self.colormap.setEditable(True)
+        self.colormap.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
+        self.colormap.addItems(available_colormaps())
+        self.colormap.currentTextChanged.connect(self._colormap_changed)
+        panel_form.addRow("Colormap", self.colormap)
+        self.reverse_colormap = QCheckBox("Reverse colormap")
+        self.reverse_colormap.toggled.connect(
+            lambda _enabled: self._panel_edited("colormap")
+        )
+        panel_form.addRow(self.reverse_colormap)
+        self.y_axis_label = QLineEdit()
+        self.y_axis_label.setPlaceholderText("Automatic")
+        self.y_axis_label.editingFinished.connect(
+            lambda: self._panel_edited("y_label")
+        )
+        panel_form.addRow("Y-axis label", self.y_axis_label)
+        panel_layout.addLayout(panel_form)
+        self.log_scale = QCheckBox("Log scale")
+        self.log_scale.toggled.connect(self._log_changed)
+        panel_layout.addWidget(self.log_scale)
+        self.block_outlines = QCheckBox("Block outlines")
+        self.block_outlines.toggled.connect(
+            lambda _enabled: self._panel_edited("outlines")
+        )
+        panel_layout.addWidget(self.block_outlines)
+        self.equal_aspect = QCheckBox("Equal aspect")
+        self.equal_aspect.setChecked(True)
+        self.equal_aspect.toggled.connect(
+            lambda _enabled: self._panel_edited("aspect")
+        )
+        panel_layout.addWidget(self.equal_aspect)
+        limits_label = QLabel("Plot limits")
+        limits_label.setObjectName("heading")
+        panel_layout.addWidget(limits_label)
+        limits_grid = QGridLayout()
+        self.limit_editors: Dict[str, QLineEdit] = {}
+        for row, (low_name, high_name, low_label, high_label) in enumerate(
+            (
+                ("x_min", "x_max", "x min", "x max"),
+                ("y_min", "y_max", "y min", "y max"),
+                ("value_min", "value_max", "Color min", "Color max"),
+            )
+        ):
+            low_editor = QLineEdit()
+            high_editor = QLineEdit()
+            self.limit_editors[low_name] = low_editor
+            self.limit_editors[high_name] = high_editor
+            group = "limits_" + low_name[:-4]
+            low_editor.editingFinished.connect(
+                lambda group=group: self._panel_edited(group)
+            )
+            high_editor.editingFinished.connect(
+                lambda group=group: self._panel_edited(group)
+            )
+            limits_grid.addWidget(QLabel(low_label), row, 0)
+            limits_grid.addWidget(low_editor, row, 1)
+            limits_grid.addWidget(QLabel(high_label), row, 2)
+            limits_grid.addWidget(high_editor, row, 3)
+        panel_layout.addLayout(limits_grid)
+        auto_ranges = QPushButton("Auto ranges")
+        auto_ranges.clicked.connect(self._auto_ranges_selected)
+        panel_layout.addWidget(auto_ranges)
+        controls_layout.addWidget(panel_group)
+
+        global_group = QGroupBox("Global settings (all panels)")
+        global_layout = QVBoxLayout(global_group)
         self.slice_group = QGroupBox("3-D slice")
         slice_layout = QFormLayout(self.slice_group)
         self.slice_plane = QComboBox()
@@ -529,81 +696,8 @@ class ResultsViewerWidget(QWidget):
         self.scene_reset_camera.clicked.connect(self._reset_scene_camera)
         slice_layout.addRow(self.scene_reset_camera)
         self.slice_group.setVisible(False)
-        controls_layout.addWidget(self.slice_group)
+        global_layout.addWidget(self.slice_group)
 
-        self.lineout_group = QGroupBox("2-D lineout")
-        lineout_layout = QFormLayout(self.lineout_group)
-        self.lineout_mode = QCheckBox("Plot 1-D lineout instead of image")
-        self.lineout_mode.toggled.connect(self._lineout_mode_changed)
-        lineout_layout.addRow(self.lineout_mode)
-        self.lineout_direction = QComboBox()
-        self.lineout_direction.addItem("Along x", "x")
-        self.lineout_direction.addItem("Along y", "y")
-        self.lineout_direction.currentIndexChanged.connect(
-            self._lineout_direction_changed
-        )
-        lineout_layout.addRow("Direction", self.lineout_direction)
-        self.lineout_axis_label = QLabel("Position")
-        self.lineout_slider = QSlider(Qt.Orientation.Horizontal)
-        self.lineout_slider.setRange(0, SLICE_SLIDER_STEPS)
-        self.lineout_slider.valueChanged.connect(self._lineout_slider_moved)
-        lineout_layout.addRow(self.lineout_axis_label, self.lineout_slider)
-        lineout_position_row = QHBoxLayout()
-        lineout_previous = QPushButton("− cell")
-        lineout_previous.clicked.connect(lambda: self._step_lineout(-1))
-        lineout_position_row.addWidget(lineout_previous)
-        self.lineout_position = ScientificDoubleSpinBox()
-        self.lineout_position.setDecimals(100)
-        self.lineout_position.setRange(-1.0e100, 1.0e100)
-        self.lineout_position.editingFinished.connect(self._lineout_changed)
-        lineout_position_row.addWidget(self.lineout_position, 1)
-        lineout_next = QPushButton("+ cell")
-        lineout_next.clicked.connect(lambda: self._step_lineout(1))
-        lineout_position_row.addWidget(lineout_next)
-        lineout_layout.addRow("Position", lineout_position_row)
-        self.lineout_group.setVisible(False)
-        controls_layout.addWidget(self.lineout_group)
-
-        self.reflect_group = QGroupBox("Reflect across domain boundary")
-        reflect_layout = QGridLayout(self.reflect_group)
-        self.reflect_boxes: Dict[str, QCheckBox] = {}
-        for index, (name, label) in enumerate(
-            (
-                ("x_min", "x min"),
-                ("x_max", "x max"),
-                ("y_min", "y min"),
-                ("y_max", "y max"),
-            )
-        ):
-            box = QCheckBox(label)
-            box.toggled.connect(self._reflection_changed)
-            self.reflect_boxes[name] = box
-            reflect_layout.addWidget(box, index // 2, index % 2)
-        self.reflect_group.setVisible(False)
-        controls_layout.addWidget(self.reflect_group)
-
-        panels_label = QLabel("Additional panels")
-        panels_label.setObjectName("heading")
-        controls_layout.addWidget(panels_label)
-        self.panels = QListWidget()
-        self.panels.setMaximumHeight(110)
-        self.panels.itemDoubleClicked.connect(lambda _item: self._edit_panel())
-        controls_layout.addWidget(self.panels)
-        panel_buttons = QHBoxLayout()
-        add_panel = QPushButton("Add…")
-        add_panel.clicked.connect(self._add_panel)
-        panel_buttons.addWidget(add_panel)
-        edit_panel = QPushButton("Edit…")
-        edit_panel.clicked.connect(self._edit_panel)
-        panel_buttons.addWidget(edit_panel)
-        remove_panel = QPushButton("Remove")
-        remove_panel.clicked.connect(self._remove_panel)
-        panel_buttons.addWidget(remove_panel)
-        controls_layout.addLayout(panel_buttons)
-
-        style_label = QLabel("Plot style")
-        style_label.setObjectName("heading")
-        controls_layout.addWidget(style_label)
         style_form = QFormLayout()
         self.theme = QComboBox()
         for theme_id, theme_label in THEMES:
@@ -611,26 +705,12 @@ class ResultsViewerWidget(QWidget):
                 self.theme.addItem(theme_label, theme_id)
         self.theme.currentIndexChanged.connect(self._theme_changed)
         style_form.addRow("Theme", self.theme)
-        self.colormap = QComboBox()
-        self.colormap.setEditable(True)
-        self.colormap.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
-        self.colormap.addItems(available_colormaps())
-        self.colormap.currentTextChanged.connect(self._colormap_changed)
-        style_form.addRow("Colormap", self.colormap)
-        self.reverse_colormap = QCheckBox("Reverse colormap")
-        self.reverse_colormap.toggled.connect(lambda _enabled: self._render())
-        style_form.addRow(self.reverse_colormap)
         self.layout_mode = QComboBox()
         self.layout_mode.addItem("Auto", "auto")
         self.layout_mode.addItem("Left–right", "horizontal")
         self.layout_mode.addItem("Top–bottom", "vertical")
         self.layout_mode.currentIndexChanged.connect(lambda _index: self._render())
         style_form.addRow("Panel layout", self.layout_mode)
-        self.y_axis_labels = QLineEdit()
-        self.y_axis_labels.setPlaceholderText("Automatic · separate panels with |")
-        self.y_axis_labels.setEnabled(supports_render_customizer(self._rshow))
-        self.y_axis_labels.editingFinished.connect(self._render)
-        style_form.addRow("Y-axis labels", self.y_axis_labels)
         self.font_size = QDoubleSpinBox()
         self.font_size.setRange(6.0, 36.0)
         self.font_size.setValue(14.0)
@@ -658,28 +738,19 @@ class ResultsViewerWidget(QWidget):
         self.log_floor = QLineEdit("1e-30")
         self.log_floor.editingFinished.connect(self._log_floor_changed)
         style_form.addRow("Log floor", self.log_floor)
-        controls_layout.addLayout(style_form)
-        self.log_scale = QCheckBox("Log scale")
-        self.log_scale.toggled.connect(self._log_changed)
-        controls_layout.addWidget(self.log_scale)
-        self.block_outlines = QCheckBox("Block outlines")
-        self.block_outlines.toggled.connect(lambda _enabled: self._render())
-        controls_layout.addWidget(self.block_outlines)
-        self.equal_aspect = QCheckBox("Equal aspect")
-        self.equal_aspect.setChecked(True)
-        self.equal_aspect.toggled.connect(lambda _enabled: self._render())
-        controls_layout.addWidget(self.equal_aspect)
+        global_layout.addLayout(style_form)
+
         self.auto_style = QCheckBox("Auto-scale plot styling")
         self.auto_style.setChecked(True)
         self.auto_style.toggled.connect(lambda _enabled: self._render())
-        controls_layout.addWidget(self.auto_style)
+        global_layout.addWidget(self.auto_style)
         self.fast_render = QCheckBox("Fast AMR rendering")
         self.fast_render.setChecked(True)
         self.fast_render.setVisible(
             supports_capability(self._rshow, "fast_amr_rendering_v1")
         )
         self.fast_render.toggled.connect(lambda _enabled: self._render())
-        controls_layout.addWidget(self.fast_render)
+        global_layout.addWidget(self.fast_render)
         self.figure_title = QCheckBox("Show info in figure title")
         self.figure_title.setToolTip(
             "Put the dump name, time and position in the plot itself (useful for "
@@ -689,43 +760,30 @@ class ResultsViewerWidget(QWidget):
             supports_capability(self._rshow, "figure_title_v1")
         )
         self.figure_title.toggled.connect(lambda _enabled: self._render_fresh())
-        controls_layout.addWidget(self.figure_title)
+        global_layout.addWidget(self.figure_title)
         self.lock_value_scale = QCheckBox("Lock value scale across dumps")
         self.lock_value_scale.setVisible(self._viewer is not None)
         self.lock_value_scale.toggled.connect(self._lock_value_scale_changed)
-        controls_layout.addWidget(self.lock_value_scale)
+        global_layout.addWidget(self.lock_value_scale)
+        self.series_ranges_button = QPushButton("Find ranges over series")
+        self.series_ranges_button.setToolTip(
+            "Read every dump of the series, set each panel's color (and line y) "
+            "range to its minimum and maximum over all of them, and lock the scale "
+            "so it stays fixed during playback."
+        )
+        self.series_ranges_button.setVisible(self._viewer is not None)
+        self.series_ranges_button.clicked.connect(self._find_series_ranges)
+        global_layout.addWidget(self.series_ranges_button)
+        self.series_ranges_label = QLabel("")
+        self.series_ranges_label.setObjectName("secondary")
+        self.series_ranges_label.setWordWrap(True)
+        global_layout.addWidget(self.series_ranges_label)
 
-        limits_label = QLabel("Plot limits")
-        limits_label.setObjectName("heading")
-        controls_layout.addWidget(limits_label)
-        limits_grid = QGridLayout()
-        self.limit_editors: Dict[str, QLineEdit] = {}
-        for row, (low_name, high_name, low_label, high_label) in enumerate(
-            (
-                ("x_min", "x_max", "x min", "x max"),
-                ("y_min", "y_max", "y min", "y max"),
-                ("value_min", "value_max", "Color min", "Color max"),
-            )
-        ):
-            low_editor = QLineEdit()
-            high_editor = QLineEdit()
-            self.limit_editors[low_name] = low_editor
-            self.limit_editors[high_name] = high_editor
-            low_editor.editingFinished.connect(self._render_fresh)
-            high_editor.editingFinished.connect(self._render_fresh)
-            limits_grid.addWidget(QLabel(low_label), row, 0)
-            limits_grid.addWidget(low_editor, row, 1)
-            limits_grid.addWidget(QLabel(high_label), row, 2)
-            limits_grid.addWidget(high_editor, row, 3)
-        controls_layout.addLayout(limits_grid)
-        plot_buttons = QHBoxLayout()
-        auto_ranges = QPushButton("Auto ranges")
-        auto_ranges.clicked.connect(self._auto_ranges)
-        plot_buttons.addWidget(auto_ranges)
+        controls_layout.addWidget(global_group)
+
         plot = QPushButton("Plot")
         plot.clicked.connect(self._render_fresh)
-        plot_buttons.addWidget(plot)
-        controls_layout.addLayout(plot_buttons)
+        controls_layout.addWidget(plot)
         export_buttons = QHBoxLayout()
         save = QPushButton("Save figure…")
         save.clicked.connect(self._save_figure)
@@ -804,9 +862,6 @@ class ResultsViewerWidget(QWidget):
             str(self._settings.value(self._setting("reverseColormap"), "false")).lower()
             == "true"
         )
-        self.y_axis_labels.setText(
-            str(self._settings.value(self._setting("yAxisLabels"), ""))
-        )
         self.font_size.setValue(
             float(self._settings.value(self._setting("fontSize"), 14.0))
         )
@@ -863,7 +918,6 @@ class ResultsViewerWidget(QWidget):
             "colormap": self.colormap.currentText(),
             "theme": self.theme.currentData(),
             "reverseColormap": self.reverse_colormap.isChecked(),
-            "yAxisLabels": self.y_axis_labels.text(),
             "layout": self.layout_mode.currentData(),
             "fontSize": self.font_size.value(),
             "fontScale": self.font_scale.value(),
@@ -880,11 +934,6 @@ class ResultsViewerWidget(QWidget):
         for key, value in values.items():
             self._settings.setValue(self._setting(key), value)
         self._settings.sync()
-
-    def _colormap_changed(self, name: str) -> None:
-        # The combo box is editable: only render once the text names a real colormap.
-        if is_valid_colormap(colormap_name(name, False)):
-            self._render()
 
     @Slot(int)
     def _text_rendering_changed(self, _index: int) -> None:
@@ -922,15 +971,8 @@ class ResultsViewerWidget(QWidget):
             self._rshow,
             artifacts,
             str(self.theme.currentData()),
-            ResultsViewerWidget._custom_y_axis_labels(self),
+            [],
         )
-
-    def _custom_y_axis_labels(self) -> List[str]:
-        editor = getattr(self, "y_axis_labels", None)
-        if editor is None:
-            return []
-        text = editor.text().strip()
-        return [] if not text else [label.strip() for label in text.split("|")]
 
     @Slot()
     def _choose_dump(self) -> None:
@@ -994,7 +1036,6 @@ class ResultsViewerWidget(QWidget):
             except Exception as exc:  # keep refreshing the remaining controls
                 failure = failure or exc
 
-        primary = self._viewer.primary_selection if self._viewer is not None else None
         self._updating = True
         try:
             self.dump_combo.clear()
@@ -1004,41 +1045,36 @@ class ResultsViewerWidget(QWidget):
             self.dump_combo.setCurrentIndex(max(dump_index, 0))
             self.variable.clear()
             self.variable.addItems([variable.name for variable in info.variables])
-            selected_variable = (
-                primary.variable if primary is not None else previous_variable
-            )
-            if selected_variable and self.variable.findText(selected_variable) >= 0:
-                self.variable.setCurrentText(selected_variable)
+            fresh = not self._panels
             if self._viewer is not None:
-                self._additional_panels = [
-                    self._rshow.FieldSelection(panel.variable, panel.indices)
-                    for panel in self._viewer.additional_panels
-                ]
+                specs = list(self._viewer.panels)
             else:
-                self._additional_panels = [
-                    panel
-                    for panel in self._additional_panels
-                    if any(
-                        variable.name == panel.variable for variable in info.variables
+                known = {variable.name for variable in info.variables}
+                specs = [
+                    panel for panel in self._panels if panel.selection.variable in known
+                ] or [
+                    self._rshow.PanelSpec(
+                        self._rshow.FieldSelection(
+                            info.variables[0].name,
+                            tuple(0 for _ in info.variables[0].selectable_shape),
+                        )
                     )
                 ]
+            if fresh:
+                # Seed the first panel from the (restored) controls.
+                specs = [
+                    replace(spec, settings=self._settings_from_controls(spec.settings))
+                    for spec in specs
+                ]
+            self._panels = specs
+            self._current_panel = min(self._current_panel, len(specs) - 1)
             self._refresh_panels()
         except Exception as exc:
             failure = exc
         finally:
             self._updating = False
-        preferred_indices = (
-            self._rshow.format_indices(primary.indices)
-            if primary is not None
-            else previous_indices
-        )
-        attempt(
-            self._variable_changed,
-            self.variable.currentText(),
-            preferred_indices=preferred_indices,
-        )
+        attempt(self._load_panel_controls)
         attempt(self._sync_slice_controls)
-        attempt(self._sync_lineout_controls)
         attempt(self._sync_comparison_label)
         if self._viewer is not None:
             for notice in self._viewer.consume_notices():
@@ -1079,39 +1115,6 @@ class ResultsViewerWidget(QWidget):
         if target == self.dump_combo.currentIndex():
             return
         self._open_dump(Path(str(self.dump_combo.itemData(target))))
-
-    def _variable_changed(
-        self, name: str, preferred_indices: Optional[str] = None
-    ) -> None:
-        if self._updating or not name or self._session.dataset is None:
-            return
-        info = self._session.dataset.variable_info(name)
-        self.shape.setText(
-            "Shape {} · {}-D plot · selectable axes {}".format(
-                info.shape,
-                self._session.dump_info.dimension.value,
-                info.selectable_shape or "none",
-            )
-        )
-        if preferred_indices is not None:
-            try:
-                self._rshow.parse_indices(preferred_indices, len(info.selectable_shape))
-            except Exception:
-                preferred_indices = None
-        self.indices.setText(
-            preferred_indices
-            if preferred_indices is not None
-            else ",".join("0" for _ in info.selectable_shape)
-        )
-        if preferred_indices is None:
-            self._auto_ranges()
-
-    def _primary_selection(self) -> Any:
-        info = self._session.dataset.variable_info(self.variable.currentText())
-        return self._rshow.FieldSelection(
-            info.name,
-            self._rshow.parse_indices(self.indices.text(), len(info.selectable_shape)),
-        )
 
     @Slot()
     def _choose_comparison(self) -> None:
@@ -1468,9 +1471,339 @@ class ResultsViewerWidget(QWidget):
         except Exception as exc:
             self._show_error("Update slice", exc)
 
+    # ------------------------------------------------------------------ panels
+    # Each setting group is the unit that "Apply changes to all panels" copies.
+    @staticmethod
+    def _copy_group(group: str, source: Any, target: Any) -> Any:
+        """Return ``target`` with the ``group`` of settings taken from ``source``."""
+        if group == "colormap":
+            return replace(target, colormap=source.colormap)
+        if group == "logarithmic":
+            return replace(target, logarithmic=source.logarithmic)
+        if group == "outlines":
+            return replace(target, show_block_outlines=source.show_block_outlines)
+        if group == "aspect":
+            return replace(target, equal_aspect=source.equal_aspect)
+        if group == "lineout":
+            return replace(
+                target, as_lineout=source.as_lineout, lineout=source.lineout
+            )
+        if group == "reflection":
+            return replace(target, reflection=source.reflection)
+        names = {
+            "limits_x": ("x_min", "x_max"),
+            "limits_y": ("y_min", "y_max"),
+            "limits_value": ("value_min", "value_max"),
+        }.get(group)
+        if names is None:
+            return target
+        return replace(
+            target,
+            limits=replace(
+                target.limits, **{name: getattr(source.limits, name) for name in names}
+            ),
+        )
+
+    COPYABLE_GROUPS = (
+        "colormap",
+        "logarithmic",
+        "outlines",
+        "aspect",
+        "lineout",
+        "reflection",
+        "limits_x",
+        "limits_y",
+        "limits_value",
+    )
+
+    def _panel_label(self, spec: Any) -> str:
+        selection = spec.selection
+        text = selection.variable
+        if selection.indices:
+            text += " [{}]".format(self._rshow.format_indices(selection.indices))
+        if spec.settings.as_lineout and self._lineout_capable:
+            text += " · lineout"
+        return text
+
+    def _refresh_panels(self) -> None:
+        """Rebuild the panel list from the model, keeping the current row selected."""
+        self._current_panel = min(max(self._current_panel, 0), len(self._panels) - 1)
+        blocked = self.panels.blockSignals(True)
+        try:
+            self.panels.clear()
+            for spec in self._panels:
+                item = QTreeWidgetItem(["", self._panel_label(spec)])
+                item.setFlags(
+                    Qt.ItemFlag.ItemIsEnabled
+                    | Qt.ItemFlag.ItemIsSelectable
+                    | Qt.ItemFlag.ItemIsUserCheckable
+                )
+                item.setCheckState(
+                    0,
+                    Qt.CheckState.Checked
+                    if spec.settings.hidden
+                    else Qt.CheckState.Unchecked,
+                )
+                item.setToolTip(0, "Hide this panel")
+                self.panels.addTopLevelItem(item)
+            if self._panels:
+                self.panels.setCurrentItem(
+                    self.panels.topLevelItem(self._current_panel)
+                )
+        finally:
+            self.panels.blockSignals(blocked)
+        self.remove_panel_button.setEnabled(len(self._panels) > 1)
+
+    def _update_panel_label(self) -> None:
+        item = self.panels.topLevelItem(self._current_panel)
+        if item is not None and self._panels:
+            item.setText(1, self._panel_label(self._panels[self._current_panel]))
+
+    def _panel_row_changed(self, current: Any, _previous: Any) -> None:
+        if self._updating or current is None or not self._panels:
+            return
+        row = self.panels.indexOfTopLevelItem(current)
+        if row < 0 or row == self._current_panel:
+            return
+        self._store_controls()
+        self._current_panel = row
+        self._load_panel_controls()
+
+    def _panel_item_changed(self, item: Any, column: int) -> None:
+        if self._updating or column != 0 or not self._panels:
+            return
+        row = self.panels.indexOfTopLevelItem(item)
+        if row < 0 or row >= len(self._panels):
+            return
+        spec = self._panels[row]
+        hidden = item.checkState(0) == Qt.CheckState.Checked
+        if hidden != spec.settings.hidden:
+            self._panels[row] = replace(spec, settings=replace(spec.settings, hidden=hidden))
+            self._render()
+
+    def _selection_from_controls(self) -> Any:
+        info = self._session.dataset.variable_info(self.variable.currentText())
+        return self._rshow.FieldSelection(
+            info.name,
+            self._rshow.parse_indices(self.indices.text(), len(info.selectable_shape)),
+        )
+
+    def _settings_from_controls(self, base: Any) -> Any:
+        """Read the selected-panel controls into settings (``hidden`` comes from base)."""
+        limits = self._rshow.AxisLimits(
+            _optional_float(self.limit_editors["x_min"]),
+            _optional_float(self.limit_editors["x_max"]),
+            _optional_float(self.limit_editors["y_min"]),
+            _optional_float(self.limit_editors["y_max"]),
+            _optional_float(self.limit_editors["value_min"]),
+            _optional_float(self.limit_editors["value_max"]),
+        )
+        lineout = base.lineout
+        if self._lineout_capable:
+            lineout = self._rshow.LineoutSpec(
+                self._rshow.LineoutDirection(str(self.lineout_direction.currentData())),
+                self.lineout_position.value(),
+            )
+        return replace(
+            base,
+            colormap=colormap_name(
+                self.colormap.currentText() or base.colormap,
+                self.reverse_colormap.isChecked(),
+            ),
+            logarithmic=self.log_scale.isChecked(),
+            show_block_outlines=self.block_outlines.isChecked(),
+            equal_aspect=self.equal_aspect.isChecked(),
+            as_lineout=self._lineout_capable and self.lineout_mode.isChecked(),
+            lineout=lineout,
+            reflection=self._reflection() if self._lineout_capable else base.reflection,
+            limits=limits,
+            y_label=self.y_axis_label.text().strip(),
+        )
+
+    def _store_controls(self, strict: bool = False) -> None:
+        """Write the controls into the selected panel of the model."""
+        if self._updating or not self._panels or self._session.dataset is None:
+            return
+        spec = self._panels[self._current_panel]
+        try:
+            selection = self._selection_from_controls()
+            settings = self._settings_from_controls(spec.settings)
+        except Exception:
+            if strict:
+                raise
+            return
+        self._panels[self._current_panel] = replace(
+            spec, selection=selection, settings=settings
+        )
+
+    def _load_panel_controls(self) -> None:
+        """Show the selected panel's selection and settings in the controls."""
+        if not self._panels:
+            return
+        spec = self._panels[self._current_panel]
+        settings = spec.settings
+        previous, self._updating = self._updating, True
+        try:
+            name = spec.selection.variable
+            if self.variable.findText(name) >= 0:
+                self.variable.setCurrentText(name)
+            self._describe_variable(name)
+            self.indices.setText(self._rshow.format_indices(spec.selection.indices))
+            colormap = settings.colormap
+            reverse = colormap.endswith("_r")
+            self.colormap.setCurrentText(colormap[:-2] if reverse else colormap)
+            self.reverse_colormap.setChecked(reverse)
+            self.log_scale.setChecked(settings.logarithmic)
+            self.block_outlines.setChecked(settings.show_block_outlines)
+            self.equal_aspect.setChecked(settings.equal_aspect)
+            self.y_axis_label.setText(settings.y_label)
+            for name_, editor in self.limit_editors.items():
+                value = getattr(settings.limits, name_)
+                editor.setText("" if value is None else "{:.8g}".format(value))
+            for name_, box in self.reflect_boxes.items():
+                box.setChecked(getattr(settings.reflection, name_))
+            self._sync_lineout_controls()
+        finally:
+            self._updating = previous
+        self._update_panel_label()
+
+    def _describe_variable(self, name: str) -> None:
+        if not name or self._session.dataset is None:
+            return
+        info = self._session.dataset.variable_info(name)
+        self.shape.setText(
+            "Shape {} · {}-D plot · selectable axes {}".format(
+                info.shape,
+                self._session.dump_info.dimension.value,
+                info.selectable_shape or "none",
+            )
+        )
+
+    def _targets(self, group: Optional[str] = None) -> List[int]:
+        """Panels a change should reach: the selected one, or all when applying to all."""
+        if self.apply_all.isChecked() and (group is None or group in self.COPYABLE_GROUPS):
+            return list(range(len(self._panels)))
+        return [self._current_panel]
+
+    def _panel_edited(self, group: str) -> None:
+        """A control of the selected panel changed: store it, propagate, redraw."""
+        if self._updating or not self._panels or self._session.dataset is None:
+            return
+        try:
+            self._store_controls(strict=True)
+            source = self._panels[self._current_panel].settings
+            targets = self._targets(group)
+            for index in targets:
+                if index != self._current_panel:
+                    other = self._panels[index]
+                    self._panels[index] = replace(
+                        other, settings=self._copy_group(group, source, other.settings)
+                    )
+        except Exception as exc:
+            self._show_error("Update panel", exc)
+            return
+        self._update_panel_label()
+        if group in ("lineout", "reflection"):
+            self._auto_ranges(panels=targets)
+        elif group.startswith("limits") or group == "y_label":
+            self._render_fresh()
+        else:
+            self._render()
+
+    def _copy_settings_to_all(self) -> None:
+        if not self._panels or self._session.dataset is None:
+            return
+        try:
+            self._store_controls(strict=True)
+        except Exception as exc:
+            self._show_error("Update panel", exc)
+            return
+        source = self._panels[self._current_panel].settings
+        for index, other in enumerate(self._panels):
+            settings = other.settings
+            for group in self.COPYABLE_GROUPS:
+                if group != "limits_value":
+                    settings = self._copy_group(group, source, settings)
+            self._panels[index] = replace(other, settings=settings)
+        self._auto_ranges(panels=list(range(len(self._panels))), preserve_spatial_limits=True)
+
+    @Slot()
+    def _indices_edited(self) -> None:
+        if self._updating:
+            return
+        try:
+            self._store_controls(strict=True)
+        except Exception as exc:
+            self._show_error("Panel selection", exc)
+            return
+        self._update_panel_label()
+        self._auto_ranges(panels=[self._current_panel])
+
+    def _add_panel(self) -> None:
+        if self._session.dataset is None or not self._panels:
+            return
+        self._store_controls()
+        dialog = PanelDialog(
+            self._rshow,
+            self._session.dataset,
+            self,
+            preferred_variable=self.variable.currentText(),
+        )
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            template = self._panels[self._current_panel].settings
+            settings = replace(
+                template,
+                hidden=False,
+                y_label="",
+                limits=self._rshow.AxisLimits(),
+            )
+            self._panels.append(self._rshow.PanelSpec(dialog.selection(), settings))
+            self._current_panel = len(self._panels) - 1
+            self._refresh_panels()
+            self._load_panel_controls()
+            self._auto_ranges(panels=[self._current_panel])
+
+    def _remove_panel(self) -> None:
+        if len(self._panels) < 2:
+            return
+        del self._panels[self._current_panel]
+        self._current_panel = min(self._current_panel, len(self._panels) - 1)
+        self._refresh_panels()
+        self._load_panel_controls()
+        self._render_fresh()
+
+    @Slot(str)
+    def _colormap_changed(self, name: str) -> None:
+        # The combo box is editable: only render once the text names a real colormap.
+        if is_valid_colormap(colormap_name(name, False)):
+            self._panel_edited("colormap")
+
+    def _variable_changed(
+        self, name: str, preferred_indices: Optional[str] = None
+    ) -> None:
+        if self._updating or not name or self._session.dataset is None:
+            return
+        self._describe_variable(name)
+        info = self._session.dataset.variable_info(name)
+        self.indices.setText(",".join("0" for _ in info.selectable_shape))
+        try:
+            self._store_controls(strict=True)
+        except Exception as exc:
+            self._show_error("Panel selection", exc)
+            return
+        self._update_panel_label()
+        self._auto_ranges(panels=[self._current_panel])
+
+    # ------------------------------------------------------------------ lineouts
     def _sync_lineout_controls(self) -> None:
-        state = None if self._viewer is None else self._viewer.lineout_state
+        spec = self._panels[self._current_panel] if self._panels else None
+        state = (
+            None
+            if self._viewer is None or spec is None
+            else self._viewer.lineout_state_for(spec.settings.lineout)
+        )
         capable = state is not None and supports_capability(self._rshow, "lineout_v1")
+        self._lineout_capable = capable
         self.lineout_group.setVisible(capable)
         self.reflect_group.setVisible(
             capable and supports_capability(self._rshow, "reflection_v1")
@@ -1479,11 +1812,6 @@ class ResultsViewerWidget(QWidget):
             blocked = self.lineout_mode.blockSignals(True)
             self.lineout_mode.setChecked(False)
             self.lineout_mode.blockSignals(blocked)
-            if (
-                self._viewer is not None
-                and self._viewer.render_mode is self._rshow.RenderMode.LINEOUT_1D
-            ):
-                self._viewer.set_render_mode(self._rshow.RenderMode.SLICE_2D)
             return
         widgets = (
             self.lineout_direction,
@@ -1498,6 +1826,7 @@ class ResultsViewerWidget(QWidget):
             )
             self._lineout_slider_minimum = state.minimum
             self._lineout_slider_maximum = state.maximum
+            self._lineout_step = state.step
             extent = state.maximum - state.minimum
             fraction = (
                 0.0 if extent <= 0.0 else (state.spec.position - state.minimum) / extent
@@ -1511,7 +1840,7 @@ class ResultsViewerWidget(QWidget):
             self.lineout_axis_label.setText(
                 "{} =".format("y" if state.spec.direction.value == "x" else "x")
             )
-            self.lineout_mode.setChecked(self._viewer.lineout_active)
+            self.lineout_mode.setChecked(spec.settings.as_lineout)
         finally:
             for widget, previous in zip(widgets, blocked):
                 widget.blockSignals(previous)
@@ -1522,36 +1851,28 @@ class ResultsViewerWidget(QWidget):
         )
 
     @Slot(bool)
-    def _lineout_mode_changed(self, enabled: bool) -> None:
-        if self._updating or self._viewer is None or self._viewer.lineout_state is None:
+    def _lineout_mode_changed(self, _enabled: bool) -> None:
+        if self._updating or not self._lineout_capable:
             return
-        try:
-            self._viewer.set_render_mode(
-                self._rshow.RenderMode.LINEOUT_1D
-                if enabled
-                else self._rshow.RenderMode.SLICE_2D
-            )
-            self._auto_ranges()
-        except Exception as exc:
-            self._show_error("Update lineout", exc)
+        self._panel_edited("lineout")
 
     @Slot(int)
     def _lineout_direction_changed(self, _index: int) -> None:
-        if self._updating or self._viewer is None or self._viewer.lineout_state is None:
+        if self._updating or not self._lineout_capable or self._viewer is None:
             return
         self.lineout_timer.stop()
-        try:
-            self._viewer.set_lineout(
-                str(self.lineout_direction.currentData()), reset_position=True
-            )
-            self._sync_lineout_controls()
-            self._auto_ranges()
-        except Exception as exc:
-            self._show_error("Update lineout", exc)
+        direction = self._rshow.LineoutDirection(str(self.lineout_direction.currentData()))
+        state = self._viewer.lineout_state_for(self._rshow.LineoutSpec(direction, None))
+        spec = self._panels[self._current_panel]
+        self._panels[self._current_panel] = replace(
+            spec, settings=replace(spec.settings, lineout=state.spec)
+        )
+        self._sync_lineout_controls()
+        self._panel_edited("lineout")
 
     @Slot(int)
     def _lineout_slider_moved(self, value: int) -> None:
-        if self._updating or self._viewer is None or self._viewer.lineout_state is None:
+        if self._updating or not self._lineout_capable:
             return
         position = self._lineout_slider_minimum + (value / SLICE_SLIDER_STEPS) * (
             self._lineout_slider_maximum - self._lineout_slider_minimum
@@ -1561,107 +1882,42 @@ class ResultsViewerWidget(QWidget):
 
     @Slot()
     def _lineout_changed(self) -> None:
-        if self._updating or self._viewer is None or self._viewer.lineout_state is None:
+        if self._updating or not self._lineout_capable:
             return
         self.lineout_timer.stop()
-        try:
-            self.lineout_position.interpretText()
-            self._viewer.set_lineout(
-                str(self.lineout_direction.currentData()), self.lineout_position.value()
-            )
-            self._sync_lineout_controls()
-            if self._viewer.lineout_active:
-                self._auto_ranges()
-        except Exception as exc:
-            self._show_error("Update lineout", exc)
+        self.lineout_position.interpretText()
+        self._panel_edited("lineout")
 
     def _step_lineout(self, cells: int) -> None:
-        if self._viewer is None or self._viewer.lineout_state is None:
+        if not self._lineout_capable:
             return
         self.lineout_timer.stop()
-        try:
-            self._viewer.step_lineout(cells)
-            self._sync_lineout_controls()
-            if self._viewer.lineout_active:
-                self._auto_ranges()
-        except Exception as exc:
-            self._show_error("Update lineout", exc)
+        self.lineout_position.setValue(
+            self.lineout_position.value() + cells * self._lineout_step
+        )
+        self._lineout_changed()
 
     @Slot(bool)
     def _reflection_changed(self, _checked: bool) -> None:
-        if self._updating or self._viewer is None or self._viewer.lineout_state is None:
+        if self._updating or not self._lineout_capable:
             return
-        try:
-            self._viewer.set_reflection(self._reflection())
-            self._auto_ranges()
-        except Exception as exc:
-            self._show_error("Update reflection", exc)
+        self._panel_edited("reflection")
 
-    def _add_panel(self) -> None:
-        if self._session.dataset is None:
-            return
-        dialog = PanelDialog(
-            self._rshow,
-            self._session.dataset,
-            self,
-            preferred_variable=self.variable.currentText(),
-        )
-        if dialog.exec() == QDialog.DialogCode.Accepted:
-            self._additional_panels.append(dialog.selection())
-            self._refresh_panels()
-            self._render()
-
-    def _edit_panel(self) -> None:
-        row = self.panels.currentRow()
-        if row < 0 or self._session.dataset is None:
-            return
-        dialog = PanelDialog(
-            self._rshow, self._session.dataset, self, self._additional_panels[row]
-        )
-        if dialog.exec() == QDialog.DialogCode.Accepted:
-            self._additional_panels[row] = dialog.selection()
-            self._refresh_panels()
-            self._render()
-
-    def _remove_panel(self) -> None:
-        row = self.panels.currentRow()
-        if row >= 0:
-            del self._additional_panels[row]
-            self._refresh_panels()
-            self._render()
-
-    def _refresh_panels(self) -> None:
-        self.panels.clear()
-        for selection in self._additional_panels:
-            suffix = (
-                " [{}]".format(self._rshow.format_indices(selection.indices))
-                if selection.indices
-                else ""
-            )
-            self.panels.addItem(selection.variable + suffix)
-
+    # ------------------------------------------------------------------ requests
     def _plot_request(self) -> Any:
         layout = {
             "auto": self._rshow.PanelLayout.AUTO,
             "horizontal": self._rshow.PanelLayout.HORIZONTAL,
             "vertical": self._rshow.PanelLayout.VERTICAL,
         }[str(self.layout_mode.currentData())]
-        limits = self._rshow.AxisLimits(
-            _optional_float(self.limit_editors["x_min"]),
-            _optional_float(self.limit_editors["x_max"]),
-            _optional_float(self.limit_editors["y_min"]),
-            _optional_float(self.limit_editors["y_max"]),
-            _optional_float(self.limit_editors["value_min"]),
-            _optional_float(self.limit_editors["value_max"]),
-        )
+        self._store_controls(strict=True)
+        first = self._panels[0].settings
         style_values = dict(
-            colormap=colormap_name(
-                self.colormap.currentText(), self.reverse_colormap.isChecked()
-            ),
-            logarithmic=self.log_scale.isChecked(),
+            colormap=first.colormap,
+            logarithmic=first.logarithmic,
             log_floor=float(self.log_floor.text()),
-            show_block_outlines=self.block_outlines.isChecked(),
-            equal_aspect=self.equal_aspect.isChecked(),
+            show_block_outlines=first.show_block_outlines,
+            equal_aspect=first.equal_aspect,
             auto_scale_style=self.auto_style.isChecked(),
             base_font_size=self.font_size.value(),
             panel_layout=layout,
@@ -1679,17 +1935,17 @@ class ResultsViewerWidget(QWidget):
         if appearance is not None:
             style_values["appearance"] = appearance
         style = self._rshow.PlotStyle(**style_values)
-        primary = self._primary_selection()
+        panels = tuple(self._panels)
         if self._viewer is None:
             return self._rshow.PlotRequest(
-                primary, tuple(self._additional_panels), limits, style
+                panels[0].selection,
+                tuple(panel.selection for panel in panels[1:]),
+                first.limits,
+                style,
+                panels=panels,
             )
-        self._viewer.configure(
-            primary=primary,
-            additional_panels=tuple(self._additional_panels),
-            limits=limits,
-            style=style,
-        )
+        self._viewer.set_style(style)
+        self._viewer.set_panels(panels)
         if self._viewer.slice_state is not None:
             self._viewer.set_slice(
                 str(self.slice_plane.currentData()),
@@ -1702,92 +1958,129 @@ class ResultsViewerWidget(QWidget):
                     if self.scene_mode.isChecked()
                     else self._rshow.RenderMode.SLICE_2D
                 )
-        if getattr(self, "lineout_mode", None) is not None and (
-            self._viewer.lineout_state is not None
-        ):
-            self._viewer.set_lineout(
-                str(self.lineout_direction.currentData()),
-                self.lineout_position.value(),
-            )
-            self._viewer.set_render_mode(
-                self._rshow.RenderMode.LINEOUT_1D
-                if self.lineout_mode.isChecked()
-                else self._rshow.RenderMode.SLICE_2D
-            )
-            self._viewer.set_reflection(self._reflection())
         self._viewer.set_value_scale_locked(self.lock_value_scale.isChecked())
         return self._viewer.plot_request()
 
-    def _apply_ranges(
-        self, ranges: Any, names: Optional[tuple[str, ...]] = None
-    ) -> None:
-        limits = ranges.limits
-        for name in names or tuple(self.limit_editors):
-            value = getattr(limits, name)
-            self.limit_editors[name].setText(
-                "" if value is None else "{:.8g}".format(value)
-            )
-
-    def _suggested_ranges(
-        self, primary: Any, preserve_spatial_limits: bool = False
-    ) -> Any:
-        return (
-            self._viewer.suggested_ranges(
-                primary, preserve_spatial_limits=preserve_spatial_limits
-            )
-            if self._viewer is not None
-            else self._rshow.suggest_ranges(
-                self._session.dataset,
-                primary,
-                self.log_scale.isChecked(),
-                float(self.log_floor.text()),
-            )
-        )
-
     def _auto_ranges(
-        self, render: bool = True, preserve_spatial_limits: bool = False
+        self,
+        render: bool = True,
+        preserve_spatial_limits: bool = False,
+        panels: Optional[Sequence[int]] = None,
     ) -> None:
-        if self._session.dataset is None:
+        """Fill the plot limits of ``panels`` (default: every panel) from the data."""
+        if self._session.dataset is None or not self._panels:
             return
         try:
-            request = self._plot_request()
-            ranges = self._suggested_ranges(
-                request.primary, preserve_spatial_limits=preserve_spatial_limits
-            )
-            names = None
-            if preserve_spatial_limits and self._viewer is None:
-                names = (
-                    ("y_min", "y_max", "value_min", "value_max")
-                    if self._session.dump_info.dimension
-                    is self._rshow.PlotDimension.ONE_D
-                    else ("value_min", "value_max")
+            self._plot_request()
+            targets = range(len(self._panels)) if panels is None else panels
+            for index in targets:
+                spec = self._panels[index]
+                if self._viewer is not None:
+                    ranges = self._viewer.suggested_ranges(
+                        self._viewer.panels[index].selection,
+                        preserve_spatial_limits=preserve_spatial_limits,
+                        panel=index,
+                    )
+                else:
+                    ranges = self._rshow.suggest_ranges(
+                        self._session.dataset,
+                        spec.selection,
+                        spec.settings.logarithmic,
+                        float(self.log_floor.text()),
+                    )
+                self._panels[index] = replace(
+                    spec, settings=replace(spec.settings, limits=ranges.limits)
                 )
-            self._apply_ranges(ranges, names)
+            self._load_panel_controls()
             if render:
                 self._render_fresh()
         except Exception as exc:
             self._show_error("Automatic plot ranges", exc)
 
+    def _auto_ranges_selected(self) -> None:
+        self._auto_ranges(panels=self._targets())
+
     @Slot(bool)
     def _log_changed(self, enabled: bool) -> None:
-        if self._session.dataset is None:
+        if self._updating or self._session.dataset is None or not self._panels:
             return
         try:
+            self._store_controls(strict=True)
+            source = self._panels[self._current_panel].settings
+            targets = self._targets("logarithmic")
+            for index in targets:
+                other = self._panels[index]
+                self._panels[index] = replace(
+                    other, settings=self._copy_group("logarithmic", source, other.settings)
+                )
             if self._viewer is not None:
                 self._viewer.clear_locked_ranges()
-            self._auto_ranges(preserve_spatial_limits=True)
+            self._auto_ranges(preserve_spatial_limits=True, panels=targets)
         except Exception as exc:
             self._show_error("Update logarithmic scale", exc)
 
     @Slot()
     def _log_floor_changed(self) -> None:
-        self._log_changed(self.log_scale.isChecked())
+        if self._session.dataset is None or not self._panels:
+            return
+        if self._viewer is not None:
+            self._viewer.clear_locked_ranges()
+        self._auto_ranges(preserve_spatial_limits=True)
+
+    @Slot()
+    def _find_series_ranges(self) -> None:
+        if self._viewer is None or self._session.dataset is None or not self._panels:
+            return
+        self._pause_playback()
+        progress = QProgressDialog("Scanning the series…", "Cancel", 0, 100, self)
+        progress.setWindowModality(Qt.WindowModality.WindowModal)
+        progress.setMinimumDuration(300)
+
+        def report(done: int, total: int) -> bool:
+            progress.setMaximum(max(total, 1))
+            progress.setValue(done)
+            QApplication.processEvents()
+            return not progress.wasCanceled()
+
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            self._plot_request()
+            found = self._viewer.find_series_ranges(report)
+        except Exception as exc:
+            progress.close()
+            QApplication.restoreOverrideCursor()
+            self._show_error("Find series ranges", exc)
+            return
+        progress.close()
+        QApplication.restoreOverrideCursor()
+        if found is None:
+            self.status_label.setText("Series range search cancelled")
+            return
+        blocked = self.lock_value_scale.blockSignals(True)
+        self.lock_value_scale.setChecked(True)
+        self.lock_value_scale.blockSignals(blocked)
+        lines = []
+        for spec, limits in zip(self._panels, found):
+            if limits.value_min is not None:
+                lines.append(
+                    "{}: {:.6g} … {:.6g}".format(
+                        spec.selection.variable, limits.value_min, limits.value_max
+                    )
+                )
+        self.series_ranges_label.setText(
+            "Range over {} dumps (locked)\n{}".format(
+                len(self._session.dump_info.neighboring_dumps) or 1, "\n".join(lines)
+            )
+        )
+        self._auto_ranges()
 
     @Slot(bool)
     def _lock_value_scale_changed(self, enabled: bool) -> None:
         if self._viewer is None:
             return
         self._viewer.set_value_scale_locked(enabled)
+        if not enabled:
+            self.series_ranges_label.setText("")
         if self._session.dataset is not None:
             self._auto_ranges()
 
@@ -1901,10 +2194,19 @@ class ResultsViewerWidget(QWidget):
             return
         self._update_playback_interval()
         self._playing = True
+        self._hold_text(True)
         self.play_timer.start()
         self.play_button.setText("Pause")
 
+    def _hold_text(self, enabled: bool) -> None:
+        """Keep plot text sizes steady while frames play."""
+        hold = getattr(getattr(self, "_renderer", None), "hold_text_scales", None)
+        if callable(hold):
+            hold(enabled)
+
     def _pause_playback(self) -> None:
+        if getattr(self, "_playing", False):
+            self._hold_text(False)
         self._playing = False
         if hasattr(self, "play_timer"):
             self.play_timer.stop()

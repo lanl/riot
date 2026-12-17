@@ -45,7 +45,7 @@ class ColormapTest(unittest.TestCase):
 
         self.assertEqual(set(choices), set(colormaps))
         self.assertEqual(len(choices), len(set(choices)))
-        self.assertEqual(DEFAULT_COLORMAP, "gist_earth")
+        self.assertEqual(DEFAULT_COLORMAP, "inferno")
         self.assertEqual(choices[0], DEFAULT_COLORMAP)
 
     def test_colormap_migration_persists_for_subsequent_viewers(self) -> None:
@@ -69,9 +69,9 @@ class ColormapTest(unittest.TestCase):
         first = restore_colormap_setting(settings, "visualization")
         second = restore_colormap_setting(settings, "visualization")
 
-        self.assertEqual(first, "gist_earth")
-        self.assertEqual(second, "gist_earth")
-        self.assertEqual(settings.values["visualization/colormap"], "gist_earth")
+        self.assertEqual(first, "inferno")
+        self.assertEqual(second, "inferno")
+        self.assertEqual(settings.values["visualization/colormap"], "inferno")
 
 
 @unittest.skipUnless(HAVE_QT, "PySide6/matplotlib not installed")
@@ -224,11 +224,23 @@ class ResultsViewerTest(unittest.TestCase):
             PlotStyle=lambda **values: SimpleNamespace(**values),
         )
         primary = SimpleNamespace(variable="rho", indices=())
+        panels = [
+            SimpleNamespace(
+                selection=primary,
+                settings=SimpleNamespace(
+                    colormap="viridis",
+                    logarithmic=False,
+                    show_block_outlines=False,
+                    equal_aspect=True,
+                    limits="limits",
+                ),
+            )
+        ]
         viewer = SimpleNamespace(
             _rshow=rshow,
             _viewer=controller,
-            _additional_panels=[],
-            _primary_selection=Mock(return_value=primary),
+            _panels=panels,
+            _store_controls=Mock(),
             layout_mode=control("auto"),
             colormap=control("viridis"),
             reverse_colormap=control(False),
@@ -257,9 +269,8 @@ class ResultsViewerTest(unittest.TestCase):
         )
 
         self.assertIs(ResultsViewerWidget._plot_request(viewer), request)
-        configured = controller.configure.call_args.kwargs
-        self.assertIs(configured["primary"], primary)
-        self.assertTrue(configured["style"].fast_render)
+        controller.set_panels.assert_called_once_with(tuple(panels))
+        self.assertTrue(controller.set_style.call_args.args[0].fast_render)
         controller.set_value_scale_locked.assert_called_once_with(True)
 
     def test_fresh_render_resets_rshow_layout_memory(self) -> None:
@@ -273,12 +284,20 @@ class ResultsViewerTest(unittest.TestCase):
         viewer._render.assert_called_once_with()
 
     def test_log_scale_uses_shared_spatial_limit_preservation(self) -> None:
+        from rshowlib import PanelSettings, PanelSpec
         from rshowlib.qt_app import ResultsViewerWidget
 
         controller = Mock()
+        spec = PanelSpec(SimpleNamespace(variable="rho", indices=()), PanelSettings())
         viewer = SimpleNamespace(
             _session=SimpleNamespace(dataset=object()),
             _viewer=controller,
+            _updating=False,
+            _panels=[spec],
+            _current_panel=0,
+            _store_controls=Mock(),
+            _targets=lambda _group: [0],
+            _copy_group=ResultsViewerWidget._copy_group,
             _auto_ranges=Mock(),
             _show_error=Mock(),
         )
@@ -286,25 +305,39 @@ class ResultsViewerTest(unittest.TestCase):
         ResultsViewerWidget._log_changed(viewer, True)
 
         controller.clear_locked_ranges.assert_called_once_with()
-        viewer._auto_ranges.assert_called_once_with(preserve_spatial_limits=True)
+        viewer._auto_ranges.assert_called_once_with(
+            preserve_spatial_limits=True, panels=[0]
+        )
 
-    def test_suggested_ranges_delegates_spatial_preservation_to_viewer(self) -> None:
+    def test_auto_ranges_ask_the_viewer_for_each_panel(self) -> None:
+        from rshowlib import AxisLimits, PanelSettings, PanelSpec
         from rshowlib.qt_app import ResultsViewerWidget
 
-        primary = object()
-        ranges = object()
+        selections = [SimpleNamespace(variable=name, indices=()) for name in "ab"]
+        ranges = SimpleNamespace(limits=AxisLimits(1.0, 2.0, 3.0, 4.0, 5.0, 6.0))
         controller = Mock()
+        controller.panels = [SimpleNamespace(selection=item) for item in selections]
         controller.suggested_ranges.return_value = ranges
         viewer = SimpleNamespace(
+            _session=SimpleNamespace(dataset=object()),
             _viewer=controller,
+            _panels=[PanelSpec(item, PanelSettings()) for item in selections],
+            _plot_request=Mock(),
+            _load_panel_controls=Mock(),
+            _render_fresh=Mock(),
+            _show_error=Mock(),
         )
 
-        self.assertIs(
-            ResultsViewerWidget._suggested_ranges(viewer, primary, True), ranges
+        ResultsViewerWidget._auto_ranges(
+            viewer, preserve_spatial_limits=True, panels=[1]
         )
+
         controller.suggested_ranges.assert_called_once_with(
-            primary, preserve_spatial_limits=True
+            selections[1], preserve_spatial_limits=True, panel=1
         )
+        self.assertEqual(viewer._panels[1].settings.limits, ranges.limits)
+        self.assertEqual(viewer._panels[0].settings.limits, AxisLimits())
+        viewer._render_fresh.assert_called_once_with()
 
     def test_scene_mode_delegates_to_shared_viewer(self) -> None:
         from rshowlib.qt_app import ResultsViewerWidget
@@ -666,24 +699,6 @@ class ResultsViewerTest(unittest.TestCase):
         axis.set_axisbelow.assert_called_once_with(True)
         axis.grid.assert_called_once_with(False, axis="both", which="both")
 
-    def test_render_customizer_applies_per_panel_y_axis_labels(self) -> None:
-        from rshowlib.qt_app import ResultsViewerWidget
-
-        axes = (Mock(), Mock())
-        viewer = SimpleNamespace(
-            theme=Mock(),
-            y_axis_labels=Mock(),
-            _rshow=SimpleNamespace(PlotDimension=SimpleNamespace(TWO_D=object())),
-        )
-        viewer.theme.currentData.return_value = "classic"
-        viewer.y_axis_labels.text.return_value = "Density | Pressure"
-        artifacts = SimpleNamespace(data_axes=axes, dimension=object())
-
-        ResultsViewerWidget._customize_render(viewer, artifacts, None)
-
-        axes[0].set_ylabel.assert_called_once_with("Density")
-        axes[1].set_ylabel.assert_called_once_with("Pressure")
-
     def test_visualization_error_stops_playback_before_showing_dialog(self) -> None:
         from rshowlib.qt_app import ResultsViewerWidget
 
@@ -910,3 +925,119 @@ if __name__ == "__main__":
 
 if __name__ == "__main__":
     unittest.main()
+
+
+@unittest.skipUnless(HAVE_QT, "PySide6/matplotlib not installed")
+class PanelControlsTest(unittest.TestCase):
+    """Drive the real widget over a fake one-dimensional series."""
+
+    @classmethod
+    def setUpClass(cls):
+        from PySide6.QtWidgets import QApplication
+
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        import rshowlib
+        from rshowlib.qt_app import ResultsViewerWidget
+        from test_rshow_viewer import FakeReader
+
+        self.errors = []
+        for name in ("critical", "warning"):
+            patcher = patch(
+                "rshowlib.qt_app.QMessageBox." + name,
+                lambda _parent, title, text: self.errors.append((title, text)),
+            )
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.directory = tempfile.TemporaryDirectory()
+        self.path = Path(self.directory.name).resolve() / "run.out0.00000.phdf"
+        self.path.touch()
+        store = {}
+
+        class Settings:
+            def value(self, key, default=None):
+                return store.get(key, default)
+
+            def setValue(self, key, value):
+                store[key] = value
+
+            def sync(self):
+                pass
+
+        self.widget = ResultsViewerWidget(rshow=rshowlib, settings=Settings())
+        viewer = rshowlib.RshowViewer(
+            lambda path: FakeReader(0.0, 0.0, ("rho", "velocity"), 1),
+            lambda path: 0.0,
+        )
+        self.widget._viewer = viewer
+        self.widget._session = viewer.session
+        self.widget._open_dump(self.path)
+        self.assertEqual(self.errors, [])
+
+    def velocity_indices(self):
+        shape = self.widget._session.dataset.variable_info("velocity").selectable_shape
+        return tuple(0 for _ in shape)
+
+    def tearDown(self):
+        self.widget._viewer.close()
+        self.widget.deleteLater()
+        self.directory.cleanup()
+
+    def test_default_panel_is_listed_and_hide_removes_its_plot(self):
+        from PySide6.QtCore import Qt
+
+        widget = self.widget
+        self.assertEqual(widget.panels.topLevelItemCount(), 1)
+        self.assertEqual(len(widget.figure.axes), 1)
+        widget.panels.topLevelItem(0).setCheckState(0, Qt.CheckState.Checked)
+        self.assertTrue(widget._panels[0].settings.hidden)
+        self.assertEqual(len(widget.figure.axes), 0)
+
+    def test_controls_follow_the_selected_panel(self):
+        widget = self.widget
+        widget._panels.append(
+            widget._rshow.PanelSpec(
+                widget._rshow.FieldSelection("velocity", self.velocity_indices()),
+                widget._panels[0].settings,
+            )
+        )
+        widget._refresh_panels()
+        widget.log_scale.setChecked(True)  # edits panel 0 only
+        self.assertEqual(
+            [panel.settings.logarithmic for panel in widget._panels], [True, False]
+        )
+        widget.panels.setCurrentItem(widget.panels.topLevelItem(1))
+        self.assertEqual(widget.variable.currentText(), "velocity")
+        self.assertFalse(widget.log_scale.isChecked())
+        widget.colormap.setCurrentText("plasma")
+        self.assertEqual(
+            [panel.settings.colormap for panel in widget._panels],
+            [widget._panels[0].settings.colormap, "plasma"],
+        )
+        self.assertEqual(self.errors, [])
+
+    def test_apply_to_all_copies_only_the_changed_setting(self):
+        widget = self.widget
+        widget._panels.append(
+            widget._rshow.PanelSpec(
+                widget._rshow.FieldSelection("velocity", self.velocity_indices()),
+                widget._panels[0].settings,
+            )
+        )
+        widget._refresh_panels()
+        widget.block_outlines.setChecked(True)
+        widget.apply_all.setChecked(True)
+        widget.log_scale.setChecked(True)
+        self.assertEqual(
+            [
+                (panel.settings.logarithmic, panel.settings.show_block_outlines)
+                for panel in widget._panels
+            ],
+            [(True, True), (True, False)],
+        )
+
+    def test_a_panel_can_be_removed_but_not_the_last_one(self):
+        widget = self.widget
+        widget._remove_panel()
+        self.assertEqual(len(widget._panels), 1)

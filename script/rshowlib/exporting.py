@@ -108,6 +108,9 @@ def export_movie(
     width = max(2, int(round(original_size[0] * MOVIE_DPI)) // 2 * 2)
     height = max(2, int(round(original_size[1] * MOVIE_DPI)) // 2 * 2)
     locked_size = (width / MOVIE_DPI, height / MOVIE_DPI)
+    hold = getattr(renderer, "hold_text_scales", None)
+    if callable(hold):
+        hold(True)  # fixed type sizes from frame to frame
     try:
         figure.set_size_inches(*locked_size, forward=False)
         with mpl.rc_context({"savefig.bbox": None}):
@@ -166,6 +169,8 @@ def export_movie(
             detail += f"\n\nffmpeg output:\n{str(extra).strip()[-1500:]}"
         raise ExportDependencyError(detail) from exc
     finally:
+        if callable(hold):
+            hold(False)
         primary_prefetch.close()
         comparison_prefetch.close()
         figure.set_size_inches(*original_size, forward=False)

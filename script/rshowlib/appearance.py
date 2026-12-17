@@ -26,8 +26,8 @@ LIGHT_PLOT_BACKGROUND = "white"
 LEGACY_THEME_IDS = {"riotui-dark": "dark"}
 THEMES = (("dark", "Dark"), ("classic", "Classic Light"))
 DEFAULT_THEME = "dark"
-DEFAULT_COLORMAP = "gist_earth"
-COLORMAP_DEFAULT_VERSION = 4
+DEFAULT_COLORMAP = "inferno"
+COLORMAP_DEFAULT_VERSION = 5
 
 
 def normalize_theme(theme: str) -> str:
@@ -47,7 +47,7 @@ def available_colormaps() -> tuple[str, ...]:
         pass
     from matplotlib import colormaps
 
-    preferred = (DEFAULT_COLORMAP, "viridis", "plasma", "inferno", "magma", "cividis")
+    preferred = (DEFAULT_COLORMAP, "viridis", "plasma", "magma", "cividis", "gist_earth")
     registered = set(colormaps)
     leading = tuple(name for name in preferred if name in registered)
     remaining = tuple(sorted(registered - set(leading), key=str.casefold))
