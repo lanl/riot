@@ -16,7 +16,7 @@
 from dataclasses import replace
 from pathlib import Path
 
-from .errors import DumpOpenError, InvalidSelectionError, UnknownVariableError
+from .errors import DumpOpenError, brief, InvalidSelectionError, UnknownVariableError
 from .models import (
     AxisLimits,
     CameraState,
@@ -233,7 +233,9 @@ class RshowViewer:
                     self.comparison_dataset.variable_info(selection.variable)
         except Exception as exc:
             self.clear_comparison()
-            self._notices.append(f"Run B was closed because it does not match: {exc}")
+            self._notices.append(
+                f"Run B was closed because it does not match: {brief(exc, 300)}"
+            )
 
     def prefetch(self, path: Path | None) -> None:
         """Start loading ``path`` (typically the next frame) in the background.
@@ -748,7 +750,15 @@ class RshowViewer:
                 return info
             except Exception as exc:
                 problems.append(f"{candidate.name}: {exc}")
-        raise DumpOpenError("No readable comparison dump: " + "; ".join(problems))
+        reasons = [problem.split(": ", 1)[-1] for problem in problems]
+        if len(set(reasons)) == 1:
+            detail = reasons[0]
+        else:
+            detail = "; ".join(problems[:2])
+            if len(problems) > 2:
+                detail += f"; and {len(problems) - 2} more"
+        suffix = f" (tried {len(problems)} dumps)" if len(problems) > 1 else ""
+        raise DumpOpenError(f"No readable comparison dump: {detail}{suffix}")
 
     def _commit_comparison(self, staged: RshowSession) -> None:
         previous, self.comparison_session = self.comparison_session, staged

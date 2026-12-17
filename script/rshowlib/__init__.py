@@ -28,6 +28,7 @@ RSHOW_CAPABILITIES = frozenset(
         "lineout_v1",
         "reflection_v1",
         "font_scale_v1",
+        "figure_title_v1",
     }
 )
 

@@ -55,7 +55,7 @@ from .appearance import (
     supports_render_customizer,
     theme_background,
 )
-from .errors import ExportCancelled
+from .errors import ExportCancelled, brief
 from .exporting import (
     export_movie as export_movie_file,
     save_figure as save_figure_file,
@@ -232,6 +232,8 @@ class PhdfPlotGui(tk.Tk):
         self.ymax_var = tk.StringVar()
         self.floor_var = tk.StringVar(value="1e-30")
         self.status_var = tk.StringVar(value="Choose a PHDF dump to begin")
+        self.info_var = tk.StringVar(value="")
+        self.figure_title_var = tk.BooleanVar(value=False)
 
         self._build_controls()
         self._build_figure()
@@ -712,6 +714,12 @@ class PhdfPlotGui(tk.Tk):
             variable=self.fast_render_var,
             command=self.plot,
         ).pack(anchor="w")
+        ttk.Checkbutton(
+            checks,
+            text="Show info in figure title",
+            variable=self.figure_title_var,
+            command=self._replot_fresh,
+        ).pack(anchor="w")
         row += 1
 
         ttk.Separator(panel).grid(row=row, column=0, columnspan=2, sticky="ew", pady=8)
@@ -820,6 +828,11 @@ class PhdfPlotGui(tk.Tk):
         right = ttk.Frame(self)
         right.pack(side=tk.RIGHT, fill=tk.BOTH, expand=True)
         self.figure = Figure(figsize=(6, 5), dpi=100, constrained_layout=False)
+        # Dump name, time, slice or lineout position and run B are shown here rather
+        # than in the plot titles. width=1 keeps long text from widening the window.
+        ttk.Label(right, textvariable=self.info_var, anchor="w", width=1).pack(
+            fill=tk.X, padx=8, pady=(4, 0)
+        )
         self.canvas = FigureCanvasTkAgg(self.figure, master=right)
         self.canvas_widget = self.canvas.get_tk_widget()
         self.canvas_widget.pack(fill=tk.BOTH, expand=True)
@@ -843,7 +856,9 @@ class PhdfPlotGui(tk.Tk):
         )
         self.toolbar.update()
         self.toolbar.pack(fill=tk.X)
-        ttk.Label(right, textvariable=self.status_var, anchor="w").pack(
+        # width=1 keeps the label's requested width tiny, so an unexpectedly long
+        # message is clipped instead of stretching the whole window.
+        ttk.Label(right, textvariable=self.status_var, anchor="w", width=1).pack(
             fill=tk.X, padx=5
         )
 
@@ -1555,6 +1570,7 @@ class PhdfPlotGui(tk.Tk):
         self.equal_aspect_var.set(self._as_bool(self._pref("equalAspect", True)))
         self.auto_style_var.set(self._as_bool(self._pref("autoStyle", True)))
         self.fast_render_var.set(self._as_bool(self._pref("fastRender", True)))
+        self.figure_title_var.set(self._as_bool(self._pref("figureTitle", False)))
         self.lock_colorscale_var.set(self._as_bool(self._pref("lockValueScale", False)))
         mode = str(self._pref("comparisonMode", "time"))
         self.comparison_mode_var.set(
@@ -1581,6 +1597,7 @@ class PhdfPlotGui(tk.Tk):
             "equalAspect": self.equal_aspect_var.get(),
             "autoStyle": self.auto_style_var.get(),
             "fastRender": self.fast_render_var.get(),
+            "figureTitle": self.figure_title_var.get(),
             "lockValueScale": self.lock_colorscale_var.get(),
             "comparisonMode": modes.get(self.comparison_mode_var.get(), "time"),
         }
@@ -1675,6 +1692,7 @@ class PhdfPlotGui(tk.Tk):
                     self._rshow, self._theme_id(), self._activate_text_rendering()
                 ),
                 fast_render=self.fast_render_var.get(),
+                show_figure_title=self.figure_title_var.get(),
             ),
         )
         self.viewer.set_value_scale_locked(self.lock_colorscale_var.get())
@@ -1773,8 +1791,9 @@ class PhdfPlotGui(tk.Tk):
                     )
                 )
             )
+            self.info_var.set(brief(result.title, 400))
             self.status_var.set(
-                f"{result.panel_count} {kind}{'s' if result.panel_count != 1 else ''}  |  {self.dump_path.name}"
+                f"{result.panel_count} {kind}{'s' if result.panel_count != 1 else ''}"
             )
         except Exception as exc:
             self._show_error("Could not plot field", exc)
@@ -1889,8 +1908,8 @@ class PhdfPlotGui(tk.Tk):
         self.update()
 
     def _show_error(self, heading: str, exc: Exception) -> None:
-        self.status_var.set(f"Error: {exc}")
-        messagebox.showerror(heading, str(exc), parent=self)
+        self.status_var.set(f"Error: {brief(exc, 300)}")
+        messagebox.showerror(heading, brief(exc, 1500), parent=self)
 
     def close(self) -> None:
         self.pause_playback()

@@ -109,20 +109,76 @@ def validate_limits(
     return low, high
 
 
-def panel_grid(panel_count: int, layout: PanelLayout, aspect: float) -> tuple[int, int]:
+PREFERRED_FREE_ASPECT = 1.5
+
+
+def best_panel_grid(
+    panel_count: int,
+    window_aspect: float,
+    panel_aspect: float | None = None,
+    margins: tuple[float, float, float, float] = (1.0, 1.0, 0.0, 0.0),
+    allow_column_counts=None,
+) -> tuple[int, int]:
+    """Choose the ``(rows, columns)`` grid that makes the plots as large as possible.
+
+    ``window_aspect`` is the width/height of the figure and ``panel_aspect`` the
+    width/height a panel needs to keep its data undistorted (an equal-aspect image),
+    or ``None`` for panels such as line plots that can fill any shape. ``margins`` is
+    ``(usable_width_fraction, usable_height_fraction, wspace, hspace)`` of the grid.
+    Each candidate is scored by the area of the plot that fits in its cell; for
+    free-shape panels the cell area is the same for every full grid, so the score
+    also rewards cells close to a comfortable 3:2 shape. Ties go to the grid with
+    fewer unused cells, then to more columns.
+    """
+    width_fraction, height_fraction, wspace, hspace = margins
+    window_aspect = max(float(window_aspect), 1.0e-3)
+    best_key, best = None, (1, panel_count)
+    for rows in range(1, panel_count + 1):
+        columns = math.ceil(panel_count / rows)
+        if allow_column_counts is not None and not allow_column_counts(columns):
+            continue
+        if rows * columns - panel_count >= columns:
+            continue  # a completely empty row means a better grid exists
+        cell_width = window_aspect * width_fraction / (columns + (columns - 1) * wspace)
+        cell_height = height_fraction / (rows + (rows - 1) * hspace)
+        cell_aspect = cell_width / cell_height
+        if panel_aspect is None:
+            shape = min(
+                cell_aspect / PREFERRED_FREE_ASPECT, PREFERRED_FREE_ASPECT / cell_aspect
+            )
+            score = cell_width * cell_height * shape
+        else:
+            panel_aspect = max(float(panel_aspect), 1.0e-6)
+            if cell_aspect > panel_aspect:
+                plot_height = cell_height
+                plot_width = plot_height * panel_aspect
+            else:
+                plot_width = cell_width
+                plot_height = plot_width / panel_aspect
+            score = plot_width * plot_height
+        key = (round(score, 12), -(rows * columns - panel_count), columns)
+        if best_key is None or key > best_key:
+            best_key, best = key, (rows, columns)
+    return best
+
+
+def panel_grid(
+    panel_count: int,
+    layout: PanelLayout,
+    aspect: float,
+    panel_aspect: float | None = None,
+    margins: tuple[float, float, float, float] = (1.0, 1.0, 0.0, 0.0),
+    allow_column_counts=None,
+) -> tuple[int, int]:
     if panel_count < 1:
         raise InvalidRangeError("At least one panel is required")
     if layout is PanelLayout.HORIZONTAL:
         return 1, panel_count
     if layout is PanelLayout.VERTICAL:
         return panel_count, 1
-    if panel_count == 2:
-        return (1, 2) if aspect >= 1.0 else (2, 1)
-    columns = max(
-        1, min(panel_count, math.ceil(math.sqrt(panel_count * max(aspect, 0.1))))
+    return best_panel_grid(
+        panel_count, aspect, panel_aspect, margins, allow_column_counts
     )
-    rows = math.ceil(panel_count / columns)
-    return rows, columns
 
 
 def suggest_ranges(

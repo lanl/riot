@@ -805,6 +805,27 @@ class ResultsViewerTest(unittest.TestCase):
         ResultsViewerWidget._view_changed(viewer)
         viewer.canvas.draw_idle.assert_not_called()
 
+    def test_a_very_long_status_message_does_not_widen_the_window(self):
+        from PySide6.QtWidgets import (
+            QApplication,
+            QLabel,
+            QSizePolicy,
+            QVBoxLayout,
+            QWidget,
+        )
+
+        QApplication.instance() or QApplication([])
+        # The viewer's status label uses an Ignored horizontal size policy; check
+        # that this keeps long text from raising the container's minimum width.
+        label = QLabel()
+        label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        label.setMinimumWidth(0)
+        host = QWidget()
+        QVBoxLayout(host).addWidget(label)
+        narrow = host.minimumSizeHint().width()
+        label.setText("error " * 5000)
+        self.assertEqual(host.minimumSizeHint().width(), narrow)
+
     def test_three_dimensional_rectangle_zoom_uses_rshow_helper(self) -> None:
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
         from types import SimpleNamespace

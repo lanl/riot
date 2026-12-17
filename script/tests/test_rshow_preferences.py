@@ -124,6 +124,10 @@ class TkFrontendTest(unittest.TestCase):
                 "reflect_frame",
             ):
                 self.assertTrue(hasattr(app, name), name)
+            before = app.winfo_reqwidth()
+            app.status_var.set("error " * 5000)
+            app.update_idletasks()
+            self.assertEqual(app.winfo_reqwidth(), before)
             app.theme_var.set("Classic Light")
             app.cmap_reverse.set(True)
             app.y_labels_var.set("T")

@@ -329,6 +329,7 @@ class PlotStyle:
     panel_layout: PanelLayout = PanelLayout.AUTO
     appearance: PlotAppearance = field(default_factory=PlotAppearance)
     fast_render: bool = False
+    show_figure_title: bool = False
 
 
 @dataclass(frozen=True)

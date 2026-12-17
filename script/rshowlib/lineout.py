@@ -152,7 +152,7 @@ class LineoutView:
 
     @property
     def title_suffix(self) -> str:
-        return "    {} = {:.6g}".format(AXIS_NAMES[self._across], self.spec.position)
+        return "{} = {:.6g}".format(AXIS_NAMES[self._across], self.spec.position)
 
     def variable_info(self, name):
         return self._dataset.variable_info(name)

@@ -33,6 +33,7 @@ from typing import Any, Dict, List, Optional, Sequence
 
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg, NavigationToolbar2QT
 from matplotlib.figure import Figure
+from .errors import brief
 from .appearance import (
     DEFAULT_COLORMAP,  # noqa: F401  (re-exported)
     THEMES,
@@ -77,6 +78,7 @@ from PySide6.QtWidgets import (
     QProgressDialog,
     QPushButton,
     QScrollArea,
+    QSizePolicy,
     QSlider,
     QSplitter,
     QVBoxLayout,
@@ -678,6 +680,16 @@ class ResultsViewerWidget(QWidget):
         )
         self.fast_render.toggled.connect(lambda _enabled: self._render())
         controls_layout.addWidget(self.fast_render)
+        self.figure_title = QCheckBox("Show info in figure title")
+        self.figure_title.setToolTip(
+            "Put the dump name, time and position in the plot itself (useful for "
+            "saved figures and movies). The window always shows them above the plot."
+        )
+        self.figure_title.setVisible(
+            supports_capability(self._rshow, "figure_title_v1")
+        )
+        self.figure_title.toggled.connect(lambda _enabled: self._render_fresh())
+        controls_layout.addWidget(self.figure_title)
         self.lock_value_scale = QCheckBox("Lock value scale across dumps")
         self.lock_value_scale.setVisible(self._viewer is not None)
         self.lock_value_scale.toggled.connect(self._lock_value_scale_changed)
@@ -728,6 +740,16 @@ class ResultsViewerWidget(QWidget):
         figure_panel.setObjectName("plotSurface")
         figure_layout = QVBoxLayout(figure_panel)
         figure_layout.setContentsMargins(0, 0, 0, 0)
+        # Dump name, time, slice or lineout position and run B live here, not in the
+        # plot titles. The Ignored size policy stops long text from widening the window.
+        self.info_label = QLabel()
+        self.info_label.setObjectName("secondary")
+        self.info_label.setSizePolicy(
+            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred
+        )
+        self.info_label.setMinimumWidth(0)
+        self.info_label.setContentsMargins(8, 4, 8, 0)
+        figure_layout.addWidget(self.info_label)
         figure_layout.addWidget(self.canvas, 1)
         self.navigation.setObjectName("plotToolbar")
         figure_layout.addWidget(self.navigation)
@@ -737,6 +759,12 @@ class ResultsViewerWidget(QWidget):
         splitter.setCollapsible(1, False)
         self.status_label = QLabel()
         self.status_label.setObjectName("secondary")
+        # Ignore the text's size hint so a long message is clipped instead of
+        # forcing the whole window wider than the screen.
+        self.status_label.setSizePolicy(
+            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred
+        )
+        self.status_label.setMinimumWidth(0)
         root_layout = QVBoxLayout(self)
         root_layout.setContentsMargins(0, 0, 0, 0)
         root_layout.addWidget(splitter, 1)
@@ -814,6 +842,10 @@ class ResultsViewerWidget(QWidget):
             str(self._settings.value(self._setting("fastRender"), "true")).lower()
             == "true"
         )
+        self.figure_title.setChecked(
+            str(self._settings.value(self._setting("figureTitle"), "false")).lower()
+            == "true"
+        )
         self.lock_value_scale.setChecked(
             str(self._settings.value(self._setting("lockValueScale"), "false")).lower()
             == "true"
@@ -841,6 +873,7 @@ class ResultsViewerWidget(QWidget):
             "equalAspect": self.equal_aspect.isChecked(),
             "autoStyle": self.auto_style.isChecked(),
             "fastRender": self.fast_render.isChecked(),
+            "figureTitle": self.figure_title.isChecked(),
             "lockValueScale": self.lock_value_scale.isChecked(),
             "comparisonMode": self.comparison_mode.currentData(),
         }
@@ -1633,6 +1666,8 @@ class ResultsViewerWidget(QWidget):
             base_font_size=self.font_size.value(),
             panel_layout=layout,
         )
+        if supports_capability(self._rshow, "figure_title_v1"):
+            style_values["show_figure_title"] = self.figure_title.isChecked()
         if supports_capability(self._rshow, "font_scale_v1"):
             style_values["font_scale"] = self.font_scale.value() / 100.0
         if supports_capability(self._rshow, "fast_amr_rendering_v1"):
@@ -1779,11 +1814,11 @@ class ResultsViewerWidget(QWidget):
             self.navigation.update()
             self.navigation.push_current()
             self.canvas.draw_idle()
+            self.info_label.setText(brief(result.title, 400))
+            self.info_label.setToolTip(result.title)
             self.status_label.setText(
-                "{} · {} panel{}".format(
-                    result.title,
-                    result.panel_count,
-                    "s" if result.panel_count != 1 else "",
+                "{} panel{}".format(
+                    result.panel_count, "s" if result.panel_count != 1 else ""
                 )
             )
         except Exception as exc:
@@ -1888,13 +1923,14 @@ class ResultsViewerWidget(QWidget):
             self.resize_timer.stop()
         if hasattr(self, "status_label"):
             prefix = "Playback stopped" if was_playing else "Error"
-            self.status_label.setText("{} · {}".format(prefix, error))
+            self.status_label.setText("{} · {}".format(prefix, brief(error, 300)))
+            self.status_label.setToolTip(brief(error, 1500))
         if self._showing_error:
             return
         self._showing_error = True
         try:
             show_dialog = QMessageBox.critical if critical else QMessageBox.warning
-            show_dialog(self, title, str(error))
+            show_dialog(self, title, brief(error, 1500))
         finally:
             self._showing_error = False
 

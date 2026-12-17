@@ -245,6 +245,22 @@ names such as ``cons_rho`` are escaped automatically in LaTeX mode, while text y
 type into **Y-axis labels** is passed through unchanged, so you can write
 ``$T$ [K]`` or ``$\rho$ [g\,cm$^{-3}$]``.
 
+Plot titles are kept to a minimum. The dump name and time, the slice or lineout
+position, and (during a comparison) both run names and times appear in an
+information line above the plot instead; panels of a comparison are headed only
+``Run A`` and ``Run B`` (and one-dimensional overlays use a ``Run A``/``Run B``
+legend). Turn on **Show info in figure title** to also put that description in
+the figure itself, which is useful for saved figures and for movies where the time
+should be visible in every frame.
+
+Text never overlaps another panel's text or plots, and never runs off the canvas.
+After the layout is set, titles, axis labels, tick labels, offset texts, colorbar labels
+and the figure title are measured against each other, against every other panel's plot
+area (and its colorbar), and against the edges of the figure. Any text that would collide
+is shrunk, by the same factor for every panel so the type stays consistent, until it fits.
+The panels themselves keep their size. In the rare case that tick or axis labels still
+collide once everything is at its minimum size, the colliding labels are omitted. 
+
 **Block outlines** draws the boundary of each mesh block in two-dimensional
 plots and on three-dimensional slice planes. **Equal aspect** uses equal
 physical scaling in the displayed axes. **Auto-scale plot styling** adjusts
@@ -272,8 +288,14 @@ selector indices. Additional panels work for both line and pseudocolor plots.
 
 Select a panel and use **Edit...**, or double-click its list entry, to change
 its variable or selector indices. **Remove** deletes the selected panel.
-**Layout** can arrange panels left-to-right, top-to-bottom, or automatically
-according to the window shape.
+**Layout** can arrange panels left-to-right, top-to-bottom, or automatically.
+**Auto** chooses the rows-by-columns grid that gives the largest plots for the
+window and for the shape of the data: equal-aspect images use the shape of the
+domain (including any reflection or axis limits you set), so tall, narrow
+domains go side by side and wide domains are stacked; line plots, which can take
+any shape, follow the window. During a run comparison the A/B panels follow the same selector: **Left-right** puts all of them
+in one row, **Top-bottom** in one column, and **Auto** uses the same largest-plot rule, restricted to grids whose rows hold whole A/B pairs (a single pair
+is placed side by side or stacked).
 
 Playback and movie export
 -------------------------
@@ -297,7 +319,7 @@ Preferences
 
 Both front ends remember their settings between sessions in
 ``~/.rshow/preferences.json``: playback FPS and looping, colormap (and
-reversal), theme, panel layout, Y-axis labels, base font size, font scale, text rendering, log floor,
+reversal), theme, panel layout, Y-axis labels, base font size, font scale, text rendering, figure-title option, log floor,
 block outlines, equal aspect, auto-scaled styling, fast rendering, locked value
 scale, and run-comparison matching. The file is written when the viewer closes.
 Set ``RSHOW_HOME`` to use a different directory. A missing, unreadable, or
