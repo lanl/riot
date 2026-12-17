@@ -63,6 +63,25 @@ def format_indices(indices: Sequence[int]) -> str:
     return ",".join(str(index) for index in indices)
 
 
+# A field whose spread is below this fraction of its magnitude is constant up to
+# round-off: its "variation" is noise, and the number formatting machinery cannot
+# produce sensible tick labels for it.
+NOISE_LEVEL = 1.0e-10
+
+
+def widen_degenerate_range(
+    low: float, high: float, positive: bool = False
+) -> tuple[float, float]:
+    """Give a (numerically) constant range a visible width around its center."""
+    if high - low > NOISE_LEVEL * max(abs(low), abs(high)):
+        return low, high
+    center = 0.5 * (low + high)
+    if positive:
+        return center / 1.1, center * 1.1
+    delta = max(abs(center) * 1.0e-6, 1.0e-6)
+    return center - delta, center + delta
+
+
 def finite_range(
     blocks: Iterable[np.ndarray], positive: bool = False, floor: float = 0.0
 ) -> tuple[float, float]:
@@ -76,14 +95,7 @@ def finite_range(
     if values.size == 0:
         qualifier = "positive " if positive else "finite "
         raise InvalidRangeError(f"The selected field contains no {qualifier}values")
-    low, high = float(values.min()), float(values.max())
-    if low == high:
-        if positive:
-            low, high = low / 1.1, high * 1.1
-        else:
-            delta = max(abs(low) * 1.0e-6, 1.0e-6)
-            low, high = low - delta, high + delta
-    return low, high
+    return widen_degenerate_range(float(values.min()), float(values.max()), positive)
 
 
 def line_y_limits(

@@ -12,6 +12,7 @@
 # ========================================================================================
 
 import unittest
+import numpy as np
 from dataclasses import replace
 
 import matplotlib
@@ -180,6 +181,54 @@ class ViewerPanelTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class NumberFormatTests(unittest.TestCase):
+    def test_range_at_roundoff_level_is_widened(self):
+        from rshowlib.ranges import widen_degenerate_range
+
+        low, high = widen_degenerate_range(1.0e9, 1.0e9 + 5.0e-6)
+        self.assertGreater(high - low, 1.0e-6 * 1.0e9 * 0.5)
+        self.assertEqual(widen_degenerate_range(1.0, 2.0), (1.0, 2.0))
+        low, high = widen_degenerate_range(3.0, 3.0, positive=True)
+        self.assertLess(low, 3.0)
+        self.assertGreater(high, 3.0)
+
+    def test_formatter_never_prints_runaway_digits(self):
+        import matplotlib.colors as mcolors
+        import matplotlib.pyplot as plt
+        from rshowlib.numberformat import BoundedScalarFormatter
+
+        for span in (5.0e-6, 1.0e-5, 1.0e-3, 1.0):
+            figure, axis = plt.subplots()
+            mappable = plt.cm.ScalarMappable(
+                norm=mcolors.Normalize(1.0e9, 1.0e9 + span), cmap="inferno"
+            )
+            colorbar = figure.colorbar(mappable, ax=axis)
+            colorbar.formatter = BoundedScalarFormatter()
+            colorbar.update_ticks()
+            figure.canvas.draw()
+            for label in colorbar.ax.get_yticklabels():
+                self.assertLessEqual(len(label.get_text()), 12, label.get_text())
+            plt.close(figure)
+
+    def test_noise_only_field_renders_with_short_colorbar_labels(self):
+        class Noisy(Fake2D):
+            def select_blocks(self, selection):
+                rng = np.random.default_rng(1)
+                return tuple(
+                    1.0e9 + 1.0e-6 * rng.random(block.shape)
+                    for block in super().select_blocks(selection)
+                )
+
+        figure = Figure(figsize=(8, 6))
+        FigureCanvasAgg(figure)
+        request = PlotRequest(F, panels=(PanelSpec(F),))
+        RshowRenderer().render(figure, Noisy(), request, (800, 600))
+        for axis in figure.axes:
+            for child in axis.child_axes:
+                for label in child.get_yticklabels():
+                    self.assertLessEqual(len(label.get_text()), 12, label.get_text())
 
 
 class HeldTextTests(unittest.TestCase):

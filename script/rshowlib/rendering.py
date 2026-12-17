@@ -30,6 +30,7 @@ import numpy as np
 from cycler import cycler
 
 from .errors import InvalidStyleError, RenderError
+from .numberformat import bounded_formatter_like
 from .lineout import LineoutView, reflect_blocks, reflected_extent
 from .texfonts import typeset_text
 from .models import (
@@ -47,6 +48,7 @@ from .models import (
     SliceSpec,
 )
 from .ranges import (
+    widen_degenerate_range,
     coordinate_edges,
     finite_range,
     line_y_limits,
@@ -934,12 +936,7 @@ class RshowRenderer:
             limits = settings.limits
             low = low if limits.value_min is None else limits.value_min
             high = high if limits.value_max is None else limits.value_max
-        if low == high:
-            if logarithmic:
-                low, high = low / 1.1, high * 1.1
-            else:
-                delta = max(abs(low) * 1.0e-6, 1.0e-6)
-                low, high = low - delta, high + delta
+        low, high = widen_degenerate_range(low, high, logarithmic)
         low = max(low, request.style.log_floor) if logarithmic else low
         validate_limits(low, high, logarithmic)
         return (mcolors.LogNorm if logarithmic else mcolors.Normalize)(
@@ -2233,6 +2230,9 @@ class RshowRenderer:
         if hasattr(axis, "zaxis"):
             axis_objects.append(axis.zaxis)
         for axis_object in axis_objects:
+            replacement = bounded_formatter_like(axis_object.get_major_formatter())
+            if replacement is not None:
+                axis_object.set_major_formatter(replacement)
             formatter = axis_object.get_major_formatter()
             if hasattr(formatter, "set_useMathText"):
                 formatter.set_useMathText(context.use_math_text)
@@ -2299,6 +2299,12 @@ class RshowRenderer:
             length=context.minor_tick_length,
             width=context.minor_tick_width,
         )
+        replacement = bounded_formatter_like(colorbar.formatter)
+        if replacement is not None:
+            replacement.set_useMathText(context.use_math_text)
+            replacement.set_powerlimits(context.scientific_limits)
+            colorbar.formatter = replacement
+            colorbar.update_ticks()
         for spine in axis.spines.values():
             spine.set_color(context.colorbar_outline_color)
             spine.set_linewidth(context.colorbar_outline_width)
