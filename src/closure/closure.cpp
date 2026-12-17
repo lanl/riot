@@ -145,11 +145,6 @@ Initialize(ParameterInput *pin, const StateDescriptor &materials, const Model &m
                            "closure: with physics/ionization, closure/thermal must be "
                            "frozen; the electron-ion coupling relaxes the ion "
                            "temperatures");
-  const auto &nphase = materials.Param<std::vector<int>>("h.nphase");
-  for (const int nph : nphase) {
-    PARTHENON_REQUIRE_THROWS(nph == 1,
-                             "closure: relaxation mode does not support multiphase EOS");
-  }
 
   params.Add("tol", pin->GetOrAddReal("closure/pressure_solver", "tol", 1.0e-13,
                                       "Tolerance on dimensionless relaxation residuals"));
@@ -433,7 +428,7 @@ static void FillMaterialStates(MeshData<Real> *md) {
             alpha *= mask;
             rhobar *= mask;
             energy *= mask;
-            pv_n(cm::rho(), kji) = mask * rhobar / (alpha + 1.e-16);
+            pv_n(cm::rho(), kji) = (mask > 0.0) ? rhobar / alpha : 0.0;
             const Real ke = BulkKineticEnergy(pv, kji);
             pv_n(cm::sie(), kji) = (mask > 0.0) ? energy / rhobar - ke : 0.0;
           });

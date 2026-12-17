@@ -221,7 +221,7 @@ void PostCommsFillDerived(MeshData<Real> *md) {
         Real &alpha = pv_n(ccmat::volume_fraction(), kji);
         rhobar *= mask;
         alpha *= mask;
-        pv_n(cm::rho(), kji) = mask * rhobar / (alpha + 1.e-16);
+        pv_n(cm::rho(), kji) = (mask > 0.0) ? rhobar / alpha : 0.0;
       });
       idx_range.TeamBarrier();
 

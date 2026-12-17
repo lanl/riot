@@ -949,12 +949,12 @@ class BlockInitData {
                     regions[r].init_type[mat_id], phase_frac(n, p), local_state.data(),
                     eos, electron_eos, vfrac(p, k, j, i), rho(p, k, j, i),
                     rhov(0, k, j, i), rhov(1, k, j, i), rhov(2, k, j, i), u_e(k, j, i),
-                    rhozbar(p, k, j, i), Em(k, j, i));
+                    rhozbar(p, k, j, i), Em(p, k, j, i));
               } else {
                 set_cell_conserved(regions[r].init_type[mat_id], phase_frac(n, p),
                                    local_state.data(), eos, vfrac(p, k, j, i),
                                    rho(p, k, j, i), rhov(0, k, j, i), rhov(1, k, j, i),
-                                   rhov(2, k, j, i), Em(k, j, i));
+                                   rhov(2, k, j, i), Em(p, k, j, i));
               }
               if (auto it = regions[r].mat_tied_scalars.find(mat_id);
                   it != regions[r].mat_tied_scalars.end()) {
@@ -1227,7 +1227,7 @@ class BlockInitData {
                   var_mirror_map[ccbulk::momentum::name()](2, k, j, i),
                   var_mirror_map[var_name<ccbulk::electron_internal_energy>()](k, j, i),
                   var_mirror_map[var_name<ccmat::ionization_zbar>({mat_id})](p, k, j, i),
-                  Em(k, j, i));
+                  Em(p, k, j, i));
             } else {
               set_cell_conserved(
                   regions[r].init_type[mat_id], vol_moments[r][0] * phase_frac(0, p),
@@ -1236,7 +1236,7 @@ class BlockInitData {
                   var_mirror_map[rho_mat_name](p, k, j, i),
                   var_mirror_map[ccbulk::momentum::name()](0, k, j, i),
                   var_mirror_map[ccbulk::momentum::name()](1, k, j, i),
-                  var_mirror_map[ccbulk::momentum::name()](2, k, j, i), Em(k, j, i));
+                  var_mirror_map[ccbulk::momentum::name()](2, k, j, i), Em(p, k, j, i));
             }
             // if there's some mass, remove the material from the list of materials to
             // remove. note the double negative above.  if there's mass, we keep the
