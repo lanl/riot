@@ -16,6 +16,7 @@
 
 #include <defs.hpp>
 #include <parthenon_manager.hpp>
+#include <outputs/outputs.hpp>
 
 #include "diagnostics/diagnostics.hpp"
 #include "riot_pgen/pgen.hpp"
@@ -76,6 +77,9 @@ int main(int argc, char *argv[]) {
   // print out some diagnostics from the run
   driver.ReportBlockHistogram();
   driver.ReportMemUsage();
+
+  // Release the outputs before Kokkos is finalized
+  driver.pouts.reset();
 
   // call MPI_Finalize and Kokkos::finalize if necessary
   pman.ParthenonFinalize();
