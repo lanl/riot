@@ -208,40 +208,40 @@ void FillPlasmaResistivity(MeshData<Real> *md, const IndexDomain domain) {
           auto zbarm = RiotLoop::make_var_view(idx_range, v, cm::ionization_zbar(m));
           const Real mi = Ionization::CouplingModelConstants::amu *
                           ion_eos(eos_map[m]).MeanAtomicMass();
-          RiotLoop::inner(idx_range, [&](const auto kji) {
-            const Real ni = std::max(rhom(kji) / mi, ni_floor);
-            const Real zbar = std::max(zbarm(kji), zbar_floor);
+          RiotLoop::inner(idx_range, [&](const auto c) {
+            const Real ni = std::max(rhom(c) / mi, ni_floor);
+            const Real zbar = std::max(zbarm(c), zbar_floor);
             const Real clog = Ionization::EvaluateCoulombLogarithm(
-                tele(kji), tion(kji), zbar * ni, ni, mi, zbar, log_kind);
+                tele(c), tion(c), zbar * ni, ni, mi, zbar, log_kind);
             const Real inv_diff_m =
-                fvm(kji) * SpitzerInverseDiffusivity(tele(kji), zbar, clog);
+                fvm(c) * SpitzerInverseDiffusivity(tele(c), zbar, clog);
             if constexpr (anisotropic) {
-              const Real bmag = std::sqrt(SQR(bx(kji)) + SQR(by(kji)) + SQR(bz(kji)));
+              const Real bmag = std::sqrt(SQR(bx(c)) + SQR(by(c)) + SQR(bz(c)));
               const Real tau =
-                  Transport::ElectronCollisionTime(zbar * ni, tele(kji), zbar, clog);
+                  Transport::ElectronCollisionTime(zbar * ni, tele(c), zbar, clog);
               const Real x = Transport::HallParameter(bmag, tau);
               const auto alpha = Transport::DaviesResistivity(zbar, x);
               const Real par = inv_diff_m / alpha.par;
               const Real perp = inv_diff_m / alpha.perp;
-              inv_diff(kji) = (m == 0) ? par : inv_diff(kji) + par;
-              inv_diff_perp(kji) = (m == 0) ? perp : inv_diff_perp(kji) + perp;
+              inv_diff(c) = (m == 0) ? par : inv_diff(c) + par;
+              inv_diff_perp(c) = (m == 0) ? perp : inv_diff_perp(c) + perp;
               if constexpr (thermoelectric) {
                 const auto beta = Transport::BraginskiiThermoelectric(zbar, x);
-                const Real bpar = fvm(kji) * beta.par;
-                const Real bperp = fvm(kji) * beta.perp;
-                beta_par(kji) = (m == 0) ? bpar : beta_par(kji) + bpar;
-                beta_perp(kji) = (m == 0) ? bperp : beta_perp(kji) + bperp;
+                const Real bpar = fvm(c) * beta.par;
+                const Real bperp = fvm(c) * beta.perp;
+                beta_par(c) = (m == 0) ? bpar : beta_par(c) + bpar;
+                beta_perp(c) = (m == 0) ? bperp : beta_perp(c) + bperp;
               }
               if constexpr (nernst) {
                 using Ionization::CouplingModelConstants::kberg;
                 using Ionization::CouplingModelConstants::me;
-                const Real num = fvm(kji) *
+                const Real num = fvm(c) *
                                  Transport::BraginskiiNernstCoefficient(zbar, x) * kberg *
                                  tau / me;
-                nu(kji) = (m == 0) ? num : nu(kji) + num;
+                nu(c) = (m == 0) ? num : nu(c) + num;
               }
             } else {
-              inv_diff(kji) = (m == 0) ? inv_diff_m : inv_diff(kji) + inv_diff_m;
+              inv_diff(c) = (m == 0) ? inv_diff_m : inv_diff(c) + inv_diff_m;
             }
           });
           idx_range.TeamBarrier();
@@ -254,38 +254,37 @@ void FillPlasmaResistivity(MeshData<Real> *md, const IndexDomain domain) {
           auto wxy = aniso_view(w(5));
           auto sy = thermo_view(te_aniso(1));
           auto sz = thermo_view(te_aniso(2));
-          RiotLoop::inner(idx_range, [&](const auto kji) {
-            [[maybe_unused]] const Real phi = 1.0 / (1.0 + limit(kji));
-            const Real d_par = model(inv_diff(kji));
-            const Real d_aniso = model(inv_diff_perp(kji)) - d_par;
+          RiotLoop::inner(idx_range, [&](const auto c) {
+            [[maybe_unused]] const Real phi = 1.0 / (1.0 + limit(c));
+            const Real d_par = model(inv_diff(c));
+            const Real d_aniso = model(inv_diff_perp(c)) - d_par;
             // bhat is bounded, so the round-off d_aniso at B = 0 cannot overflow
-            const Real bmag = std::sqrt(SQR(bx(kji)) + SQR(by(kji)) + SQR(bz(kji)));
+            const Real bmag = std::sqrt(SQR(bx(c)) + SQR(by(c)) + SQR(bz(c)));
             const Real inv_bmag = bmag > 0.0 ? 1.0 / bmag : 0.0;
-            const Real bh[3] = {bx(kji) * inv_bmag, by(kji) * inv_bmag,
-                                bz(kji) * inv_bmag};
-            inv_diff(kji) = d_par;
-            inv_diff_perp(kji) = d_aniso * (1.0 - bh[0] * bh[0]);
-            wyy(kji) = d_aniso * (1.0 - bh[1] * bh[1]);
-            wzz(kji) = d_aniso * (1.0 - bh[2] * bh[2]);
-            wyz(kji) = -d_aniso * bh[1] * bh[2];
-            wzx(kji) = -d_aniso * bh[2] * bh[0];
-            wxy(kji) = -d_aniso * bh[0] * bh[1];
+            const Real bh[3] = {bx(c) * inv_bmag, by(c) * inv_bmag, bz(c) * inv_bmag};
+            inv_diff(c) = d_par;
+            inv_diff_perp(c) = d_aniso * (1.0 - bh[0] * bh[0]);
+            wyy(c) = d_aniso * (1.0 - bh[1] * bh[1]);
+            wzz(c) = d_aniso * (1.0 - bh[2] * bh[2]);
+            wyz(c) = -d_aniso * bh[1] * bh[2];
+            wzx(c) = -d_aniso * bh[2] * bh[0];
+            wxy(c) = -d_aniso * bh[0] * bh[1];
             if constexpr (thermoelectric) {
               constexpr Real chi_kb =
                   Transport::chi * Ionization::CouplingModelConstants::kberg;
               // beta_perp <= beta_par in every material, so the sums keep the order
               const Real s =
-                  std::sqrt(chi_kb * phi * std::max(beta_par(kji) - beta_perp(kji), 0.0));
-              beta_perp(kji) *= chi_kb * phi;
-              beta_par(kji) = s * bh[0];
-              sy(kji) = s * bh[1];
-              sz(kji) = s * bh[2];
+                  std::sqrt(chi_kb * phi * std::max(beta_par(c) - beta_perp(c), 0.0));
+              beta_perp(c) *= chi_kb * phi;
+              beta_par(c) = s * bh[0];
+              sy(c) = s * bh[1];
+              sz(c) = s * bh[2];
             }
-            if constexpr (nernst) nu(kji) *= phi;
+            if constexpr (nernst) nu(c) *= phi;
           });
         } else {
           RiotLoop::inner(idx_range,
-                          [&](const auto kji) { inv_diff(kji) = model(inv_diff(kji)); });
+                          [&](const auto c) { inv_diff(c) = model(inv_diff(c)); });
         }
       });
 }

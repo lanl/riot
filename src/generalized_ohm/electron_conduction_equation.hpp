@@ -14,236 +14,323 @@
 #define GENERALIZED_OHM_ELECTRON_CONDUCTION_EQUATION_HPP_
 // This file was made in part with generative AI.
 //
-// Linear operators of the iterations of the electron conduction step, with the face
-// diffusion coefficient D = dt kappa and the heat capacity diag_loc of the iterate: the
-// lagged-coefficient Jacobian, diag_loc delta - div(D grad delta), which is the
-// linearized diffusion operator of the ionization package, and the Newton Jacobian, which
-// adds the derivative of D with respect to T_e, and the anisotropic correction of the
-// conductivity of a magnetized plasma.
+// The face heat fluxes of the electron conduction step and the linear operators of its
+// iterations, with the face diffusion coefficient D = dt kappa and the heat capacity
+// diag_loc of the iterate: the lagged-coefficient Jacobian, diag_loc delta - div(D grad
+// delta), and the Newton Jacobian, which adds the derivative of D with respect to T_e,
+// both with the anisotropic correction of the conductivity of a magnetized plasma. The
+// correction is G^T W G, with G the cell gradient (CellGradient) and W the cell tensor
+// Daniso, so it is symmetric and positive semi-definite.
 
 #include <algorithm>
 #include <cmath>
 #include <memory>
+#include <set>
+#include <type_traits>
+#include <vector>
 
 #include <bvals/comms/bvals_in_one.hpp>
 #include <parthenon/package.hpp>
 
-#include "ionization/conduction_equation.hpp"
+#include "riot_utils/discrete_operators.hpp"
 #include "riot_utils/riot_loops.hpp"
 #include "riot_utils/riot_utils.hpp"
 #include "variables.hpp"
 
 namespace GeneralizedOhm {
+namespace ConductionOperators {
+using parthenon::IndexDomain;
+using parthenon::MeshData;
+using parthenon::Real;
+using parthenon::TaskStatus;
+using RiotUtils::DiscreteOperators::CellGradient;
+using RiotUtils::DiscreteOperators::CellGradientAdjoint;
+using RiotUtils::DiscreteOperators::Dir;
+using RiotUtils::DiscreteOperators::FaceTE;
+using RiotUtils::DiscreteOperators::Index3;
+using RiotUtils::DiscreteOperators::KJI;
+using RiotUtils::DiscreteOperators::Measure;
+using RiotUtils::DiscreteOperators::NetFlux;
+using RiotUtils::DiscreteOperators::Voigt;
+using TE = parthenon::TopologicalElement;
+using parthenon::X1DIR;
+using parthenon::X2DIR;
+using parthenon::X3DIR;
+
+//! Component d of the cell flux W G v of the anisotropic correction in cell c, with W the
+//! Daniso viewed by pv, v the cell field (called as v(ci)) and d1..d3 the unit offsets
+template <int d, typename Coords_t, typename View_t, typename Var_t, typename Idx_t,
+          typename Off_t>
+KOKKOS_FORCEINLINE_FUNCTION Real AnisoCellFlux(const Coords_t &coords, const Index3 &c,
+                                               const View_t &pv, const Var_t &v,
+                                               const Idx_t ci, const Off_t d1,
+                                               const Off_t d2, const Off_t d3) {
+  namespace cv = ConductionVars;
+  Real w = pv(cv::Daniso(Voigt(d, 0)), ci) * CellGradient<0>(coords, c, v, ci, d1);
+  w += pv(cv::Daniso(Voigt(d, 1)), ci) * CellGradient<1>(coords, c, v, ci, d2);
+  w += pv(cv::Daniso(Voigt(d, 2)), ci) * CellGradient<2>(coords, c, v, ci, d3);
+  return w;
+}
+
+//! The correction flux G^T W G v on the F_d face f of cell c (see AnisoCellFlux), with
+//! dd the unit offset along d
+template <int d, typename Coords_t, typename View_t, typename Var_t, typename Idx_t,
+          typename Off_t>
+KOKKOS_FORCEINLINE_FUNCTION Real AnisoFaceFlux(const Coords_t &coords, const Index3 &c,
+                                               const View_t &pv, const Var_t &v,
+                                               const Idx_t f, const Off_t d1,
+                                               const Off_t d2, const Off_t d3,
+                                               const Off_t dd) {
+  return CellGradientAdjoint<d>(
+      coords, c, AnisoCellFlux<d>(coords, c, pv, v, f, d1, d2, d3),
+      AnisoCellFlux<d>(coords, c - KJI(dd), pv, v, f - dd, d1, d2, d3), dd);
+}
 
 //----------------------------------------------------------------------------------------
-//! \fn  parthenon::TaskStatus AddNewtonFluxes
-//! \brief Add the linearization of the face diffusion coefficients to the fluxes of md,
-//!        -(dD/dT_L var_L + dD/dT_R var_R) (T_R - T_L) / dx, with D = (D_L + D_R) / 2
-//!        on the face of cells L and R from the cell coefficients Dcell, dD/dT =
-//!        dDcell_dT / 2 and T the electron temperature of md_mat
-template <class var_t>
-inline parthenon::TaskStatus
-AddNewtonFluxes(std::shared_ptr<parthenon::MeshData<Real>> &md_mat,
-                std::shared_ptr<parthenon::MeshData<Real>> &md) {
-  using namespace parthenon;
-  using TE = parthenon::TopologicalElement;
+//! \brief The fluxes of var_t on the F_d faces, in the fluxes of delta of vf: the
+//!        isotropic -D (var_R - var_L) / dx between cells L and R, with
+//!        - newton, -(dD/dT_L var_L + dD/dT_R var_R) (T_R - T_L) / dx, the linearization
+//!          of D = (D_L + D_R) / 2, with dD/dT = dDcell_dT / 2 and T the T_e of vc,
+//!        - anisotropic, the correction -G^T W G var (AnisoFaceFlux),
+//!        - peltier, the Peltier heat flux dt q of the thermoelectric coupling, q = -T_e
+//!        p
+//!          with p = chi k_B beta . J (SetPeltierCellFlux, with the Ettingshausen part nu
+//!          B x J if the package has it) of B^{n+1}, -dt G^T (T_e p), whose divergence is
+//!          the adjoint of the cell gradient of the Seebeck EMF (SetCellEMF), and
+//!        - righi_leduc, the Righi-Leduc heat flux T_e u, with the righi_leduc_velocity u
+//!          and T_e = temperature_old of vrl of the cell upwind of the face.
+//!        The coefficients and T_e are from vc. The Peltier and Righi-Leduc fluxes are
+//!        explicit, not in the Jacobian. The Righi-Leduc velocity is a face field of its
+//!        own memory layout, so with it this uses (k, j, i) coordinates.
+template <int d, class var_t, bool newton, bool anisotropic, bool peltier,
+          bool righi_leduc, typename PackC_t, typename PackV_t, typename PackF_t,
+          typename PackRL_t>
+void SetConductionFluxesDir(MeshData<Real> *md, const PackC_t &vc, const PackV_t &vv,
+                            const PackF_t &vf, const PackRL_t &vrl, const Real dt) {
   namespace cv = ConductionVars;
-  using temp_t = cell_variables::cell_averaged::bulk::electron_temperature;
-
-  const int ndim = md->GetMeshPointer()->ndim;
-
-  static auto desc =
-      parthenon::MakePackDescriptor<var_t>(md.get(), {}, {PDOpt::WithFluxes});
-  static auto desc_mat =
-      parthenon::MakePackDescriptor<temp_t, cv::dDcell_dT>(md_mat.get());
-  auto pack = desc.GetPack(md.get());
-  auto pack_mat = desc_mat.GetPack(md_mat.get());
-
-  for (int dim = 0; dim < ndim; ++dim) {
-    const auto te = dim == 0 ? TE::F1 : (dim == 1 ? TE::F2 : TE::F3);
-    const int ioff = dim == 0;
-    const int joff = dim == 1;
-    const int koff = dim == 2;
-    const int dir = dim + 1;
-    using lt = RiotUtils::LoopType<LoopConstraint::NoGhost>;
-    auto idx_space =
-        lt::GetIndexSpace(IndexDomain::interior, 0, pack.GetNBlocks(), md.get(), te);
-    RiotLoop::outer(
-        idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
-          const auto &coords = pack.GetCoordinates(b);
-          RiotLoop::inner(idx_range, [&](const int k, const int j, const int i) {
-            const Real grad = (pack_mat(b, temp_t(), k, j, i) -
-                               pack_mat(b, temp_t(), k - koff, j - joff, i - ioff)) /
-                              coords.Dxc(dim + 1, k, j, i);
-            pack.flux(b, dir, var_t(), k, j, i) -=
+  using tele = cell_variables::cell_averaged::bulk::electron_temperature;
+  constexpr TE te = FaceTE(d);
+  using lt = std::conditional_t<righi_leduc,
+                                RiotUtils::LoopType<LoopConstraint::DifferentMemSpaces>,
+                                RiotUtils::LoopType<LoopConstraint::NoGhost>>;
+  auto idx_space =
+      lt::GetIndexSpace(IndexDomain::interior, 0, vf.GetNBlocks(), md, te, TE::CC);
+  const auto d1 = idx_space.GetDelta(X1DIR);
+  const auto d2 = idx_space.GetDelta(X2DIR);
+  const auto d3 = idx_space.GetDelta(X3DIR);
+  const auto dd = idx_space.GetDelta(Dir(d));
+  RiotLoop::outer(
+      idx_space, KOKKOS_LAMBDA(const typename lt::idx_range_t &idx_range, const int b) {
+        auto &coords = vf.GetCoordinates(b);
+        auto pc = RiotLoop::make_pack_view(idx_range, vc);
+        auto pv = RiotLoop::make_pack_view(idx_range, vv);
+        auto fv = RiotLoop::make_flux_pack_view(idx_range, vf);
+        // The pack of the Righi-Leduc flux is only viewed with it
+        auto prl = [&]() {
+          if constexpr (righi_leduc) {
+            return RiotLoop::make_pack_view(idx_range, vrl);
+          } else {
+            return pc;
+          }
+        }();
+        auto v = [&](const auto ci) -> Real { return pv(var_t(), ci); };
+        RiotLoop::inner(idx_range, [&](const auto f) {
+          const Index3 c(idx_range.GetKJI(f));
+          const Real one_over_dx = 1.0 / coords.template Dxc<Dir(d)>(c.k, c.j, c.i);
+          Real flux = -pc(te, cv::D(), f) * (v(f) - v(f - dd)) * one_over_dx;
+          if constexpr (newton) {
+            const Real grad = (pc(tele(), f) - pc(tele(), f - dd)) /
+                              coords.template Dxc<Dir(d)>(c.k, c.j, c.i);
+            flux -=
                 0.5 * grad *
-                (pack_mat(b, cv::dDcell_dT(), k, j, i) * pack(b, var_t(), k, j, i) +
-                 pack_mat(b, cv::dDcell_dT(), k - koff, j - joff, i - ioff) *
-                     pack(b, var_t(), k - koff, j - joff, i - ioff));
-          });
+                (pc(cv::dDcell_dT(), f) * v(f) + pc(cv::dDcell_dT(), f - dd) * v(f - dd));
+          }
+          if constexpr (anisotropic) {
+            flux -= AnisoFaceFlux<d>(coords, c, pc, v, f, d1, d2, d3, dd);
+          }
+          if constexpr (peltier) {
+            flux -= dt * CellGradientAdjoint<d>(
+                             coords, c, pc(tele(), f) * pc(cv::peltier(d), f),
+                             pc(tele(), f - dd) * pc(cv::peltier(d), f - dd), dd);
+          }
+          if constexpr (righi_leduc) {
+            const Real u = prl(te, cv::righi_leduc_velocity(), f);
+            flux += u * (u > 0.0 ? prl(cv::temperature_old(), f - dd)
+                                 : prl(cv::temperature_old(), f));
+          }
+          fv(te, cv::delta(), f) = flux;
         });
+      });
+}
+
+//----------------------------------------------------------------------------------------
+//! \brief The fluxes of var_t of md_var in the fluxes of delta of md_flux
+//!        (SetConductionFluxesDir), with the coefficients and T_e of md_coef and the
+//!        Righi-Leduc velocity and T_e^* of md_rl
+template <class var_t, bool newton, bool anisotropic, bool peltier, bool righi_leduc>
+TaskStatus SetConductionFluxes(MeshData<Real> *md_coef, MeshData<Real> *md_var,
+                               MeshData<Real> *md_flux, MeshData<Real> *md_rl,
+                               const Real dt) {
+  using parthenon::PDOpt;
+  namespace cv = ConductionVars;
+  using tele = cell_variables::cell_averaged::bulk::electron_temperature;
+  // The fields of the terms left out are not viewed, and need not be registered
+  auto vc = riot::MakePack<tele, cv::D, cv::dDcell_dT, cv::Daniso, cv::peltier>(md_coef);
+  auto vv = riot::MakePack<var_t>(md_var);
+  auto vf = riot::MakePack<cv::delta>(md_flux, std::vector<int>{},
+                                      std::set<PDOpt>{PDOpt::WithFluxes});
+  auto vrl = riot::MakePack<cv::temperature_old, cv::righi_leduc_velocity>(md_rl);
+  if (vf.GetNBlocks() == 0) return TaskStatus::complete;
+  const int ndim = md_flux->GetMeshPointer()->ndim;
+  SetConductionFluxesDir<0, var_t, newton, anisotropic, peltier, righi_leduc>(
+      md_flux, vc, vv, vf, vrl, dt);
+  if (ndim > 1) {
+    SetConductionFluxesDir<1, var_t, newton, anisotropic, peltier, righi_leduc>(
+        md_flux, vc, vv, vf, vrl, dt);
+  }
+  if (ndim > 2) {
+    SetConductionFluxesDir<2, var_t, newton, anisotropic, peltier, righi_leduc>(
+        md_flux, vc, vv, vf, vrl, dt);
   }
   return TaskStatus::complete;
 }
 
-//! Index of the component (a, b) of a symmetric tensor stored as (xx, yy, zz, yz, zx, xy)
-KOKKOS_FORCEINLINE_FUNCTION constexpr int Voigt(const int a, const int b) {
-  return (a == b) ? a : 6 - a - b;
-}
+using fluxes_t = TaskStatus (*)(MeshData<Real> *, MeshData<Real> *, MeshData<Real> *,
+                                MeshData<Real> *, Real);
+
+//! How the divergence of the fluxes enters delta of md_out (ConductionDivergence): added
+//! to it, in place of it, or added to diag_loc times delta of the fluxes' container
+enum class DivergenceInit { add, zero, local };
 
 //----------------------------------------------------------------------------------------
-//! \fn  void SetAnisoCellFlux
-//! \brief The cell flux w = W grad var of the anisotropic correction of the
-//!        conductivity, W = dt (kappa_par - kappa_perp) bhat bhat the Daniso of md_coef,
-//!        in aniso_flux of md_coef, in the cells of md_in and one cell beyond, which the
-//!        faces of the interior need. grad var is the mean of the one-sided differences
-//!        of var of md_in across the two faces of the cell in each direction.
-template <class var_t>
-inline void SetAnisoCellFlux(parthenon::MeshData<Real> *md_in,
-                             parthenon::MeshData<Real> *md_coef) {
-  using namespace parthenon;
-  using TE = parthenon::TopologicalElement;
+//! \brief The divergence of the fluxes of delta of md_flux in delta of md_out, as set by
+//!        init, with diag_loc from md_mat
+template <DivergenceInit init>
+TaskStatus ConductionDivergence(MeshData<Real> *md_mat, MeshData<Real> *md_flux,
+                                MeshData<Real> *md_out) {
+  using parthenon::PDOpt;
   namespace cv = ConductionVars;
-  const int ndim = md_in->GetMeshPointer()->ndim;
-
-  static auto desc = parthenon::MakePackDescriptor<var_t>(md_in);
-  static auto desc_coef =
-      parthenon::MakePackDescriptor<cv::Daniso, cv::aniso_flux>(md_coef);
-  auto pack = desc.GetPack(md_in);
-  auto pack_coef = desc_coef.GetPack(md_coef);
-
-  using lt = RiotUtils::LoopType<>;
+  auto vm = riot::MakePack<cv::diag_loc>(md_mat);
+  auto vf = riot::MakePack<cv::delta>(md_flux, std::vector<int>{},
+                                      std::set<PDOpt>{PDOpt::WithFluxes});
+  auto vo = riot::MakePack<cv::delta>(md_out);
+  using lt = RiotUtils::LoopType<LoopConstraint::NoGhost>;
   auto idx_space =
-      lt::GetIndexSpace(IndexDomain::interior, 1, pack.GetNBlocks(), md_in, TE::CC);
-  // The gradient reaches both neighbors in each direction, so this uses (k, j, i)
+      lt::GetIndexSpace(IndexDomain::interior, 0, vf.GetNBlocks(), md_flux, TE::CC);
+  const auto d1 = idx_space.GetDelta(X1DIR);
+  const auto d2 = idx_space.GetDelta(X2DIR);
+  const auto d3 = idx_space.GetDelta(X3DIR);
   RiotLoop::outer(
       idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
-        const auto &coords = pack.GetCoordinates(b);
-        RiotLoop::inner(idx_range, [&](const int k, const int j, const int i) {
-          const Real vc = pack(b, var_t(), k, j, i);
-          Real grad[3] = {0.0, 0.0, 0.0};
-          for (int t = 0; t < ndim; ++t) {
-            const int io = t == 0;
-            const int jo = t == 1;
-            const int ko = t == 2;
-            grad[t] = 0.5 * ((pack(b, var_t(), k + ko, j + jo, i + io) - vc) /
-                                 coords.Dxc(t + 1, k + ko, j + jo, i + io) +
-                             (vc - pack(b, var_t(), k - ko, j - jo, i - io)) /
-                                 coords.Dxc(t + 1, k, j, i));
+        auto &coords = vf.GetCoordinates(b);
+        auto fv = RiotLoop::make_flux_pack_view(idx_range, vf);
+        auto out = RiotLoop::make_var_view(idx_range, vo, cv::delta());
+        auto in = RiotLoop::make_var_view(idx_range, vf, cv::delta());
+        auto diag = RiotLoop::make_var_view(idx_range, vm, cv::diag_loc());
+        RiotLoop::inner(idx_range, [&](const auto c) {
+          const Index3 cc(idx_range.GetKJI(c));
+          const Real one_over_vol = 1.0 / Measure<TE::CC>(coords, cc);
+          Real r;
+          if constexpr (init == DivergenceInit::local) {
+            r = diag(c) * in(c);
+          } else if constexpr (init == DivergenceInit::zero) {
+            r = 0.0;
+          } else {
+            r = out(c);
           }
-          for (int d = 0; d < 3; ++d) {
-            Real w = 0.0;
-            for (int t = 0; t < ndim; ++t) {
-              w += pack_coef(b, cv::Daniso(Voigt(d, t)), k, j, i) * grad[t];
-            }
-            pack_coef(b, cv::aniso_flux(d), k, j, i) = w;
-          }
+          r += NetFlux<0, cv::delta>(coords, cc, fv, c, d1) * one_over_vol;
+          r += NetFlux<1, cv::delta>(coords, cc, fv, c, d2) * one_over_vol;
+          r += NetFlux<2, cv::delta>(coords, cc, fv, c, d3) * one_over_vol;
+          out(c) = r;
         });
       });
-}
-
-//! The correction flux (V_L w_L + V_R w_R) / (2 A dx) of the face (k, j, i) normal to
-//! dim, with w the normal component of aniso_flux of pack, of cells L and R at the low
-//! and high side (see AddAnisoFluxes). It vanishes where the face area does, as on the
-//! axis.
-template <class Coords_t, class Pack_t>
-KOKKOS_FORCEINLINE_FUNCTION Real AnisoFaceFlux(const Coords_t &coords, const Pack_t &pack,
-                                               const int b, const int dim, const int k,
-                                               const int j, const int i, const int koff,
-                                               const int joff, const int ioff) {
-  namespace cv = ConductionVars;
-  const Real area = coords.FaceArea(dim + 1, k, j, i);
-  const Real sum = coords.CellVolume(k, j, i) * pack(b, cv::aniso_flux(dim), k, j, i) +
-                   coords.CellVolume(k - koff, j - joff, i - ioff) *
-                       pack(b, cv::aniso_flux(dim), k - koff, j - joff, i - ioff);
-  return (area > 0.0) ? 0.5 * sum / (area * coords.Dxc(dim + 1, k, j, i)) : 0.0;
+  return TaskStatus::complete;
 }
 
 //----------------------------------------------------------------------------------------
-//! \fn  void AddAnisoFluxes
-//! \brief Add the anisotropic correction to the fluxes of var_t of md_out, -(V_L w_L +
-//!        V_R w_R) / (2 A dx) on the face of area A between cells L and R of volumes V
-//!        and centers dx apart, with w the normal component of aniso_flux of md_coef
-//!        (SetAnisoCellFlux). The divergence of these fluxes is the adjoint of the cell
-//!        gradient of SetAnisoCellFlux, so the correction operator is symmetric and
-//!        positive semi-definite.
-template <class var_t>
-inline void AddAnisoFluxes(parthenon::MeshData<Real> *md_coef,
-                           parthenon::MeshData<Real> *md_out) {
-  using namespace parthenon;
-  using TE = parthenon::TopologicalElement;
-  namespace cv = ConductionVars;
-  const int ndim = md_out->GetMeshPointer()->ndim;
-
-  static auto desc =
-      parthenon::MakePackDescriptor<var_t>(md_out, {}, {PDOpt::WithFluxes});
-  static auto desc_coef = parthenon::MakePackDescriptor<cv::aniso_flux>(md_coef);
-  auto pack = desc.GetPack(md_out);
-  auto pack_coef = desc_coef.GetPack(md_coef);
-
-  for (int dim = 0; dim < ndim; ++dim) {
-    const auto te = dim == 0 ? TE::F1 : (dim == 1 ? TE::F2 : TE::F3);
-    const int ioff = dim == 0;
-    const int joff = dim == 1;
-    const int koff = dim == 2;
-    const int dir = dim + 1;
-    using lt = RiotUtils::LoopType<LoopConstraint::NoGhost>;
-    auto idx_space =
-        lt::GetIndexSpace(IndexDomain::interior, 0, pack.GetNBlocks(), md_out, te);
-    RiotLoop::outer(
-        idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
-          const auto &coords = pack.GetCoordinates(b);
-          RiotLoop::inner(idx_range, [&](const int k, const int j, const int i) {
-            pack.flux(b, dir, var_t(), k, j, i) -=
-                AnisoFaceFlux(coords, pack_coef, b, dim, k, j, i, koff, joff, ioff);
-          });
-        });
+//! \brief The tasks of ConductionDivergence, after the flux corrections at fine-coarse
+//!        boundaries, except on the two-level composite grids of the multigrid
+//!        preconditioner
+template <DivergenceInit init>
+parthenon::TaskID AddConductionDivergence(parthenon::TaskList &tl,
+                                          parthenon::TaskID depends_on,
+                                          std::shared_ptr<MeshData<Real>> &md_mat,
+                                          std::shared_ptr<MeshData<Real>> &md_flux,
+                                          std::shared_ptr<MeshData<Real>> &md_out) {
+  auto flux = depends_on;
+  if (md_flux->grid.type() != parthenon::GridType::two_level_composite) {
+    auto start = tl.AddTask(flux, parthenon::StartReceiveFluxCorrections, md_flux);
+    auto send = tl.AddTask(flux, parthenon::LoadAndSendFluxCorrections, md_flux);
+    auto recv = tl.AddTask(send | start, parthenon::ReceiveFluxCorrections, md_flux);
+    flux = tl.AddTask(recv, parthenon::SetFluxCorrections, md_flux);
   }
+  return tl.AddTask(flux, ConductionDivergence<init>, md_mat.get(), md_flux.get(),
+                    md_out.get());
+}
+
+//! sum A D / dx over the two F_d faces of cell c, with the face D viewed by pv
+template <int d, typename Coords_t, typename View_t, typename Idx_t, typename Off_t>
+KOKKOS_FORCEINLINE_FUNCTION Real FaceDiffusionSum(const Coords_t &coords, const Index3 &c,
+                                                  const View_t &pv, const Idx_t ci,
+                                                  const Off_t dd) {
+  constexpr TE te = FaceTE(d);
+  constexpr auto dir = Dir(d);
+  const Index3 ch = c + KJI(dd);
+  return pv(te, ConductionVars::D(), ci) * Measure<te>(coords, c) /
+             coords.template Dxc<dir>(c.k, c.j, c.i) +
+         pv(te, ConductionVars::D(), ci + dd) * Measure<te>(coords, ch) /
+             coords.template Dxc<dir>(ch.k, ch.j, ch.i);
 }
 
 //----------------------------------------------------------------------------------------
-//! \fn  void AddAnisoDiagonal
-//! \brief Add to var_t of md_diag the Jacobi diagonal (sum_d sqrt(W_dd) / dx_d)^2 / 2 of
-//!        the anisotropic correction, W = Daniso of md_mat. Its symbol on a uniform grid,
-//!        (sum_d a_d sin(theta_d) / dx_d)^2 for W = a a^T, is at most twice this, as
-//!        that of the isotropic operator is at most twice its diagonal, so the Jacobi
-//!        smoother stays stable for any direction of bhat. Along a grid direction it is
-//!        the exact diagonal W_dd / (2 dx^2) for uniform W.
-template <class var_t>
-inline void AddAnisoDiagonal(parthenon::MeshData<Real> *md_mat,
-                             parthenon::MeshData<Real> *md_diag) {
-  using namespace parthenon;
-  using TE = parthenon::TopologicalElement;
+//! \brief The Jacobi diagonal in delta of md_diag, diag_loc + sum_f A D / (V dx), exact
+//!        for a uniform grid without flux corrections. With anisotropic, it adds the
+//!        diagonal (sum_d sqrt(W_dd) / dx_d)^2 / 2 of the correction, W = Daniso of
+//!        md_mat. Its symbol on a uniform grid, (sum_d a_d sin(theta_d) / dx_d)^2 for W =
+//!        a a^T, is at most twice this, as that of the isotropic operator is at most
+//!        twice its diagonal, so the Jacobi smoother stays stable for any direction of
+//!        bhat. Along a grid direction it is the exact diagonal W_dd / (2 dx^2) for
+//!        uniform W.
+template <bool anisotropic>
+void SetConductionDiagonal(MeshData<Real> *md_mat, MeshData<Real> *md_diag) {
   namespace cv = ConductionVars;
   const int ndim = md_mat->GetMeshPointer()->ndim;
-
-  static auto desc = parthenon::MakePackDescriptor<var_t>(md_diag);
-  static auto desc_mat = parthenon::MakePackDescriptor<cv::Daniso>(md_mat);
-  auto pack = desc.GetPack(md_diag);
-  auto pack_mat = desc_mat.GetPack(md_mat);
-
-  using lt = RiotUtils::LoopType<>;
+  auto vm = riot::MakePack<cv::D, cv::diag_loc, cv::Daniso>(md_mat);
+  auto vd = riot::MakePack<cv::delta>(md_diag);
+  using lt = RiotUtils::LoopType<LoopConstraint::NoGhost>;
   auto idx_space =
-      lt::GetIndexSpace(IndexDomain::interior, 0, pack.GetNBlocks(), md_diag, TE::CC);
+      lt::GetIndexSpace(IndexDomain::interior, 0, vd.GetNBlocks(), md_diag, TE::CC);
+  const auto d1 = idx_space.GetDelta(X1DIR);
+  const auto d2 = idx_space.GetDelta(X2DIR);
+  const auto d3 = idx_space.GetDelta(X3DIR);
   RiotLoop::outer(
       idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
-        const auto &coords = pack.GetCoordinates(b);
-        RiotLoop::inner(idx_range, [&](const int k, const int j, const int i) {
-          Real sum = 0.0;
-          for (int d = 0; d < ndim; ++d) {
-            const int io = d == 0;
-            const int jo = d == 1;
-            const int ko = d == 2;
-            const Real inv_dx = 0.5 * (1.0 / coords.Dxc(d + 1, k, j, i) +
-                                       1.0 / coords.Dxc(d + 1, k + ko, j + jo, i + io));
-            sum +=
-                std::sqrt(std::max(pack_mat(b, cv::Daniso(Voigt(d, d)), k, j, i), 0.0)) *
-                inv_dx;
+        auto &coords = vd.GetCoordinates(b);
+        auto pm = RiotLoop::make_pack_view(idx_range, vm);
+        auto out = RiotLoop::make_var_view(idx_range, vd, cv::delta());
+        RiotLoop::inner(idx_range, [&](const auto c) {
+          const Index3 cc(idx_range.GetKJI(c));
+          const Real vol = Measure<TE::CC>(coords, cc);
+          // The faces of collapsed directions are left out
+          Real diag_elem = FaceDiffusionSum<0>(coords, cc, pm, c, d1) / vol;
+          diag_elem += (ndim > 1) * FaceDiffusionSum<1>(coords, cc, pm, c, d2) / vol;
+          diag_elem += (ndim > 2) * FaceDiffusionSum<2>(coords, cc, pm, c, d3) / vol;
+          Real r = pm(cv::diag_loc(), c) + diag_elem;
+          if constexpr (anisotropic) {
+            Real sum = 0.0;
+            for (int d = 0; d < ndim; ++d) {
+              const Index3 ch = cc + Index3(d == 2, d == 1, d == 0);
+              const Real inv_dx = 0.5 * (1.0 / coords.Dxc(d + 1, cc.k, cc.j, cc.i) +
+                                         1.0 / coords.Dxc(d + 1, ch.k, ch.j, ch.i));
+              sum += std::sqrt(std::max(pm(cv::Daniso(Voigt(d, d)), c), 0.0)) * inv_dx;
+            }
+            r += 0.5 * sum * sum;
           }
-          pack(b, var_t(), k, j, i) += 0.5 * sum * sum;
+          out(c) = r;
         });
       });
 }
+} // namespace ConductionOperators
 
 //! Whether grid is a level of the multigrid preconditioner rather than the leaf grid of
 //! the outer solver. The leaf grid is a multigrid level as well with base block
@@ -254,50 +341,51 @@ inline bool IsPreconditionerGrid(const parthenon::GridIdentifier &grid) {
          grid.block_coarsenings() > 0;
 }
 
-//! The lagged-coefficient Jacobian of the electron conduction residual
-using ConductionEquation =
-    Ionization::LinearizedDiffusionEquation<ConductionVars::delta, ConductionVars::D,
-                                            ConductionVars::diag_loc>;
-
-//! The electron conduction Jacobian with the anisotropic correction of the conductivity
-//! (anisotropic, AddAnisoFluxes) on every grid, with the restricted W on the multigrid
-//! levels, and on the leaf grid of the outer solver the derivative of the face diffusion
-//! coefficients with respect to the electron temperature (newton, AddNewtonFluxes),
-//! which makes it non-symmetric. The multigrid levels whose blocks are a single cell wide
-//! leave out the correction, since its cell flux reads two ghost layers.
+//! The electron conduction Jacobian, diag_loc delta + div(-D grad delta), with the
+//! anisotropic correction of the conductivity (anisotropic) on every grid, with the
+//! restricted W on the multigrid levels, and on the leaf grid of the outer solver the
+//! derivative of the face diffusion coefficients with respect to the electron
+//! temperature (newton), which makes it non-symmetric. The multigrid levels whose blocks
+//! are a single cell wide leave out the correction, since its cell flux reads two ghost
+//! layers.
 template <bool newton, bool anisotropic>
-class ConductionOperator : public ConductionEquation {
+class ConductionOperator {
  public:
+  using IndependentVars = parthenon::TypeList<ConductionVars::delta>;
+
   parthenon::TaskID Ax(parthenon::TaskList &tl, parthenon::TaskID depends_on,
                        std::shared_ptr<parthenon::MeshData<Real>> &md_mat,
                        std::shared_ptr<parthenon::MeshData<Real>> &md_in,
                        std::shared_ptr<parthenon::MeshData<Real>> &md_out) {
-    namespace cv = ConductionVars;
+    namespace co = ConductionOperators;
+    using delta = ConductionVars::delta;
     const bool leaf = !IsPreconditionerGrid(md_mat->grid);
-    auto diag =
-        tl.AddTask(depends_on, Ionization::CalculateLocalLinear<cv::delta, cv::diag_loc>,
-                   md_mat, md_in, md_out);
-    auto flux = tl.AddTask(depends_on, Ionization::CalculateFluxes<cv::delta, cv::D>,
-                           md_mat, md_in);
-    if constexpr (newton) {
-      if (leaf) flux = tl.AddTask(flux, AddNewtonFluxes<cv::delta>, md_mat, md_in);
+    const bool n = newton && leaf;
+    const bool a = anisotropic && (leaf || RiotUtils::HasTwoGhostLayers(md_mat.get()));
+    co::fluxes_t fluxes = co::SetConductionFluxes<delta, false, false, false, false>;
+    if (n && a) {
+      fluxes = co::SetConductionFluxes<delta, newton, anisotropic, false, false>;
+    } else if (n) {
+      fluxes = co::SetConductionFluxes<delta, newton, false, false, false>;
+    } else if (a) {
+      fluxes = co::SetConductionFluxes<delta, false, anisotropic, false, false>;
     }
-    if constexpr (anisotropic) {
-      if (leaf || RiotUtils::HasTwoGhostLayers(md_mat.get())) {
-        flux = tl.AddTask(flux, AddAnisoOperatorFluxes, md_mat.get(), md_in.get());
-      }
-    }
-    return Ionization::AddFluxContribution<cv::delta>(tl, diag | flux, md_in, md_out);
+    auto flux = tl.AddTask(depends_on, fluxes, md_mat.get(), md_in.get(), md_in.get(),
+                           md_in.get(), Real(0.0));
+    return co::AddConductionDivergence<co::DivergenceInit::local>(tl, flux, md_mat, md_in,
+                                                                  md_out);
   }
 
   parthenon::TaskStatus SetDiagonal(std::shared_ptr<parthenon::MeshData<Real>> &md_mat,
                                     std::shared_ptr<parthenon::MeshData<Real>> &md_diag) {
-    ConductionEquation::SetDiagonal(md_mat, md_diag);
+    namespace co = ConductionOperators;
     if constexpr (anisotropic) {
       if (RiotUtils::HasTwoGhostLayers(md_mat.get())) {
-        AddAnisoDiagonal<ConductionVars::delta>(md_mat.get(), md_diag.get());
+        co::SetConductionDiagonal<true>(md_mat.get(), md_diag.get());
+        return parthenon::TaskStatus::complete;
       }
     }
+    co::SetConductionDiagonal<false>(md_mat.get(), md_diag.get());
     return parthenon::TaskStatus::complete;
   }
 
@@ -314,16 +402,10 @@ class ConductionOperator : public ConductionEquation {
     }
     return dependence;
   }
-
- private:
-  //! The correction fluxes of delta of md_in
-  static parthenon::TaskStatus AddAnisoOperatorFluxes(parthenon::MeshData<Real> *md_mat,
-                                                      parthenon::MeshData<Real> *md_in) {
-    SetAnisoCellFlux<ConductionVars::delta>(md_in, md_mat);
-    AddAnisoFluxes<ConductionVars::delta>(md_mat, md_in);
-    return parthenon::TaskStatus::complete;
-  }
 };
+
+//! The lagged-coefficient Jacobian of the electron conduction residual
+using ConductionEquation = ConductionOperator<false, false>;
 
 } // namespace GeneralizedOhm
 

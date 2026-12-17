@@ -41,12 +41,17 @@ namespace GeneralizedOhm {
 
 namespace {
 namespace DiscreteOperators = RiotUtils::DiscreteOperators;
+using DiscreteOperators::CellCurrent;
+using DiscreteOperators::CellFaceComponent;
+using DiscreteOperators::CellGradient;
 using DiscreteOperators::Dir;
+using DiscreteOperators::EdgeCellMean;
 using DiscreteOperators::EdgeTE;
 using DiscreteOperators::FaceTE;
 using DiscreteOperators::Index3;
 using DiscreteOperators::KJI;
 using DiscreteOperators::Measure;
+using DiscreteOperators::Voigt;
 using TE = parthenon::TopologicalElement;
 namespace ccbulk = cell_variables::cell_averaged::bulk;
 namespace eebulk = edge_variables::edge_averaged::bulk;
@@ -108,21 +113,15 @@ void SetResistiveEMF(MeshData<Real> *md_in, MeshData<Real> *md_out,
 //----------------------------------------------------------------------------------------
 // Resistive Poynting flux
 
-//! Component d of the face field var_t at the centroid of cell c, with ci its index and
-//! dd the unit offset along d, interpolated linearly from the two F_d faces
-template <int d, typename var_t, typename Coords_t, typename View_t, typename Idx_t,
+//! Component m of the cell field at the F_d face f of cell c, the mean of the cells on
+//! either side (CellFaceComponent), with dd and dm the unit offsets along d and m
+template <int m, typename in_t, typename Coords_t, typename View_t, typename Idx_t,
           typename Off_t>
-KOKKOS_FORCEINLINE_FUNCTION Real CellComponent(const Coords_t &coords, const Index3 &c,
-                                               const View_t &pv, const Idx_t ci,
-                                               const Off_t dd) {
-  constexpr auto dir = Dir(d);
-  const int n = (d == 0) ? c.i : ((d == 1) ? c.j : c.k);
-  const Real xlo = coords.template Xf<dir>(n);
-  const Real xhi = coords.template Xf<dir>(n + 1);
-  const Real xc = coords.template Xc<dir>(n);
-  return ((xhi - xc) * pv(FaceTE(d), var_t(), ci) +
-          (xc - xlo) * pv(FaceTE(d), var_t(), ci + dd)) /
-         (xhi - xlo);
+KOKKOS_FORCEINLINE_FUNCTION Real FaceCellField(const Coords_t &coords, const Index3 &c,
+                                               const View_t &pv, const Idx_t f,
+                                               const Off_t dd, const Off_t dm) {
+  return 0.5 * (CellFaceComponent<m, in_t>(coords, c, pv, f, dm) +
+                CellFaceComponent<m, in_t>(coords, c - KJI(dd), pv, f - dd, dm));
 }
 
 //! Set (or add, if add) the Poynting flux (eta J x B)_d = E_p B_q - E_q B_p, E = eta J,
@@ -137,9 +136,10 @@ void SetPoyntingFluxDir(MeshData<Real> *md, const PackIn_t &vin, const PackOut_t
   constexpr int q = (d + 2) % 3;
   constexpr TE te = FaceTE(d);
 
-  using lt = RiotUtils::LoopType<LoopConstraint::NoGhost>;
+  // The energy fluxes are of a cell variable, unlike the face and edge fields
+  using lt = RiotUtils::LoopType<LoopConstraint::DifferentMemSpaces>;
   auto idx_space =
-      lt::GetIndexSpace(IndexDomain::interior, 0, vin.GetNBlocks(), md, te, TE::NN);
+      lt::GetIndexSpace(IndexDomain::interior, 0, vin.GetNBlocks(), md, te, TE::CC);
   const auto dd = idx_space.GetDelta(Dir(d));
   const auto dp = idx_space.GetDelta(Dir(p));
   const auto dq = idx_space.GetDelta(Dir(q));
@@ -147,11 +147,11 @@ void SetPoyntingFluxDir(MeshData<Real> *md, const PackIn_t &vin, const PackOut_t
       idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
         auto &coords = vin.GetCoordinates(b);
         auto pv = RiotLoop::make_pack_view(idx_range, vin);
+        auto fv = RiotLoop::make_flux_pack_view(idx_range, vout);
         auto eta_p = RiotLoop::make_var_view(idx_range, veta, EdgeTE(p), eebulk::Deta());
         auto eta_q = RiotLoop::make_var_view(idx_range, veta, EdgeTE(q), eebulk::Deta());
         RiotLoop::inner(idx_range, [&](const auto f) {
           const Index3 c(idx_range.GetKJI(f));
-          const Index3 cm = c - KJI(dd);
           const Real e_p =
               0.5 *
               (eta_p(f) * DiscreteOperators::DualCurl<p, in_t>(coords, c, pv, f, dq, dd) +
@@ -162,12 +162,9 @@ void SetPoyntingFluxDir(MeshData<Real> *md, const PackIn_t &vin, const PackOut_t
               (eta_q(f) * DiscreteOperators::DualCurl<q, in_t>(coords, c, pv, f, dd, dp) +
                eta_q(f + dp) * DiscreteOperators::DualCurl<q, in_t>(coords, c + KJI(dp),
                                                                     pv, f + dp, dd, dp));
-          const Real b_p = 0.5 * (CellComponent<p, in_t>(coords, c, pv, f, dp) +
-                                  CellComponent<p, in_t>(coords, cm, pv, f - dd, dp));
-          const Real b_q = 0.5 * (CellComponent<q, in_t>(coords, c, pv, f, dq) +
-                                  CellComponent<q, in_t>(coords, cm, pv, f - dd, dq));
-          Real &flux =
-              vout.flux(b, Dir(d), ccbulk::total_material_energy(), c.k, c.j, c.i);
+          const Real b_p = FaceCellField<p, in_t>(coords, c, pv, f, dd, dp);
+          const Real b_q = FaceCellField<q, in_t>(coords, c, pv, f, dd, dq);
+          Real &flux = fv(te, ccbulk::total_material_energy(), f);
           if constexpr (add) {
             flux += e_p * b_q - e_q * b_p;
           } else {
@@ -205,76 +202,70 @@ void SetPoyntingFlux(MeshData<Real> *md_in, MeshData<Real> *md_out) {
 // positive semi-definite in the inner product in which the isotropic part is symmetric,
 // and it adds the heating J_c . W J_c to the cells.
 
-//! Index of the component (a, b) of a symmetric tensor stored as (xx, yy, zz, yz, zx, xy)
-KOKKOS_FORCEINLINE_FUNCTION constexpr int Voigt(const int a, const int b) {
-  return (a == b) ? a : 6 - a - b;
-}
-
-//! Cell current J_n of cell c, a quarter of the sum of the dual curl of var_t over its
-//! four E_n edges at offsets 0, dp, dq and dp + dq
-template <int n, typename var_t, typename Coords_t, typename View_t, typename Idx_t,
-          typename Off_t>
-KOKKOS_FORCEINLINE_FUNCTION Real CellCurrent(const Coords_t &coords, const Index3 &c,
-                                             const View_t &pv, const Idx_t ci,
-                                             const Off_t dp, const Off_t dq) {
-  using DiscreteOperators::DualCurl;
-  const Index3 op = KJI(dp);
-  const Index3 oq = KJI(dq);
-  return 0.25 * (DualCurl<n, var_t>(coords, c, pv, ci, dp, dq) +
-                 DualCurl<n, var_t>(coords, c + op, pv, ci + dp, dp, dq) +
-                 DualCurl<n, var_t>(coords, c + oq, pv, ci + dq, dp, dq) +
-                 DualCurl<n, var_t>(coords, c + op + oq, pv, ci + dp + dq, dp, dq));
-}
-
-//! Set the cell EMF W J_c of the face field in_t of md_in in the cells of md_coef and
-//! one cell beyond, which the edges of the interior need. W is ccbulk::Deta_aniso of
-//! md_coef, set over the whole block by FillResistivity.
-template <typename in_t>
-void SetAnisoCellEMF(MeshData<Real> *md_in, MeshData<Real> *md_coef) {
+//! Set the cell EMF resistive_cell_emf in the cells of md_coef and one cell beyond,
+//! which the edges of the interior need: with anisotropic, the correction W J_c of the
+//! face field in_t of md_in, with W = ccbulk::Deta_aniso of md_coef, set over the whole
+//! block by FillResistivity, and with seebeck the Seebeck EMF of the T_e of md_coef
+//! (SeebeckCellEMF)
+template <typename in_t, bool anisotropic, bool seebeck>
+void SetCellEMF(MeshData<Real> *md_in, MeshData<Real> *md_coef) {
   using w = ccbulk::Deta_aniso;
-  using emf = ccbulk::aniso_resistive_emf;
+  using emf = ccbulk::resistive_cell_emf;
+  using tele = ccbulk::electron_temperature;
+  using beta_perp = ccbulk::thermoelectric_perp;
+  using s = ccbulk::thermoelectric_aniso;
   auto vin = riot::MakePack<in_t>(md_in);
-  auto vc = riot::MakePack<w, emf>(md_coef);
-  if (vin.GetNBlocks() == 0) return;
-  using lt = RiotUtils::LoopType<LoopConstraint::DifferentMemSpaces>;
+  auto vc = riot::MakePack<w, tele, beta_perp, s, emf>(md_coef);
+  if (vc.GetNBlocks() == 0) return;
+  // The cell current reads the face field, of its own memory layout
+  using lt = std::conditional_t<anisotropic,
+                                RiotUtils::LoopType<LoopConstraint::DifferentMemSpaces>,
+                                RiotUtils::LoopType<>>;
   auto idx_space =
-      lt::GetIndexSpace(IndexDomain::interior, 1, vin.GetNBlocks(), md_in, TE::CC);
+      lt::GetIndexSpace(IndexDomain::interior, 1, vc.GetNBlocks(), md_coef, TE::CC);
   const auto d1 = idx_space.GetDelta(X1DIR);
   const auto d2 = idx_space.GetDelta(X2DIR);
   const auto d3 = idx_space.GetDelta(X3DIR);
   RiotLoop::outer(
-      idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
-        auto &coords = vin.GetCoordinates(b);
-        auto pv = RiotLoop::make_pack_view(idx_range, vin);
+      idx_space, KOKKOS_LAMBDA(const typename lt::idx_range_t &idx_range, const int b) {
+        auto &coords = vc.GetCoordinates(b);
         auto pc = RiotLoop::make_pack_view(idx_range, vc);
+        // The face field is only viewed with the correction
+        auto pv = [&]() {
+          if constexpr (anisotropic) {
+            return RiotLoop::make_pack_view(idx_range, vin);
+          } else {
+            return pc;
+          }
+        }();
+        auto t = [&](const auto ci) -> Real { return pc(tele(), ci); };
         RiotLoop::inner(idx_range, [&](const auto c) {
           const Index3 cc(idx_range.GetKJI(c));
-          const Real j[3] = {CellCurrent<0, in_t>(coords, cc, pv, c, d2, d3),
-                             CellCurrent<1, in_t>(coords, cc, pv, c, d3, d1),
-                             CellCurrent<2, in_t>(coords, cc, pv, c, d1, d2)};
-          for (int a = 0; a < 3; ++a) {
-            pc(emf(a), c) = pc(w(Voigt(a, 0)), c) * j[0] + pc(w(Voigt(a, 1)), c) * j[1] +
-                            pc(w(Voigt(a, 2)), c) * j[2];
+          if constexpr (anisotropic) {
+            const Real j[3] = {CellCurrent<0, in_t>(coords, cc, pv, c, d2, d3),
+                               CellCurrent<1, in_t>(coords, cc, pv, c, d3, d1),
+                               CellCurrent<2, in_t>(coords, cc, pv, c, d1, d2)};
+            for (int a = 0; a < 3; ++a) {
+              pc(emf(a), c) = pc(w(Voigt(a, 0)), c) * j[0] +
+                              pc(w(Voigt(a, 1)), c) * j[1] + pc(w(Voigt(a, 2)), c) * j[2];
+            }
+          }
+          if constexpr (seebeck) {
+            const Real g[3] = {CellGradient<0>(coords, cc, t, c, d1),
+                               CellGradient<1>(coords, cc, t, c, d2),
+                               CellGradient<2>(coords, cc, t, c, d3)};
+            const Real s_g = pc(s(0), c) * g[0] + pc(s(1), c) * g[1] + pc(s(2), c) * g[2];
+            for (int d = 0; d < 3; ++d) {
+              const Real e = -(pc(beta_perp(), c) * g[d] + pc(s(d), c) * s_g);
+              if constexpr (anisotropic) {
+                pc(emf(d), c) += e;
+              } else {
+                pc(emf(d), c) = e;
+              }
+            }
           }
         });
       });
-}
-
-//! Correction EMF of the E_n edge e of cell c, the mean of the cell EMF emf_n of the
-//! four cells sharing it weighted by their volumes, with dp and dq the transverse unit
-//! offsets
-template <typename Coords_t, typename View_t, typename Idx_t, typename Off_t>
-KOKKOS_FORCEINLINE_FUNCTION Real EdgeAnisoEMF(const Coords_t &coords, const Index3 &c,
-                                              const View_t &emf_n, const Idx_t e,
-                                              const Off_t dp, const Off_t dq) {
-  const Index3 op = KJI(dp);
-  const Index3 oq = KJI(dq);
-  const Real vol = DiscreteOperators::EdgeControlVolume(coords, c, dp, dq);
-  const Real sum = Measure<TE::CC>(coords, c) * emf_n(e) +
-                   Measure<TE::CC>(coords, c - op) * emf_n(e - dp) +
-                   Measure<TE::CC>(coords, c - oq) * emf_n(e - dq) +
-                   Measure<TE::CC>(coords, c - op - oq) * emf_n(e - dp - dq);
-  return (vol > 0.0) ? 0.25 * sum / vol : 0.0;
 }
 
 //! Set (or add, if add) the edge EMF of the cell EMF emf_t to the E_n edge fluxes of
@@ -294,7 +285,7 @@ void CellToEdgeEMFDir(MeshData<Real> *md, const PackC_t &vc, const PackOut_t &vo
         auto fv = RiotLoop::make_flux_pack_view(idx_range, vout);
         RiotLoop::inner(idx_range, [&](const auto e) {
           const Real emf =
-              EdgeAnisoEMF(coords, Index3(idx_range.GetKJI(e)), emf_n, e, dp, dq);
+              EdgeCellMean(coords, Index3(idx_range.GetKJI(e)), emf_n, e, dp, dq);
           if constexpr (add) {
             fv(EdgeTE(n), out_t(), e) += emf;
           } else {
@@ -304,8 +295,8 @@ void CellToEdgeEMFDir(MeshData<Real> *md, const PackC_t &vc, const PackOut_t &vo
       });
 }
 
-//! Set (or add) the edge EMF of the cell EMF emf_t of md_coef (the correction EMF of
-//! SetAnisoCellEMF, or the Seebeck EMF) to the edge fluxes of out_t of md_out
+//! Set (or add) the edge EMF of the cell EMF emf_t of md_coef (SetCellEMF, or the
+//! Righi-Leduc w) to the edge fluxes of out_t of md_out
 template <bool add, typename emf_t, typename out_t>
 void CellToEdgeEMF(MeshData<Real> *md_coef, MeshData<Real> *md_out) {
   using parthenon::PDOpt;
@@ -318,12 +309,12 @@ void CellToEdgeEMF(MeshData<Real> *md_coef, MeshData<Real> *md_out) {
   CellToEdgeEMFDir<2, add, emf_t, out_t>(md_coef, vc, vout);
 }
 
-//! Add the Poynting flux of the edge EMF of the cell EMF emf to the F_d energy fluxes,
-//! formed from the edge EMF and the cell field as in SetPoyntingFluxDir
-template <int d, typename emf, typename in_t, typename PackIn_t, typename PackC_t,
-          typename PackOut_t>
+//! Add the Poynting flux of the edge EMF of the cell EMF to the F_d energy fluxes, formed
+//! from the edge EMF and the cell field as in SetPoyntingFluxDir
+template <int d, typename in_t, typename PackIn_t, typename PackC_t, typename PackOut_t>
 void AddCellEMFPoyntingFluxDir(MeshData<Real> *md, const PackIn_t &vin, const PackC_t &vc,
                                const PackOut_t &vout) {
+  using emf = ccbulk::resistive_cell_emf;
   constexpr int p = (d + 1) % 3;
   constexpr int q = (d + 2) % 3;
 
@@ -337,41 +328,38 @@ void AddCellEMFPoyntingFluxDir(MeshData<Real> *md, const PackIn_t &vin, const Pa
       idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
         auto &coords = vin.GetCoordinates(b);
         auto pv = RiotLoop::make_pack_view(idx_range, vin);
+        auto fv = RiotLoop::make_flux_pack_view(idx_range, vout);
         auto emf_p = RiotLoop::make_var_view(idx_range, vc, TE::CC, emf(p));
         auto emf_q = RiotLoop::make_var_view(idx_range, vc, TE::CC, emf(q));
         RiotLoop::inner(idx_range, [&](const auto f) {
           const Index3 c(idx_range.GetKJI(f));
-          const Index3 cm = c - KJI(dd);
           const Real e_p =
-              0.5 * (EdgeAnisoEMF(coords, c, emf_p, f, dq, dd) +
-                     EdgeAnisoEMF(coords, c + KJI(dq), emf_p, f + dq, dq, dd));
+              0.5 * (EdgeCellMean(coords, c, emf_p, f, dq, dd) +
+                     EdgeCellMean(coords, c + KJI(dq), emf_p, f + dq, dq, dd));
           const Real e_q =
-              0.5 * (EdgeAnisoEMF(coords, c, emf_q, f, dd, dp) +
-                     EdgeAnisoEMF(coords, c + KJI(dp), emf_q, f + dp, dd, dp));
-          const Real b_p = 0.5 * (CellComponent<p, in_t>(coords, c, pv, f, dp) +
-                                  CellComponent<p, in_t>(coords, cm, pv, f - dd, dp));
-          const Real b_q = 0.5 * (CellComponent<q, in_t>(coords, c, pv, f, dq) +
-                                  CellComponent<q, in_t>(coords, cm, pv, f - dd, dq));
-          vout.flux(b, Dir(d), ccbulk::total_material_energy(), c.k, c.j, c.i) +=
-              e_p * b_q - e_q * b_p;
+              0.5 * (EdgeCellMean(coords, c, emf_q, f, dd, dp) +
+                     EdgeCellMean(coords, c + KJI(dp), emf_q, f + dp, dd, dp));
+          const Real b_p = FaceCellField<p, in_t>(coords, c, pv, f, dd, dp);
+          const Real b_q = FaceCellField<q, in_t>(coords, c, pv, f, dd, dq);
+          fv(FaceTE(d), ccbulk::total_material_energy(), f) += e_p * b_q - e_q * b_p;
         });
       });
 }
 
-//! Add the Poynting flux of the edge EMF of the cell EMF emf_t of md_out, with the cell
-//! field of the face field in_t of md_in, to the energy fluxes of md_out
-template <typename emf_t, typename in_t>
+//! Add the Poynting flux of the edge EMF of the cell EMF of md_out, with the cell field
+//! of the face field in_t of md_in, to the energy fluxes of md_out
+template <typename in_t>
 void AddCellEMFPoyntingFlux(MeshData<Real> *md_in, MeshData<Real> *md_out) {
   using parthenon::PDOpt;
   auto vin = riot::MakePack<in_t>(md_in);
-  auto vc = riot::MakePack<emf_t>(md_out);
+  auto vc = riot::MakePack<ccbulk::resistive_cell_emf>(md_out);
   auto vout = riot::MakePack<ccbulk::total_material_energy>(
       md_out, std::vector<int>{}, std::set<PDOpt>{PDOpt::WithFluxes});
   if (vin.GetNBlocks() == 0) return;
   const int ndim = md_in->GetMeshPointer()->ndim;
-  AddCellEMFPoyntingFluxDir<0, emf_t, in_t>(md_in, vin, vc, vout);
-  if (ndim > 1) AddCellEMFPoyntingFluxDir<1, emf_t, in_t>(md_in, vin, vc, vout);
-  if (ndim > 2) AddCellEMFPoyntingFluxDir<2, emf_t, in_t>(md_in, vin, vc, vout);
+  AddCellEMFPoyntingFluxDir<0, in_t>(md_in, vin, vc, vout);
+  if (ndim > 1) AddCellEMFPoyntingFluxDir<1, in_t>(md_in, vin, vc, vout);
+  if (ndim > 2) AddCellEMFPoyntingFluxDir<2, in_t>(md_in, vin, vc, vout);
 }
 
 //----------------------------------------------------------------------------------------
@@ -379,51 +367,11 @@ void AddCellEMFPoyntingFlux(MeshData<Real> *md_in, MeshData<Real> *md_out) {
 //
 // The thermal force adds the EMF -chi k_B beta . grad T_e, with T_e of the start of the
 // step, to the implicit EMF. It is set in the cells, from the centred gradient of T_e,
-// and taken to the edges as the anisotropic correction is (EdgeAnisoEMF). With uniform
+// and taken to the edges as the anisotropic correction is (EdgeCellMean). With uniform
 // beta its curl vanishes on a uniform grid, as the curl of a gradient does. Its work
 // J . E on the current heats the electrons through the energy update, and the Peltier
 // flux of the electron conduction, from the same beta and the adjoint of the same
 // gradient, returns it (electron_conduction.cpp).
-
-//! Set the Seebeck EMF -(beta_perp g + s (s . g)), with chi k_B beta = beta_perp I + s
-//! s^T from FillResistivity and g the mean of the one-sided differences of T_e across
-//! the two faces of the cell in each direction, in the cells of md and one cell beyond,
-//! which the edges of the interior need
-void SetSeebeckCellEMF(MeshData<Real> *md) {
-  using tele = ccbulk::electron_temperature;
-  using beta_perp = ccbulk::thermoelectric_perp;
-  using s = ccbulk::thermoelectric_aniso;
-  using emf = ccbulk::seebeck_emf;
-  auto v = riot::MakePack<tele, beta_perp, s, emf>(md);
-  if (v.GetNBlocks() == 0) return;
-  const int ndim = md->GetMeshPointer()->ndim;
-  using lt = RiotUtils::LoopType<>;
-  auto idx_space =
-      lt::GetIndexSpace(IndexDomain::interior, 1, v.GetNBlocks(), md, TE::CC);
-  RiotLoop::outer(
-      idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
-        const auto &coords = v.GetCoordinates(b);
-        RiotLoop::inner(idx_range, [&](const int k, const int j, const int i) {
-          const Real tc = v(b, tele(), k, j, i);
-          Real g[3] = {0.0, 0.0, 0.0};
-          for (int t = 0; t < ndim; ++t) {
-            const int io = t == 0;
-            const int jo = t == 1;
-            const int ko = t == 2;
-            g[t] = 0.5 * ((v(b, tele(), k + ko, j + jo, i + io) - tc) /
-                              coords.Dxc(t + 1, k + ko, j + jo, i + io) +
-                          (tc - v(b, tele(), k - ko, j - jo, i - io)) /
-                              coords.Dxc(t + 1, k, j, i));
-          }
-          const Real s_g = v(b, s(0), k, j, i) * g[0] + v(b, s(1), k, j, i) * g[1] +
-                           v(b, s(2), k, j, i) * g[2];
-          for (int d = 0; d < 3; ++d) {
-            v(b, emf(d), k, j, i) =
-                -(v(b, beta_perp(), k, j, i) * g[d] + v(b, s(d), k, j, i) * s_g);
-          }
-        });
-      });
-}
 
 //----------------------------------------------------------------------------------------
 // Biermann battery
@@ -437,12 +385,14 @@ void SetSeebeckCellEMF(MeshData<Real> *md) {
 // so its circulation around a face telescopes, and the field it generates vanishes to
 // round-off when T_e is uniform, when n_e is uniform, or when T_e is affine in ln n_e.
 
-//! T_e and ln n_e (n_e floored at ne_floor) at the node (k, j, i) of block b, the means
-//! over the cells below it along each active direction
-template <typename Pack_t>
+//! T_e and ln n_e (n_e floored at ne_floor) of the pack view pc at the node of index ni,
+//! the means over the cells below it along each active direction, with d1, d2 and d3
+//! the unit offsets
+template <typename View_t, typename Idx_t, typename Off_t>
 KOKKOS_FORCEINLINE_FUNCTION void
-NodeBiermannState(const Pack_t &v, const int b, const int k, const int j, const int i,
-                  const int ndim, const Real ne_floor, Real &tele, Real &log_ne) {
+NodeBiermannState(const View_t &pc, const Idx_t ni, const Off_t d1, const Off_t d2,
+                  const Off_t d3, const int ndim, const Real ne_floor, Real &tele,
+                  Real &log_ne) {
   using te = ccbulk::electron_temperature;
   using ne = ccbulk::electron_number_density;
   const int nk = (ndim > 2) ? 2 : 1;
@@ -452,8 +402,9 @@ NodeBiermannState(const Pack_t &v, const int b, const int k, const int j, const 
   for (int ok = 0; ok < nk; ++ok) {
     for (int oj = 0; oj < nj; ++oj) {
       for (int oi = 0; oi < 2; ++oi) {
-        tele += v(b, te(), k - ok, j - oj, i - oi);
-        log_ne += std::log(std::max(v(b, ne(), k - ok, j - oj, i - oi), ne_floor));
+        const auto ci = ni - ok * d3 - oj * d2 - oi * d1;
+        tele += pc(te(), ci);
+        log_ne += std::log(std::max(pc(ne(), ci), ne_floor));
       }
     }
   }
@@ -462,19 +413,21 @@ NodeBiermannState(const Pack_t &v, const int b, const int k, const int j, const 
   log_ne *= w;
 }
 
-//! Biermann EMF of the E_n edge c of block b, zero along inactive directions and on
-//! edges of zero length (the cylindrical axis)
-template <int n, typename Coords_t, typename Pack_t>
-KOKKOS_FORCEINLINE_FUNCTION Real EdgeBiermannEMF(const Coords_t &coords, const Pack_t &v,
-                                                 const int b, const Index3 &c,
-                                                 const int ndim, const Real ne_floor) {
+//! Biermann EMF of the E_n edge c of index e, from T_e and n_e of the pack view pc,
+//! zero along inactive directions and on edges of zero length (the cylindrical axis)
+template <int n, typename Coords_t, typename View_t, typename Idx_t, typename Off_t>
+KOKKOS_FORCEINLINE_FUNCTION Real EdgeBiermannEMF(const Coords_t &coords, const View_t &pc,
+                                                 const Index3 &c, const Idx_t e,
+                                                 const Off_t d1, const Off_t d2,
+                                                 const Off_t d3, const int ndim,
+                                                 const Real ne_floor) {
   constexpr Real chi_kb = Transport::chi * Ionization::CouplingModelConstants::kberg;
   const Real len = Measure<EdgeTE(n)>(coords, c);
   if (n >= ndim || len <= 0.0) return 0.0;
   Real ta, la, tb, lb;
-  NodeBiermannState(v, b, c.k, c.j, c.i, ndim, ne_floor, ta, la);
-  NodeBiermannState(v, b, c.k + (n == 2), c.j + (n == 1), c.i + (n == 0), ndim, ne_floor,
-                    tb, lb);
+  const Off_t dn = (n == 0) ? d1 : ((n == 1) ? d2 : d3);
+  NodeBiermannState(pc, e, d1, d2, d3, ndim, ne_floor, ta, la);
+  NodeBiermannState(pc, e + dn, d1, d2, d3, ndim, ne_floor, tb, lb);
   return -chi_kb * 0.5 * (ta + tb) * (lb - la) / len;
 }
 
@@ -495,13 +448,17 @@ void SetBiermannEMFDir(MeshData<Real> *md, const Pack_t &v, const PackOut_t &vou
   using lt = RiotUtils::LoopType<LoopConstraint::DifferentMemSpaces>;
   auto idx_space =
       lt::GetIndexSpace(IndexDomain::interior, 0, v.GetNBlocks(), md, EdgeTE(n), TE::CC);
+  const auto d1 = idx_space.GetDelta(X1DIR);
+  const auto d2 = idx_space.GetDelta(X2DIR);
+  const auto d3 = idx_space.GetDelta(X3DIR);
   RiotLoop::outer(
       idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
         auto &coords = v.GetCoordinates(b);
+        auto pc = RiotLoop::make_pack_view(idx_range, v);
         auto fv = RiotLoop::make_flux_pack_view(idx_range, vout);
         RiotLoop::inner(idx_range, [&](const auto e) {
-          const Real emf = EdgeBiermannEMF<n>(coords, v, b, Index3(idx_range.GetKJI(e)),
-                                              ndim, ne_floor);
+          const Real emf = EdgeBiermannEMF<n>(coords, pc, Index3(idx_range.GetKJI(e)), e,
+                                              d1, d2, d3, ndim, ne_floor);
           if constexpr (add) {
             fv(EdgeTE(n), out_t(), e) += emf;
           } else {
@@ -537,6 +494,9 @@ void AddBiermannPoyntingFluxDir(MeshData<Real> *md, const PackIn_t &vin, const P
   using lt = RiotUtils::LoopType<LoopConstraint::DifferentMemSpaces>;
   auto idx_space = lt::GetIndexSpace(IndexDomain::interior, 0, vin.GetNBlocks(), md,
                                      FaceTE(d), TE::CC);
+  const auto d1 = idx_space.GetDelta(X1DIR);
+  const auto d2 = idx_space.GetDelta(X2DIR);
+  const auto d3 = idx_space.GetDelta(X3DIR);
   const auto dd = idx_space.GetDelta(Dir(d));
   const auto dp = idx_space.GetDelta(Dir(p));
   const auto dq = idx_space.GetDelta(Dir(q));
@@ -544,21 +504,21 @@ void AddBiermannPoyntingFluxDir(MeshData<Real> *md, const PackIn_t &vin, const P
       idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
         auto &coords = vin.GetCoordinates(b);
         auto pv = RiotLoop::make_pack_view(idx_range, vin);
+        auto pc = RiotLoop::make_pack_view(idx_range, v);
+        auto fv = RiotLoop::make_flux_pack_view(idx_range, vout);
         RiotLoop::inner(idx_range, [&](const auto f) {
           const Index3 c(idx_range.GetKJI(f));
-          const Index3 cm = c - KJI(dd);
           const Real e_p =
-              0.5 * (EdgeBiermannEMF<p>(coords, v, b, c, ndim, ne_floor) +
-                     EdgeBiermannEMF<p>(coords, v, b, c + KJI(dq), ndim, ne_floor));
+              0.5 * (EdgeBiermannEMF<p>(coords, pc, c, f, d1, d2, d3, ndim, ne_floor) +
+                     EdgeBiermannEMF<p>(coords, pc, c + KJI(dq), f + dq, d1, d2, d3, ndim,
+                                        ne_floor));
           const Real e_q =
-              0.5 * (EdgeBiermannEMF<q>(coords, v, b, c, ndim, ne_floor) +
-                     EdgeBiermannEMF<q>(coords, v, b, c + KJI(dp), ndim, ne_floor));
-          const Real b_p = 0.5 * (CellComponent<p, in_t>(coords, c, pv, f, dp) +
-                                  CellComponent<p, in_t>(coords, cm, pv, f - dd, dp));
-          const Real b_q = 0.5 * (CellComponent<q, in_t>(coords, c, pv, f, dq) +
-                                  CellComponent<q, in_t>(coords, cm, pv, f - dd, dq));
-          vout.flux(b, Dir(d), ccbulk::total_material_energy(), c.k, c.j, c.i) +=
-              e_p * b_q - e_q * b_p;
+              0.5 * (EdgeBiermannEMF<q>(coords, pc, c, f, d1, d2, d3, ndim, ne_floor) +
+                     EdgeBiermannEMF<q>(coords, pc, c + KJI(dp), f + dp, d1, d2, d3, ndim,
+                                        ne_floor));
+          const Real b_p = FaceCellField<p, in_t>(coords, c, pv, f, dd, dp);
+          const Real b_q = FaceCellField<q, in_t>(coords, c, pv, f, dd, dq);
+          fv(FaceTE(d), ccbulk::total_material_energy(), f) += e_p * b_q - e_q * b_p;
         });
       });
 }
@@ -606,8 +566,8 @@ KOKKOS_FORCEINLINE_FUNCTION Real EdgeNernstEMF(const Coords_t &coords, const Ind
                                                const Off_t dp, const Off_t dq) {
   constexpr int p = (n + 1) % 3;
   constexpr int q = (n + 2) % 3;
-  const Real up = EdgeAnisoEMF(coords, c, u_p, e, dp, dq);
-  const Real uq = EdgeAnisoEMF(coords, c, u_q, e, dp, dq);
+  const Real up = EdgeCellMean(coords, c, u_p, e, dp, dq);
+  const Real uq = EdgeCellMean(coords, c, u_q, e, dp, dq);
   const Real b_q = (up > 0.0) ? pv(FaceTE(q), bf(), e - dp) : pv(FaceTE(q), bf(), e);
   const Real b_p = (uq > 0.0) ? pv(FaceTE(p), bf(), e - dq) : pv(FaceTE(p), bf(), e);
   return -(up * b_q - uq * b_p);
@@ -677,13 +637,13 @@ void AddNernstPoyntingFluxDir(MeshData<Real> *md, const PackIn_t &vin, const Pac
       idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
         auto &coords = vin.GetCoordinates(b);
         auto pin = RiotLoop::make_pack_view(idx_range, vin);
+        auto fv = RiotLoop::make_flux_pack_view(idx_range, vout);
         auto pv = RiotLoop::make_pack_view(idx_range, v);
         auto u_d = RiotLoop::make_var_view(idx_range, v, TE::CC, u(d));
         auto u_p = RiotLoop::make_var_view(idx_range, v, TE::CC, u(p));
         auto u_q = RiotLoop::make_var_view(idx_range, v, TE::CC, u(q));
         RiotLoop::inner(idx_range, [&](const auto f) {
           const Index3 c(idx_range.GetKJI(f));
-          const Index3 cm = c - KJI(dd);
           // The E_p edges have transverse directions (q, d) and the E_q edges (d, p)
           const Real e_p =
               0.5 *
@@ -693,12 +653,9 @@ void AddNernstPoyntingFluxDir(MeshData<Real> *md, const PackIn_t &vin, const Pac
               0.5 *
               (EdgeNernstEMF<q, bf>(coords, c, pv, u_d, u_p, f, dd, dp) +
                EdgeNernstEMF<q, bf>(coords, c + KJI(dp), pv, u_d, u_p, f + dp, dd, dp));
-          const Real b_p = 0.5 * (CellComponent<p, in_t>(coords, c, pin, f, dp) +
-                                  CellComponent<p, in_t>(coords, cm, pin, f - dd, dp));
-          const Real b_q = 0.5 * (CellComponent<q, in_t>(coords, c, pin, f, dq) +
-                                  CellComponent<q, in_t>(coords, cm, pin, f - dd, dq));
-          vout.flux(b, Dir(d), ccbulk::total_material_energy(), c.k, c.j, c.i) +=
-              e_p * b_q - e_q * b_p;
+          const Real b_p = FaceCellField<p, in_t>(coords, c, pin, f, dd, dp);
+          const Real b_q = FaceCellField<q, in_t>(coords, c, pin, f, dd, dq);
+          fv(FaceTE(d), ccbulk::total_material_energy(), f) += e_p * b_q - e_q * b_p;
         });
       });
 }
@@ -757,8 +714,8 @@ TaskStatus SetResistiveOperatorEMF(std::shared_ptr<MeshData<Real>> &md_mat,
                                    std::shared_ptr<MeshData<Real>> &md) {
   SetResistiveEMF<false, rbfield, rbfield>(md.get(), md.get(), md_mat.get());
   if (AnisotropicGrid(md_mat.get())) {
-    SetAnisoCellEMF<rbfield>(md.get(), md_mat.get());
-    CellToEdgeEMF<true, ccbulk::aniso_resistive_emf, rbfield>(md_mat.get(), md.get());
+    SetCellEMF<rbfield, true, false>(md.get(), md_mat.get());
+    CellToEdgeEMF<true, ccbulk::resistive_cell_emf, rbfield>(md_mat.get(), md.get());
   }
   return TaskStatus::complete;
 }
@@ -804,9 +761,9 @@ TaskStatus AddResistiveFluxes(MeshData<Real> *md) {
   SetResistiveEMF<true, ffbulk::bfield, ffbulk::bfield>(md, md, md);
   SetPoyntingFlux<true, ffbulk::bfield>(md, md);
   if (md->GetMeshPointer()->packages.Get("generalized_ohm")->Param<bool>("anisotropic")) {
-    SetAnisoCellEMF<ffbulk::bfield>(md, md);
-    CellToEdgeEMF<true, ccbulk::aniso_resistive_emf, ffbulk::bfield>(md, md);
-    AddCellEMFPoyntingFlux<ccbulk::aniso_resistive_emf, ffbulk::bfield>(md, md);
+    SetCellEMF<ffbulk::bfield, true, false>(md, md);
+    CellToEdgeEMF<true, ccbulk::resistive_cell_emf, ffbulk::bfield>(md, md);
+    AddCellEMFPoyntingFlux<ffbulk::bfield>(md, md);
   }
   return TaskStatus::complete;
 }
@@ -821,9 +778,17 @@ TaskStatus SetImplicitResistiveFluxes(MeshData<Real> *md_u, MeshData<Real> *md_b
   SetResistiveEMF<false, rbfield, ffbulk::bfield>(md_u, md_base, md_base);
   SetPoyntingFlux<false, rbfield>(md_u, md_base);
   auto &pkg = md_u->GetMeshPointer()->packages.Get("generalized_ohm");
+  // The anisotropic correction of B* and the Seebeck EMF, of the T_e of SetSourceEMF,
+  // as one cell EMF (thermoelectric implies anisotropic)
+  const bool anisotropic = pkg->Param<bool>("anisotropic");
   if (pkg->Param<bool>("thermoelectric")) {
-    CellToEdgeEMF<true, ccbulk::seebeck_emf, ffbulk::bfield>(md_base, md_base);
-    AddCellEMFPoyntingFlux<ccbulk::seebeck_emf, rbfield>(md_u, md_base);
+    SetCellEMF<rbfield, true, true>(md_u, md_base);
+  } else if (anisotropic) {
+    SetCellEMF<rbfield, true, false>(md_u, md_base);
+  }
+  if (anisotropic) {
+    CellToEdgeEMF<true, ccbulk::resistive_cell_emf, ffbulk::bfield>(md_base, md_base);
+    AddCellEMFPoyntingFlux<rbfield>(md_u, md_base);
   }
   if (pkg->Param<bool>("biermann")) {
     SetBiermannEMF<true, ffbulk::bfield>(md_base, md_base);
@@ -833,11 +798,6 @@ TaskStatus SetImplicitResistiveFluxes(MeshData<Real> *md_u, MeshData<Real> *md_b
     // Of B^n, which the CT update has not changed yet, and u_N of SetSourceEMF
     SetNernstEMF<true, ffbulk::bfield>(md_base, md_base);
     AddNernstPoyntingFlux<rbfield>(md_u, md_base);
-  }
-  if (pkg->Param<bool>("anisotropic")) {
-    SetAnisoCellEMF<rbfield>(md_u, md_base);
-    CellToEdgeEMF<true, ccbulk::aniso_resistive_emf, ffbulk::bfield>(md_base, md_base);
-    AddCellEMFPoyntingFlux<ccbulk::aniso_resistive_emf, rbfield>(md_u, md_base);
   }
   return TaskStatus::complete;
 }
@@ -855,7 +815,6 @@ void UpdateResistiveEnergyImpl(MeshData<Real> *md, const Real dt) {
   using energy = ccbulk::total_material_energy;
   using eint = ccbulk::electron_internal_energy;
   using bf = ffbulk::bfield;
-  using DiscreteOperators::CellFaceComponent;
   const auto opts = std::set<PDOpt>{PDOpt::WithFluxes};
   auto v = [&]() {
     if constexpr (heat_electrons) {
@@ -1091,28 +1050,48 @@ KOKKOS_FORCEINLINE_FUNCTION Real FaceEdgeStiffness(const Coords_t &coords,
 //!        E_q edges offset along p and the two E_p edges offset along q, each with weight
 //!        h_d eta_e L^2 / (A_d V_e). The grad-div part has weight eta_f A_d / h_d (1 /
 //!        V_lo + 1 / V_hi) if d is active. Both reduce to 2 eta / dx^2 per active
-//!        direction on a uniform grid with constant eta.
-template <int d, typename Pack_t, typename PackEta_t>
+//!        direction on a uniform grid with constant eta. With anisotropic it adds the
+//!        Jacobi diagonal (W_qq / dx_p^2 + W_pp / dx_q^2) / 4 of the anisotropic
+//!        correction curl^T P^T W P curl, exact on a uniform grid with W = Deta_aniso of
+//!        vw the mean of the two cells of the face in place of that of the cells the cell
+//!        current of the face reaches, and without the terms of collapsed directions.
+template <int d, bool anisotropic, typename Pack_t, typename PackEta_t, typename PackW_t>
 void SetResistiveDiagonalDir(MeshData<Real> *md, const Pack_t &v, const PackEta_t &veta,
-                             const Real dt) {
+                             const PackW_t &vw, const Real dt) {
+  using w = ccbulk::Deta_aniso;
   constexpr int p = (d + 1) % 3;
   constexpr int q = (d + 2) % 3;
   constexpr TE te = FaceTE(d);
 
-  using lt = RiotUtils::LoopType<LoopConstraint::NoGhost>;
-  auto idx_space =
-      lt::GetIndexSpace(IndexDomain::interior, 0, v.GetNBlocks(), md, te, TE::NN);
+  // The correction reads W in the cells, of a memory layout other than the faces
+  using lt = std::conditional_t<anisotropic,
+                                RiotUtils::LoopType<LoopConstraint::DifferentMemSpaces>,
+                                RiotUtils::LoopType<LoopConstraint::NoGhost>>;
+  auto idx_space = lt::GetIndexSpace(IndexDomain::interior, 0, v.GetNBlocks(), md, te,
+                                     anisotropic ? TE::CC : TE::NN);
   const auto dd = idx_space.GetDelta(Dir(d));
   const auto dp = idx_space.GetDelta(Dir(p));
   const auto dq = idx_space.GetDelta(Dir(q));
   const bool d_active = !RiotUtils::IsZeroOffset(dd);
+  const Real p_active = !RiotUtils::IsZeroOffset(dp);
+  const Real q_active = !RiotUtils::IsZeroOffset(dq);
   RiotLoop::outer(
-      idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
+      idx_space, KOKKOS_LAMBDA(const typename lt::idx_range_t &idx_range, const int b) {
         auto &coords = v.GetCoordinates(b);
         auto diag = RiotLoop::make_var_view(idx_range, v, te, rbfield());
         auto eta_p = RiotLoop::make_var_view(idx_range, veta, EdgeTE(p), eebulk::Deta());
         auto eta_q = RiotLoop::make_var_view(idx_range, veta, EdgeTE(q), eebulk::Deta());
         auto eta_f = RiotLoop::make_var_view(idx_range, veta, te, ffbulk::Deta());
+        // W is only viewed with the correction
+        auto w_view = [&](const int a) {
+          if constexpr (anisotropic) {
+            return RiotLoop::make_var_view(idx_range, vw, TE::CC, w(Voigt(a, a)));
+          } else {
+            return eta_f;
+          }
+        };
+        auto wpp = w_view(p);
+        auto wqq = w_view(q);
         RiotLoop::inner(idx_range, [&](const auto f) {
           const Index3 c(idx_range.GetKJI(f));
           Real a = 1.0;
@@ -1128,41 +1107,14 @@ void SetResistiveDiagonalDir(MeshData<Real> *md, const Pack_t &v, const PackEta_
             }
             a += dt * stiffness;
           }
+          if constexpr (anisotropic) {
+            const Real idx2_p = p_active / SQR(coords.template Dxf<p + 1>(0, 0, 0));
+            const Real idx2_q = q_active / SQR(coords.template Dxf<q + 1>(0, 0, 0));
+            const Real w_pp = 0.5 * (wpp(f) + wpp(f - dd));
+            const Real w_qq = 0.5 * (wqq(f) + wqq(f - dd));
+            a += dt * 0.25 * (w_qq * idx2_p + w_pp * idx2_q);
+          }
           diag(f) = a;
-        });
-      });
-}
-
-//! Add dt times the Jacobi diagonal (W_qq / dx_p^2 + W_pp / dx_q^2) / 4 of the
-//! anisotropic correction curl^T P^T W P curl to the F_d faces, exact on a uniform grid
-//! with W = Deta_aniso the mean of the two cells of the face in place of that of the
-//! cells the cell current of the face reaches, and without the terms of collapsed
-//! directions
-template <int d, typename Pack_t, typename PackW_t>
-void AddAnisoDiagonalDir(MeshData<Real> *md, const Pack_t &v, const PackW_t &vw,
-                         const Real dt) {
-  using w = ccbulk::Deta_aniso;
-  constexpr int p = (d + 1) % 3;
-  constexpr int q = (d + 2) % 3;
-  constexpr TE te = FaceTE(d);
-  using lt = RiotUtils::LoopType<LoopConstraint::DifferentMemSpaces>;
-  auto idx_space =
-      lt::GetIndexSpace(IndexDomain::interior, 0, v.GetNBlocks(), md, te, TE::CC);
-  const auto dd = idx_space.GetDelta(Dir(d));
-  const Real p_active = !RiotUtils::IsZeroOffset(idx_space.GetDelta(Dir(p)));
-  const Real q_active = !RiotUtils::IsZeroOffset(idx_space.GetDelta(Dir(q)));
-  RiotLoop::outer(
-      idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
-        auto &coords = vw.GetCoordinates(b);
-        auto diag = RiotLoop::make_var_view(idx_range, v, te, rbfield());
-        auto wpp = RiotLoop::make_var_view(idx_range, vw, TE::CC, w(Voigt(p, p)));
-        auto wqq = RiotLoop::make_var_view(idx_range, vw, TE::CC, w(Voigt(q, q)));
-        const Real idx2_p = p_active / SQR(coords.template Dxf<p + 1>(0, 0, 0));
-        const Real idx2_q = q_active / SQR(coords.template Dxf<q + 1>(0, 0, 0));
-        RiotLoop::inner(idx_range, [&](const auto f) {
-          const Real w_pp = 0.5 * (wpp(f) + wpp(f - dd));
-          const Real w_qq = 0.5 * (wqq(f) + wqq(f - dd));
-          diag(f) += dt * 0.25 * (w_qq * idx2_p + w_pp * idx2_q);
         });
       });
 }
@@ -1198,8 +1150,8 @@ TaskStatus SetSourceEMF(MeshData<Real> *md_base, MeshData<Real> *md_rhs) {
   // Whether an earlier source has set the edge fluxes, so that the next one adds to them
   bool set = false;
   if (pkg->Param<bool>("thermoelectric")) {
-    SetSeebeckCellEMF(md_base);
-    CellToEdgeEMF<false, ccbulk::seebeck_emf, rbfield>(md_base, md_rhs);
+    SetCellEMF<rbfield, false, true>(md_base, md_base);
+    CellToEdgeEMF<false, ccbulk::resistive_cell_emf, rbfield>(md_base, md_rhs);
     set = true;
   }
   if (pkg->Param<bool>("biermann")) {
@@ -1377,59 +1329,16 @@ TaskStatus SetRighiLeducVelocity(MeshData<Real> *md) {
 }
 
 namespace {
-//! Add T_e u_d, with T_e of the cell upwind of the F_d face, to the F_d fluxes of delta
-template <int d, typename Pack_t, typename PackOut_t>
-void AddRighiLeducFluxesDir(MeshData<Real> *md, const Pack_t &v, const PackOut_t &vout) {
-  constexpr TE te = FaceTE(d);
-  using tele = ConductionVars::temperature_old;
-  using lt = RiotUtils::LoopType<LoopConstraint::DifferentMemSpaces>;
-  auto idx_space =
-      lt::GetIndexSpace(IndexDomain::interior, 0, v.GetNBlocks(), md, te, TE::CC);
-  const auto dd = idx_space.GetDelta(Dir(d));
-  RiotLoop::outer(
-      idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
-        auto u = RiotLoop::make_var_view(idx_range, v, te,
-                                         ConductionVars::righi_leduc_velocity());
-        auto t = RiotLoop::make_var_view(idx_range, v, TE::CC, tele());
-        RiotLoop::inner(idx_range, [&](const auto f) {
-          const Index3 c(idx_range.GetKJI(f));
-          vout.flux(b, Dir(d), ConductionVars::delta(), c.k, c.j, c.i) +=
-              u(f) * (u(f) > 0.0 ? t(f - dd) : t(f));
-        });
-      });
-}
-} // namespace
-
-//----------------------------------------------------------------------------------------
-//! \fn  TaskStatus GeneralizedOhm::AddRighiLeducFluxes
-//! \brief Add the Righi-Leduc heat flux T_e u (see above), with righi_leduc_velocity u
-//!        (from righi_leduc = dt kappa_wedge bhat) and T_e = temperature_old of md, to
-//!        the fluxes of delta of md_rhs
-TaskStatus AddRighiLeducFluxes(MeshData<Real> *md, MeshData<Real> *md_rhs) {
-  using parthenon::PDOpt;
-  namespace cv = ConductionVars;
-  auto v = riot::MakePack<cv::temperature_old, cv::righi_leduc_velocity>(md);
-  auto vout = riot::MakePack<cv::delta>(md_rhs, std::vector<int>{},
-                                        std::set<PDOpt>{PDOpt::WithFluxes});
-  if (v.GetNBlocks() == 0) return TaskStatus::complete;
-  const int ndim = md->GetMeshPointer()->ndim;
-  AddRighiLeducFluxesDir<0>(md, v, vout);
-  if (ndim > 1) AddRighiLeducFluxesDir<1>(md, v, vout);
-  if (ndim > 2) AddRighiLeducFluxesDir<2>(md, v, vout);
-  return TaskStatus::complete;
-}
-
-namespace {
-//! sum |u_d| A_d over the two F_d faces of cell c of block b
-template <int d, typename Coords_t, typename Pack_t>
+//! sum |u_d| A_d over the two F_d faces of cell c of index ci, with dd the unit offset
+//! along d
+template <int d, typename Coords_t, typename View_t, typename Idx_t, typename Off_t>
 KOKKOS_FORCEINLINE_FUNCTION Real RighiLeducOutflowDir(const Coords_t &coords,
-                                                      const Pack_t &v, const int b,
-                                                      const Index3 &c) {
+                                                      const View_t &pv, const Index3 &c,
+                                                      const Idx_t ci, const Off_t dd) {
   constexpr TE te = FaceTE(d);
   using u_t = ConductionVars::righi_leduc_velocity;
-  const Index3 cd = c + Index3(d == 2, d == 1, d == 0);
-  return std::abs(v(b, te, u_t(), c.k, c.j, c.i)) * Measure<te>(coords, c) +
-         std::abs(v(b, te, u_t(), cd.k, cd.j, cd.i)) * Measure<te>(coords, cd);
+  return std::abs(pv(te, u_t(), ci)) * Measure<te>(coords, c) +
+         std::abs(pv(te, u_t(), ci + dd)) * Measure<te>(coords, c + KJI(dd));
 }
 } // namespace
 
@@ -1442,20 +1351,25 @@ Real RighiLeducAdvectionTime(MeshData<Real> *md) {
   namespace cv = ConductionVars;
   auto v = riot::MakePack<cv::righi_leduc_velocity, cv::diag_loc>(md);
   const int ndim = md->GetMeshPointer()->ndim;
-  using rt = RiotUtils::ReductionType<Kokkos::Min<Real>>;
+  // The faces of the cells are of their own memory layout
+  using rt =
+      RiotUtils::ReductionType<Kokkos::Min<Real>, LoopConstraint::DifferentMemSpaces>;
   auto idx_space =
       rt::GetIndexSpace(IndexDomain::interior, 0, v.GetNBlocks(), md, TE::CC);
+  const auto d1 = idx_space.GetDelta(X1DIR);
+  const auto d2 = idx_space.GetDelta(X2DIR);
+  const auto d3 = idx_space.GetDelta(X3DIR);
   return RiotLoop::outer_reduce(
       idx_space, KOKKOS_LAMBDA(const rt::idx_range_t &idx_range, const int b) {
         auto &coords = v.GetCoordinates(b);
+        auto pv = RiotLoop::make_pack_view(idx_range, v);
         RiotLoop::inner_reduce(idx_range, [&](const auto idx, Real &ltime) {
-          const auto [k, j, i] = idx_range.GetKJI(idx);
-          const Index3 c(k, j, i);
-          Real outflow = RighiLeducOutflowDir<0>(coords, v, b, c);
-          if (ndim > 1) outflow += RighiLeducOutflowDir<1>(coords, v, b, c);
-          if (ndim > 2) outflow += RighiLeducOutflowDir<2>(coords, v, b, c);
+          const Index3 c(idx_range.GetKJI(idx));
+          Real outflow = RighiLeducOutflowDir<0>(coords, pv, c, idx, d1);
+          if (ndim > 1) outflow += RighiLeducOutflowDir<1>(coords, pv, c, idx, d2);
+          if (ndim > 2) outflow += RighiLeducOutflowDir<2>(coords, pv, c, idx, d3);
           const Real time =
-              2.0 * Measure<TE::CC>(coords, c) * v(b, cv::diag_loc(), k, j, i) / outflow;
+              2.0 * Measure<TE::CC>(coords, c) * pv(cv::diag_loc(), idx) / outflow;
           ltime = std::min(ltime, outflow > 0.0 ? time : ltime);
         });
       });
@@ -1474,33 +1388,29 @@ void SetNernstCellVelocity(MeshData<Real> *md, const int nghost) {
   using bc = ccbulk::bfield;
   auto v = riot::MakePack<tele, nu, u, bc>(md);
   if (v.GetNBlocks() == 0) return;
-  const int ndim = md->GetMeshPointer()->ndim;
   using lt = RiotUtils::LoopType<>;
   auto idx_space =
       lt::GetIndexSpace(IndexDomain::interior, nghost, v.GetNBlocks(), md, TE::CC);
+  const auto d1 = idx_space.GetDelta(X1DIR);
+  const auto d2 = idx_space.GetDelta(X2DIR);
+  const auto d3 = idx_space.GetDelta(X3DIR);
   RiotLoop::outer(
       idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
-        const auto &coords = v.GetCoordinates(b);
-        RiotLoop::inner(idx_range, [&](const int k, const int j, const int i) {
-          const Real tc = v(b, tele(), k, j, i);
-          Real g[3] = {0.0, 0.0, 0.0};
-          for (int t = 0; t < ndim; ++t) {
-            const int io = t == 0;
-            const int jo = t == 1;
-            const int ko = t == 2;
-            g[t] = 0.5 * ((v(b, tele(), k + ko, j + jo, i + io) - tc) /
-                              coords.Dxc(t + 1, k + ko, j + jo, i + io) +
-                          (tc - v(b, tele(), k - ko, j - jo, i - io)) /
-                              coords.Dxc(t + 1, k, j, i));
-          }
-          const Real bh[3] = {v(b, bc(0), k, j, i), v(b, bc(1), k, j, i),
-                              v(b, bc(2), k, j, i)};
+        auto &coords = v.GetCoordinates(b);
+        auto pv = RiotLoop::make_pack_view(idx_range, v);
+        auto t = RiotLoop::make_var_view(idx_range, v, tele());
+        RiotLoop::inner(idx_range, [&](const auto c) {
+          const Index3 cc(idx_range.GetKJI(c));
+          const Real g[3] = {CellGradient<0>(coords, cc, t, c, d1),
+                             CellGradient<1>(coords, cc, t, c, d2),
+                             CellGradient<2>(coords, cc, t, c, d3)};
+          const Real bh[3] = {pv(bc(0), c), pv(bc(1), c), pv(bc(2), c)};
           const Real bsq = SQR(bh[0]) + SQR(bh[1]) + SQR(bh[2]);
           // b_g = (bhat . g) / |B|, so that bhat (bhat . g) = B b_g
           const Real b_g =
               (bsq > 0.0) ? (bh[0] * g[0] + bh[1] * g[1] + bh[2] * g[2]) / bsq : 0.0;
           for (int d = 0; d < 3; ++d) {
-            v(b, u(d), k, j, i) = -v(b, nu(), k, j, i) * (g[d] - bh[d] * b_g);
+            pv(u(d), c) = -pv(nu(), c) * (g[d] - bh[d] * b_g);
           }
         });
       });
@@ -1569,14 +1479,15 @@ TaskStatus ResistiveEquation::SetDiagonal(std::shared_ptr<MeshData<Real>> &md_ma
   if (v.GetNBlocks() == 0) return TaskStatus::complete;
   const Real dt =
       md->GetMeshPointer()->packages.Get("generalized_ohm")->Param<Real>("dt");
-  SetResistiveDiagonalDir<0>(md, v, veta, dt);
-  SetResistiveDiagonalDir<1>(md, v, veta, dt);
-  SetResistiveDiagonalDir<2>(md, v, veta, dt);
   if (AnisotropicGrid(md_mat.get())) {
     auto vw = riot::MakePack<ccbulk::Deta_aniso>(md_mat.get());
-    AddAnisoDiagonalDir<0>(md, v, vw, dt);
-    AddAnisoDiagonalDir<1>(md, v, vw, dt);
-    AddAnisoDiagonalDir<2>(md, v, vw, dt);
+    SetResistiveDiagonalDir<0, true>(md, v, veta, vw, dt);
+    SetResistiveDiagonalDir<1, true>(md, v, veta, vw, dt);
+    SetResistiveDiagonalDir<2, true>(md, v, veta, vw, dt);
+  } else {
+    SetResistiveDiagonalDir<0, false>(md, v, veta, veta, dt);
+    SetResistiveDiagonalDir<1, false>(md, v, veta, veta, dt);
+    SetResistiveDiagonalDir<2, false>(md, v, veta, veta, dt);
   }
   return TaskStatus::complete;
 }

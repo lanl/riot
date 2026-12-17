@@ -81,19 +81,19 @@ Real ResistiveTimestep(MeshData<Real> *md) {
   using TE = parthenon::TopologicalElement;
   auto v = riot::MakePack<ccbulk::Deta, ccbulk::Deta_aniso>(md);
   const int ndim = md->GetParentPointer()->ndim;
-  using rt = RiotUtils::ReductionType<Kokkos::Min<Real>>;
+  using rt = RiotUtils::ReductionType<Kokkos::Min<Real>, LoopConstraint::NoGhost>;
   auto idx_space =
       rt::GetIndexSpace(IndexDomain::interior, 0, v.GetNBlocks(), md, TE::CC);
   return RiotLoop::outer_reduce(
       idx_space, KOKKOS_LAMBDA(const rt::idx_range_t &idx_range, const int b) {
-        auto eta = RiotLoop::make_var_view(idx_range, v, ccbulk::Deta());
+        auto pv = RiotLoop::make_pack_view(idx_range, v);
         auto &coords = v.GetCoordinates(b);
         RiotLoop::inner_reduce(idx_range, [&](const auto idx, Real &ldt) {
           const auto [k, j, i] = idx_range.GetKJI(idx);
-          Real d = eta(idx);
+          Real d = pv(ccbulk::Deta(), idx);
           if constexpr (anisotropic) {
             using w = ccbulk::Deta_aniso;
-            d += 0.5 * (v(b, w(0), k, j, i) + v(b, w(1), k, j, i) + v(b, w(2), k, j, i));
+            d += 0.5 * (pv(w(0), idx) + pv(w(1), idx) + pv(w(2), idx));
           }
           Real denom = 0.0;
           for (int dir = 0; dir < ndim; dir++) {
@@ -112,17 +112,18 @@ Real NernstTimestep(MeshData<Real> *md) {
   SetNernstCellVelocity(md, 0);
   auto v = riot::MakePack<u>(md);
   const int ndim = md->GetParentPointer()->ndim;
-  using rt = RiotUtils::ReductionType<Kokkos::Min<Real>>;
+  using rt = RiotUtils::ReductionType<Kokkos::Min<Real>, LoopConstraint::NoGhost>;
   auto idx_space =
       rt::GetIndexSpace(IndexDomain::interior, 0, v.GetNBlocks(), md, TE::CC);
   return RiotLoop::outer_reduce(
       idx_space, KOKKOS_LAMBDA(const rt::idx_range_t &idx_range, const int b) {
         auto &coords = v.GetCoordinates(b);
+        auto pv = RiotLoop::make_pack_view(idx_range, v);
         RiotLoop::inner_reduce(idx_range, [&](const auto idx, Real &ldt) {
           const auto [k, j, i] = idx_range.GetKJI(idx);
           Real rate = 0.0;
           for (int dir = 0; dir < ndim; dir++) {
-            rate += std::abs(v(b, u(dir), k, j, i)) / coords.CellWidth(dir + 1, k, j, i);
+            rate += std::abs(pv(u(dir), idx)) / coords.CellWidth(dir + 1, k, j, i);
           }
           ldt = std::min(ldt, rate > 0.0 ? 1.0 / rate : ldt);
         });
@@ -267,12 +268,11 @@ void InitializeResistivity(StateDescriptor *pkg, ParameterInput *pin) {
                                parthenon::refinement_ops::RestrictAverage>();
     }
     pkg->AddField<ccbulk::Deta_aniso>(mw);
-    pkg->AddField<ccbulk::aniso_resistive_emf>(Metadata(f, std::vector<int>{3}));
+    pkg->AddField<ccbulk::resistive_cell_emf>(Metadata(f, std::vector<int>{3}));
     if (thermoelectric) {
       // Also read by the electron conduction step
       pkg->AddField<ccbulk::thermoelectric_perp>(Metadata(f));
       pkg->AddField<ccbulk::thermoelectric_aniso>(Metadata(f, std::vector<int>{3}));
-      pkg->AddField<ccbulk::seebeck_emf>(Metadata(f, std::vector<int>{3}));
     }
     if (nernst || ettingshausen) pkg->AddField<ccbulk::nernst_coefficient>(Metadata(f));
     if (nernst) pkg->AddField<ccbulk::nernst_velocity>(Metadata(f, std::vector<int>{3}));
@@ -439,7 +439,7 @@ parthenon::TaskCollection ResistiveStep(Mesh *pmesh, parthenon::SimTime &tm,
                                          ffbulk::Deta::name()};
     if (anisotropic) {
       base_fields.insert(base_fields.end(), {ccbulk::Deta_aniso::name(),
-                                             ccbulk::aniso_resistive_emf::name()});
+                                             ccbulk::resistive_cell_emf::name()});
     }
     auto &md = pmesh->mesh_data.Add("resistivity_base", md_base, base_fields);
     auto &md_u = pmesh->mesh_data.Add("resistivity_u", md, {rbfield::name()});
@@ -447,9 +447,6 @@ parthenon::TaskCollection ResistiveStep(Mesh *pmesh, parthenon::SimTime &tm,
     auto &md_flx = pmesh->mesh_data.AddShallow(
         "resistivity_fluxes", md_base,
         {ffbulk::bfield::name(), ccbulk::total_material_energy::name()});
-    // The solver base container on the multigrid levels, which setup fills with the
-    // restricted eta
-    RiotUtils::AddMultigridSolverContainers(pmesh, i, "resistivity_base", base_fields);
 
     // The step of the generalized Ohm's law starts here, with the flux limiter of T_e^n
     auto begin =

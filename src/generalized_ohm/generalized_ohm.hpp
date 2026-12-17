@@ -62,7 +62,6 @@ TaskStatus AddSourceRHS(MeshData<Real> *md_rhs, const Real dt);
 TaskStatus SetPeltierCellFlux(MeshData<Real> *md);
 TaskStatus SetRighiLeducEdges(MeshData<Real> *md);
 TaskStatus SetRighiLeducVelocity(MeshData<Real> *md);
-TaskStatus AddRighiLeducFluxes(MeshData<Real> *md, MeshData<Real> *md_rhs);
 Real RighiLeducAdvectionTime(MeshData<Real> *md);
 void SetNernstCellVelocity(MeshData<Real> *md, const int nghost);
 TaskStatus SetImplicitResistiveFluxes(MeshData<Real> *md_u, MeshData<Real> *md_base);

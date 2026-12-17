@@ -160,17 +160,16 @@ VARIABLE_VECTOR(c.c.bulk, bfield, false, 3);
 VARIABLE_SCALAR(c.c.bulk, divb, false);
 // Resistivity: magnetic diffusivity D_eta from the resistivity model (D_par with the
 // braginskii model), and for that model the anisotropic part (D_perp - D_par)
-// (I - bhat bhat) of the tensor diffusivity, stored as (xx, yy, zz, yz, zx, xy), and its
-// EMF in the cells, a scratch field of the resistive operator
+// (I - bhat bhat) of the tensor diffusivity, stored as (xx, yy, zz, yz, zx, xy), and
+// the EMF in the cells of its correction and the Seebeck EMF, a scratch field of the
+// resistive operator
 VARIABLE_SCALAR(c.c.bulk, Deta, false);
 VARIABLE_VECTOR(c.c.bulk, Deta_aniso, false, 6);
-VARIABLE_VECTOR(c.c.bulk, aniso_resistive_emf, false, 3);
+VARIABLE_VECTOR(c.c.bulk, resistive_cell_emf, false, 3);
 // Thermoelectric coupling of the braginskii model: chi k_B beta = thermoelectric_perp I +
-// s s^T, with s = thermoelectric_aniso = sqrt(chi k_B (beta_par - beta_perp)) bhat, and
-// the Seebeck EMF -chi k_B beta . grad T_e in the cells
+// s s^T, with s = thermoelectric_aniso = sqrt(chi k_B (beta_par - beta_perp)) bhat
 VARIABLE_SCALAR(c.c.bulk, thermoelectric_perp, false);
 VARIABLE_VECTOR(c.c.bulk, thermoelectric_aniso, false, 3);
-VARIABLE_VECTOR(c.c.bulk, seebeck_emf, false, 3);
 // Nernst effect of the braginskii model: nernst_coefficient = (beta_wedge / x_e) k_B
 // tau_e / m_e, and the Nernst velocity -nernst_coefficient grad_perp T_e in the cells
 VARIABLE_SCALAR(c.c.bulk, nernst_coefficient, false);
@@ -375,7 +374,6 @@ VARIABLE_SCALAR(gol, temperature_old, false);
 VARIABLE_SCALAR(gol, temp_tstep_criterion, false);
 VARIABLE_SCALAR(gol, heat_flux_ratio, false);
 VARIABLE_VECTOR(gol, Daniso, false, 6);
-VARIABLE_VECTOR(gol, aniso_flux, false, 3);
 VARIABLE_VECTOR(gol, peltier, false, 3);
 VARIABLE_VECTOR(gol, righi_leduc, false, 3);
 VARIABLE_FACE(gol, righi_leduc_velocity, false);

@@ -20,7 +20,7 @@
 // the final iterate, so the step conserves energy whatever the tolerances. In a
 // magnetized plasma (the braginskii model), kappa = kappa_perp I + (kappa_par -
 // kappa_perp) bhat bhat, the isotropic kappa_perp part on the faces and the positive
-// semi-definite correction from the cell gradient (SetAnisoCellFlux, AddAnisoFluxes).
+// semi-definite correction from the cell gradient (AnisoFaceFlux).
 // T_e^* is the temperature after the field step. The flux limiter divides kappa, and the
 // thermoelectric coefficients of both steps, by a cell factor of T_e^n that is fixed for
 // the step (StartElectronStep).
@@ -32,12 +32,14 @@
 #include <memory>
 #include <set>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 #include <parthenon/driver.hpp>
 #include <parthenon/package.hpp>
 #include <solvers/bicgstab_solver.hpp>
 #include <utils/reductions.hpp>
+#include <utils/robust.hpp>
 
 #include "electron_conduction_equation.hpp"
 #include "generalized_ohm.hpp"
@@ -64,6 +66,9 @@ const std::string rhs_container = "gol_conduction_rhs";
 
 using reduce_t = parthenon::AllReduce<std::vector<Real>>;
 using parthenon::solvers::BiCGSTABSolver;
+using RiotUtils::DiscreteOperators::Dir;
+using RiotUtils::DiscreteOperators::Index3;
+using RiotUtils::DiscreteOperators::KJI;
 
 //! The electron conductivity: a constant kappa_0, the power law kappa_0 (T_e / T_0)^n,
 //! kappa_0 times the Spitzer-Harm conductivity, averaged over the materials by volume, or
@@ -74,8 +79,9 @@ enum class Conductivity { Constant, PowerLaw, Spitzer, Braginskii };
 Conductivity ConductivityFromString(const std::string &model) {
   if (model == "constant") return Conductivity::Constant;
   if (model == "power_law") return Conductivity::PowerLaw;
+  if (model == "spitzer") return Conductivity::Spitzer;
   if (model == "braginskii") return Conductivity::Braginskii;
-  return Conductivity::Spitzer;
+  PARTHENON_FAIL("Unknown electron_conductivity_model " + model);
 }
 
 //----------------------------------------------------------------------------------------
@@ -286,16 +292,19 @@ void CellConduction(MeshData<Real> *md, const Real dt) {
     const Real n = pkg->Param<Real>("electron_conductivity_exponent");
     auto v =
         riot::MakePack<ccbulk::electron_temperature, cv::Dcell, cv::heat_flux_ratio>(md);
-    RiotFlatLoop::four_d(
-        "GeneralizedOhm::CellConduction",
-        RiotFlatLoop::GetIndexSpace(IndexDomain::entire, v.GetNBlocks(), md),
-        KOKKOS_LAMBDA(const int b, const int k, const int j, const int i) {
-          Real kappa = kappa0;
-          if constexpr (model == Conductivity::PowerLaw) {
-            kappa *= std::pow(v(b, ccbulk::electron_temperature(), k, j, i) * inv_t0, n);
-          }
-          v(b, cv::Dcell(), k, j, i) =
-              dt * kappa / (1.0 + v(b, cv::heat_flux_ratio(), k, j, i));
+    using lt = RiotUtils::LoopType<>;
+    auto idx_space =
+        lt::GetIndexSpace(IndexDomain::entire, 0, v.GetNBlocks(), md, TE::CC);
+    RiotLoop::outer(
+        idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
+          auto pv = RiotLoop::make_pack_view(idx_range, v);
+          RiotLoop::inner(idx_range, [&](const auto c) {
+            Real kappa = kappa0;
+            if constexpr (model == Conductivity::PowerLaw) {
+              kappa *= std::pow(pv(ccbulk::electron_temperature(), c) * inv_t0, n);
+            }
+            pv(cv::Dcell(), c) = dt * kappa / (1.0 + pv(cv::heat_flux_ratio(), c));
+          });
         });
   }
 }
@@ -321,50 +330,59 @@ void DispatchConductivity(const Conductivity model, F &&f) {
   }
 }
 
+//! Call f with each of the flags as a std::bool_constant, in order
+template <class F>
+void DispatchFlags(F &&f) {
+  f();
+}
+template <class F, class... Flags>
+void DispatchFlags(F &&f, const bool flag, const Flags... flags) {
+  if (flag) {
+    DispatchFlags([&](auto... t) { f(std::true_type(), t...); }, flags...);
+  } else {
+    DispatchFlags([&](auto... t) { f(std::false_type(), t...); }, flags...);
+  }
+}
+
 //----------------------------------------------------------------------------------------
-//! \brief Average Dcell of md to the faces of md_out, D = (D_L + D_R) / 2
-void DiffusionToFaces(MeshData<Real> *md, MeshData<Real> *md_out) {
+//! \brief Average Dcell of md to the F_d faces of md_out, D = (D_L + D_R) / 2
+template <int d>
+void DiffusionToFacesDir(MeshData<Real> *md, MeshData<Real> *md_out) {
   using TE = parthenon::TopologicalElement;
+  constexpr TE te = RiotUtils::DiscreteOperators::FaceTE(d);
   auto v = riot::MakePack<cv::Dcell>(md);
   auto v_out = riot::MakePack<cv::D>(md_out);
+  using lt = RiotUtils::LoopType<LoopConstraint::NoGhost>;
+  auto idx_space =
+      lt::GetIndexSpace(IndexDomain::interior, 0, v.GetNBlocks(), md, te, TE::CC);
+  const auto dd = idx_space.GetDelta(RiotUtils::DiscreteOperators::Dir(d));
+  RiotLoop::outer(
+      idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
+        auto dc = RiotLoop::make_var_view(idx_range, v, cv::Dcell());
+        auto df = RiotLoop::make_var_view(idx_range, v_out, te, cv::D());
+        RiotLoop::inner(idx_range,
+                        [&](const auto f) { df(f) = 0.5 * (dc(f) + dc(f - dd)); });
+      });
+}
+
+void DiffusionToFaces(MeshData<Real> *md, MeshData<Real> *md_out) {
   const int ndim = md->GetParentPointer()->ndim;
-  // The stencil reaches the low-side neighbor, so this loop uses (k, j, i)
-  for (int dim = 0; dim < ndim; ++dim) {
-    const auto te = dim == 0 ? TE::F1 : (dim == 1 ? TE::F2 : TE::F3);
-    const int ioff = dim == 0;
-    const int joff = dim == 1;
-    const int koff = dim == 2;
-    using lt = RiotUtils::LoopType<>;
-    auto idx_space_face =
-        lt::GetIndexSpace(IndexDomain::interior, 0, v.GetNBlocks(), md, te);
-    RiotLoop::outer(
-        idx_space_face, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
-          RiotLoop::inner(idx_range, [&](const int k, const int j, const int i) {
-            v_out(b, te, cv::D(), k, j, i) =
-                0.5 * (v(b, cv::Dcell(), k, j, i) +
-                       v(b, cv::Dcell(), k - koff, j - joff, i - ioff));
-          });
-        });
-  }
+  DiffusionToFacesDir<0>(md, md_out);
+  if (ndim > 1) DiffusionToFacesDir<1>(md, md_out);
+  if (ndim > 2) DiffusionToFacesDir<2>(md, md_out);
 }
 
 //----------------------------------------------------------------------------------------
 //! \brief The diffusion coefficients at the current T_e: Dcell = dt kappa in the cells
 //!        of md and the face D in md_out, both limited by the heat_flux_ratio of the
 //!        start of the step. With the braginskii model, kappa is kappa_perp, and Daniso
-//!        and the correction flux aniso_flux of T_e are set as well.
+//!        is set as well.
 TaskStatus CalculateConduction(MeshData<Real> *md, MeshData<Real> *md_out,
                                const Real dt) {
   auto &pkg = md->GetParentPointer()->packages.Get("generalized_ohm");
-  DispatchConductivity(pkg->Param<Conductivity>("electron_conductivity_model"),
-                       [&](auto model_t) {
-                         constexpr Conductivity model = decltype(model_t)::value;
-                         CellConduction<model>(md, dt);
-                         // The correction flux of T_e, for the residual
-                         if constexpr (model == Conductivity::Braginskii) {
-                           SetAnisoCellFlux<ccbulk::electron_temperature>(md, md_out);
-                         }
-                       });
+  DispatchConductivity(
+      pkg->Param<Conductivity>("electron_conductivity_model"),
+      [&](auto model_t) { CellConduction<decltype(model_t)::value>(md, dt); });
   DiffusionToFaces(md, md_out);
   return TaskStatus::complete;
 }
@@ -379,59 +397,74 @@ TaskStatus CalculateConduction(MeshData<Real> *md, MeshData<Real> *md_out,
 //!        a cold cell ahead of a front sees the flux into it, against the q_fs of the hot
 //!        side. The conductivities of the step are divided by 1 + heat_flux_ratio, which
 //!        bounds |q| by about f q_fs.
-template <bool anisotropic>
-void HeatFluxRatio(MeshData<Real> *md, const Real flux_limiter) {
-  using TE = parthenon::TopologicalElement;
+//! The face-normal flux through the F_d face f of cell c over the free-streaming flux of
+//! the face, the mean of its two cells, which the hot cell sets at a front
+template <int d, bool anisotropic, typename Coords_t, typename View_t, typename Idx_t,
+          typename Off_t>
+KOKKOS_FORCEINLINE_FUNCTION Real FaceHeatFluxRatio(const Coords_t &coords,
+                                                   const Index3 &c, const View_t &pv,
+                                                   const Idx_t f, const Off_t d1,
+                                                   const Off_t d2, const Off_t d3,
+                                                   const Off_t dd,
+                                                   const Real flux_limiter) {
   using Ionization::CouplingModelConstants::kberg;
   using Ionization::CouplingModelConstants::me;
   using tele = ccbulk::electron_temperature;
-  auto v = riot::MakePack<cv::Dcell, tele, ccbulk::electron_number_density,
-                          cv::aniso_flux, cv::heat_flux_ratio>(md);
+  auto t = [&](const auto ci) -> Real { return pv(tele(), ci); };
+  auto free_streaming = [&](const auto ci) {
+    const Real kt = kberg * t(ci);
+    return pv(ccbulk::electron_number_density(), ci) * kt * std::sqrt(kt / me);
+  };
+  Real q = 0.5 * (pv(cv::Dcell(), f) + pv(cv::Dcell(), f - dd)) * (t(f) - t(f - dd)) /
+           coords.template Dxc<Dir(d)>(c.k, c.j, c.i);
+  if constexpr (anisotropic) {
+    q += ConductionOperators::AnisoFaceFlux<d>(coords, c, pv, t, f, d1, d2, d3, dd);
+  }
+  return parthenon::robust::ratio(
+      std::abs(q), 0.5 * flux_limiter * (free_streaming(f) + free_streaming(f - dd)));
+}
+
+template <bool anisotropic>
+void HeatFluxRatio(MeshData<Real> *md, const Real flux_limiter) {
+  using TE = parthenon::TopologicalElement;
+  using tele = ccbulk::electron_temperature;
+  auto v = riot::MakePack<cv::Dcell, tele, ccbulk::electron_number_density, cv::Daniso,
+                          cv::heat_flux_ratio>(md);
   const int ndim = md->GetParentPointer()->ndim;
-  using lt = RiotUtils::LoopType<>;
+  using lt = RiotUtils::LoopType<LoopConstraint::NoGhost>;
   auto idx_space =
       lt::GetIndexSpace(IndexDomain::interior, 0, v.GetNBlocks(), md, TE::CC);
-  // The stencil reaches both neighbors in each direction, so this loop uses (k, j, i)
+  const auto d1 = idx_space.GetDelta(X1DIR);
+  const auto d2 = idx_space.GetDelta(X2DIR);
+  const auto d3 = idx_space.GetDelta(X3DIR);
   RiotLoop::outer(
       idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
         const auto &coords = v.GetCoordinates(b);
-        RiotLoop::inner(idx_range, [&](const int k, const int j, const int i) {
-          auto free_streaming = [&](const int kc, const int jc, const int ic) {
-            const Real kt = kberg * v(b, tele(), kc, jc, ic);
-            return v(b, ccbulk::electron_number_density(), kc, jc, ic) * kt *
-                   std::sqrt(kt / me);
+        auto pv = RiotLoop::make_pack_view(idx_range, v);
+        RiotLoop::inner(idx_range, [&](const auto c) {
+          const Index3 cc(idx_range.GetKJI(c));
+          // The larger ratio of the low and high faces of the cell along d
+          auto ratio = [&](auto d_t, const auto dd) {
+            constexpr int d = decltype(d_t)::value;
+            return std::max(FaceHeatFluxRatio<d, anisotropic>(coords, cc, pv, c, d1, d2,
+                                                              d3, dd, flux_limiter),
+                            FaceHeatFluxRatio<d, anisotropic>(coords, cc + KJI(dd), pv,
+                                                              c + dd, d1, d2, d3, dd,
+                                                              flux_limiter));
           };
-          // The face-normal flux through the low face of cell (k, j, i) along dim over
-          // the free-streaming flux of the face, the mean of its two cells, which the
-          // hot cell sets at a front
-          auto face_ratio = [&](const int dim, const int kf, const int jf,
-                                const int if_) {
-            const int io = dim == 0;
-            const int jo = dim == 1;
-            const int ko = dim == 2;
-            Real q =
-                0.5 *
-                (v(b, cv::Dcell(), kf, jf, if_) +
-                 v(b, cv::Dcell(), kf - ko, jf - jo, if_ - io)) *
-                (v(b, tele(), kf, jf, if_) - v(b, tele(), kf - ko, jf - jo, if_ - io)) /
-                coords.Dxc(dim + 1, kf, jf, if_);
-            if constexpr (anisotropic) {
-              q += AnisoFaceFlux(coords, v, b, dim, kf, jf, if_, ko, jo, io);
-            }
-            return parthenon::robust::ratio(
-                std::abs(q), 0.5 * flux_limiter *
-                                 (free_streaming(kf, jf, if_) +
-                                  free_streaming(kf - ko, jf - jo, if_ - io)));
-          };
+          const Real g1 = ratio(std::integral_constant<int, 0>(), d1);
           Real g2 = 0.0;
-          for (int dim = 0; dim < ndim; ++dim) {
-            const Real g =
-                std::max(face_ratio(dim, k, j, i),
-                         face_ratio(dim, k + (dim == 2), j + (dim == 1), i + (dim == 0)));
+          g2 += g1 * g1;
+          if (ndim > 1) {
+            const Real g = ratio(std::integral_constant<int, 1>(), d2);
+            g2 += g * g;
+          }
+          if (ndim > 2) {
+            const Real g = ratio(std::integral_constant<int, 2>(), d3);
             g2 += g * g;
           }
           // Bounded, so that it can be prolongated
-          v(b, cv::heat_flux_ratio(), k, j, i) =
+          pv(cv::heat_flux_ratio(), c) =
               std::min(std::sqrt(g2), parthenon::robust::LARGE<Real>());
         });
       });
@@ -449,14 +482,17 @@ TaskStatus StartElectronStep(MeshData<Real> *md) {
   const Real flux_limiter = pkg->Param<Real>("electron_flux_limiter");
   auto v = riot::MakePack<ccbulk::electron_temperature, cv::temp_tstep_criterion,
                           cv::heat_flux_ratio>(md);
-  RiotFlatLoop::four_d(
-      "GeneralizedOhm::StartElectronStep",
-      RiotFlatLoop::GetIndexSpace(IndexDomain::entire, v.GetNBlocks(), md),
-      KOKKOS_LAMBDA(const int b, const int k, const int j, const int i) {
-        v(b, cv::temp_tstep_criterion(), k, j, i) =
-            v(b, ccbulk::electron_temperature(), k, j, i);
-        // The unlimited conductivity
-        v(b, cv::heat_flux_ratio(), k, j, i) = 0.0;
+  using lt = RiotUtils::LoopType<>;
+  auto idx_space = lt::GetIndexSpace(IndexDomain::entire, 0, v.GetNBlocks(), md,
+                                     parthenon::TopologicalElement::CC);
+  RiotLoop::outer(
+      idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
+        auto pv = RiotLoop::make_pack_view(idx_range, v);
+        RiotLoop::inner(idx_range, [&](const auto c) {
+          pv(cv::temp_tstep_criterion(), c) = pv(ccbulk::electron_temperature(), c);
+          // The unlimited conductivity
+          pv(cv::heat_flux_ratio(), c) = 0.0;
+        });
       });
   if (flux_limiter > 0.0) {
     DispatchConductivity(pkg->Param<Conductivity>("electron_conductivity_model"),
@@ -464,9 +500,6 @@ TaskStatus StartElectronStep(MeshData<Real> *md) {
                            constexpr Conductivity model = decltype(model_t)::value;
                            constexpr bool anisotropic = model == Conductivity::Braginskii;
                            CellConduction<model>(md, 1.0);
-                           if constexpr (anisotropic) {
-                             SetAnisoCellFlux<ccbulk::electron_temperature>(md, md);
-                           }
                            HeatFluxRatio<anisotropic>(md, flux_limiter);
                          });
   }
@@ -481,69 +514,17 @@ TaskStatus SetNewtonCoefficient(MeshData<Real> *md) {
                          ->packages.Get("generalized_ohm")
                          ->Param<Real>("electron_conductivity_slope");
   auto v = riot::MakePack<ccbulk::electron_temperature, cv::Dcell, cv::dDcell_dT>(md);
-  RiotFlatLoop::four_d(
-      "GeneralizedOhm::SetNewtonCoefficient",
-      RiotFlatLoop::GetIndexSpace(IndexDomain::entire, v.GetNBlocks(), md),
-      KOKKOS_LAMBDA(const int b, const int k, const int j, const int i) {
-        v(b, cv::dDcell_dT(), k, j, i) = slope * v(b, cv::Dcell(), k, j, i) /
-                                         v(b, ccbulk::electron_temperature(), k, j, i);
-      });
-  return TaskStatus::complete;
-}
-
-//----------------------------------------------------------------------------------------
-//! \brief Add the anisotropic correction of T_e to the fluxes of delta of md_rhs. With
-//!        recompute, the correction flux is first set again from the T_e of md, since
-//!        the operator of the solve overwrites it.
-TaskStatus AddAnisoRHSFluxes(MeshData<Real> *md, MeshData<Real> *md_rhs,
-                             const bool recompute) {
-  if (recompute) SetAnisoCellFlux<ccbulk::electron_temperature>(md, md);
-  AddAnisoFluxes<cv::delta>(md, md_rhs);
-  return TaskStatus::complete;
-}
-
-//----------------------------------------------------------------------------------------
-//! \brief Add the Peltier heat flux of the thermoelectric coupling, dt q with q = -T_e p
-//!        and p = chi k_B beta . J (SetPeltierCellFlux, with the Ettingshausen part
-//!        nu B x J if the package has it), to the fluxes of delta of
-//!        md_rhs: -dt (V_L T_L p_L + V_R T_R p_R) / (2 A dx) on the face between cells L
-//!        and R, as the anisotropic correction (AnisoFaceFlux), whose divergence is the
-//!        adjoint of the cell gradient of the Seebeck EMF (SetSeebeckCellEMF). T_e is the
-//!        iterate, and J that of B^{n+1}. The flux is not in the Jacobian.
-TaskStatus AddPeltierFluxes(MeshData<Real> *md, MeshData<Real> *md_rhs, const Real dt) {
-  using TE = parthenon::TopologicalElement;
-  using parthenon::PDOpt;
-  using tele = ccbulk::electron_temperature;
-  const int ndim = md->GetMeshPointer()->ndim;
-  auto v = riot::MakePack<tele, cv::peltier>(md);
-  auto v_rhs = riot::MakePack<cv::delta>(md_rhs, std::vector<int>{},
-                                         std::set<PDOpt>{PDOpt::WithFluxes});
-  if (v.GetNBlocks() == 0) return TaskStatus::complete;
-  for (int dim = 0; dim < ndim; ++dim) {
-    const auto te = dim == 0 ? TE::F1 : (dim == 1 ? TE::F2 : TE::F3);
-    const int io = dim == 0;
-    const int jo = dim == 1;
-    const int ko = dim == 2;
-    using lt = RiotUtils::LoopType<LoopConstraint::NoGhost>;
-    auto idx_space =
-        lt::GetIndexSpace(IndexDomain::interior, 0, v_rhs.GetNBlocks(), md_rhs, te);
-    RiotLoop::outer(
-        idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
-          const auto &coords = v.GetCoordinates(b);
-          RiotLoop::inner(idx_range, [&](const int k, const int j, const int i) {
-            const Real area = coords.FaceArea(dim + 1, k, j, i);
-            const Real sum = coords.CellVolume(k, j, i) * v(b, tele(), k, j, i) *
-                                 v(b, cv::peltier(dim), k, j, i) +
-                             coords.CellVolume(k - ko, j - jo, i - io) *
-                                 v(b, tele(), k - ko, j - jo, i - io) *
-                                 v(b, cv::peltier(dim), k - ko, j - jo, i - io);
-            if (area > 0.0) {
-              v_rhs.flux(b, dim + 1, cv::delta(), k, j, i) -=
-                  dt * 0.5 * sum / (area * coords.Dxc(dim + 1, k, j, i));
-            }
-          });
+  using lt = RiotUtils::LoopType<>;
+  auto idx_space = lt::GetIndexSpace(IndexDomain::entire, 0, v.GetNBlocks(), md,
+                                     parthenon::TopologicalElement::CC);
+  RiotLoop::outer(
+      idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
+        auto pv = RiotLoop::make_pack_view(idx_range, v);
+        RiotLoop::inner(idx_range, [&](const auto c) {
+          pv(cv::dDcell_dT(), c) =
+              slope * pv(cv::Dcell(), c) / pv(ccbulk::electron_temperature(), c);
         });
-  }
+      });
   return TaskStatus::complete;
 }
 
@@ -552,12 +533,15 @@ TaskStatus AddPeltierFluxes(MeshData<Real> *md, MeshData<Real> *md_rhs, const Re
 //!        temperature_old
 TaskStatus StoreTemperature(MeshData<Real> *md) {
   auto v = riot::MakePack<ccbulk::electron_temperature, cv::temperature_old>(md);
-  RiotFlatLoop::four_d(
-      "GeneralizedOhm::StoreTemperature",
-      RiotFlatLoop::GetIndexSpace(IndexDomain::entire, v.GetNBlocks(), md),
-      KOKKOS_LAMBDA(const int b, const int k, const int j, const int i) {
-        v(b, cv::temperature_old(), k, j, i) =
-            v(b, ccbulk::electron_temperature(), k, j, i);
+  using lt = RiotUtils::LoopType<>;
+  auto idx_space = lt::GetIndexSpace(IndexDomain::entire, 0, v.GetNBlocks(), md,
+                                     parthenon::TopologicalElement::CC);
+  RiotLoop::outer(
+      idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
+        auto pv = RiotLoop::make_pack_view(idx_range, v);
+        RiotLoop::inner(idx_range, [&](const auto c) {
+          pv(cv::temperature_old(), c) = pv(ccbulk::electron_temperature(), c);
+        });
       });
   return TaskStatus::complete;
 }
@@ -589,29 +573,31 @@ void LocalTerms(MeshData<Real> *md, MeshData<Real> *md_out, MeshData<Real> *md_r
         const int nmat = v.GetSize(b, ccmat::rho());
         std::array<int, MAX_MATERIALS> eos_map;
         RiotEOS::FillEosMap<ccmat::rho>(v, b, nmat, eos_from_matid, nphase, eos_map);
-
-        RiotLoop::inner(idx_range, [&](const int k, const int j, const int i) {
-          const Real tele = v(b, ccbulk::electron_temperature(), k, j, i);
-          const Real tele_old = v(b, cv::temperature_old(), k, j, i);
-          Real rhocve_sum = 0.0;
-          Real de_sum = 0.0;
-          RiotEOS::LambdaIndexerMulti<decltype(v)> lambda(v, b, k, j, i);
-          for (int m = 0; m < nmat; ++m) {
-            auto &eose = electron_eos(eos_map[m]);
-            const Real rhom = v(b, cm::rho(m), k, j, i);
-            const Real fvm = v(b, ccmat::volume_fraction(m), k, j, i);
-            rhocve_sum += rhom * fvm *
-                          eose.SpecificHeatFromDensityTemperature(rhom, tele, lambda[m]);
+        auto tele = RiotLoop::make_var_view(idx_range, v, ccbulk::electron_temperature());
+        auto tele_old = RiotLoop::make_var_view(idx_range, v, cv::temperature_old());
+        auto diag = RiotLoop::make_var_view(idx_range, v_out, cv::diag_loc());
+        auto res = RiotLoop::make_var_view(idx_range, v_rhs, cv::delta());
+        for (int m = 0; m < nmat; ++m) {
+          auto &eose = electron_eos(eos_map[m]);
+          auto pv_m = RiotLoop::make_sparse_pack_view(idx_range, v, m);
+          RiotLoop::inner(idx_range, [&](const auto c) {
+            RiotEOS::LambdaIndexerSingle lambda(pv_m, c);
+            const Real rhom = pv_m(cm::rho(), c);
+            const Real fvm = pv_m(ccmat::volume_fraction(), c);
+            const Real t = tele(c);
+            const Real rhocve =
+                rhom * fvm * eose.SpecificHeatFromDensityTemperature(rhom, t, lambda);
+            diag(c) = (m == 0) ? rhocve : diag(c) + rhocve;
             if constexpr (residual) {
-              de_sum +=
+              const Real de =
                   rhom * fvm *
-                  (eose.InternalEnergyFromDensityTemperature(rhom, tele, lambda[m]) -
-                   eose.InternalEnergyFromDensityTemperature(rhom, tele_old, lambda[m]));
+                  (eose.InternalEnergyFromDensityTemperature(rhom, t, lambda) -
+                   eose.InternalEnergyFromDensityTemperature(rhom, tele_old(c), lambda));
+              res(c) = (m == 0) ? de : res(c) + de;
             }
-          }
-          v_out(b, cv::diag_loc(), k, j, i) = rhocve_sum;
-          if constexpr (residual) v_rhs(b, cv::delta(), k, j, i) = de_sum;
-        });
+          });
+          idx_range.TeamBarrier();
+        }
       });
 }
 
@@ -623,7 +609,7 @@ TaskStatus SetLocal(MeshData<Real> *md, MeshData<Real> *md_out, MeshData<Real> *
 //----------------------------------------------------------------------------------------
 //! \brief righi_leduc = dt kappa_wedge bhat of the current state in the cells of md, the
 //!        entire domain, and on the edges (SetRighiLeducEdges), for the Righi-Leduc heat
-//!        flux (AddRighiLeducFluxes)
+//!        flux (SetConductionFluxes)
 TaskStatus SetRighiLeducCoefficient(MeshData<Real> *md, const Real dt) {
   BraginskiiCellConduction<false, true>(md, dt);
   return SetRighiLeducEdges(md);
@@ -671,7 +657,7 @@ TaskStatus Completion(std::shared_ptr<reduce_t> l1, std::shared_ptr<int> passes,
   auto &pkg = pmesh->packages.Get("generalized_ohm");
   const int max_iterations = pkg->Param<int>("electron_conduction_iterations");
   const Real tolerance = pkg->Param<Real>("electron_conduction_tolerance");
-  const Real change = l1->val[0] / std::max(l1->val[1], std::numeric_limits<Real>::min());
+  const Real change = parthenon::robust::ratio(l1->val[0], l1->val[1]);
   const bool converged = change < tolerance;
   *passes += 1;
   if (partition == 0) {
@@ -711,22 +697,28 @@ TaskStatus UpdateStateFromFluxes(MeshData<Real> *md_base, MeshData<Real> *md_rhs
   auto v_base =
       riot::MakePack<ccbulk::electron_temperature, ccbulk::total_material_energy,
                      ccbulk::electron_internal_energy, cv::temp_tstep_criterion>(md_base);
-  RiotFlatLoop::four_d(
-      "GeneralizedOhm::UpdateStateFromConductionFluxes",
-      RiotFlatLoop::GetIndexSpace(IndexDomain::interior, v.GetNBlocks(), md_rhs),
-      KOKKOS_LAMBDA(const int b, const int k, const int j, const int i) {
-        const Real dE = -v(b, cv::delta(), k, j, i);
-        v_base(b, ccbulk::electron_internal_energy(), k, j, i) += dE;
-        v_base(b, ccbulk::total_material_energy(), k, j, i) += dE;
-        // The ~logarithmic change of T_e, as in the ionization conduction
-        const Real tele = v_base(b, ccbulk::electron_temperature(), k, j, i);
-        const Real tele_old = v_base(b, cv::temp_tstep_criterion(), k, j, i);
-        const Real Tscale = std::max(tele, tele_old);
-        const Real del = Tscale > T_scale_floor
-                             ? std::abs(tele - tele_old) /
-                                   ((Tscale + T_scale_floor) * fractional_change_scale)
-                             : 0.0;
-        v_base(b, cv::temp_tstep_criterion(), k, j, i) = std::min(del, 2.0) / dt;
+  // Only the interior, whose ghosts the boundary exchange then fills
+  using lt = RiotUtils::LoopType<LoopConstraint::NoGhost>;
+  auto idx_space = lt::GetIndexSpace(IndexDomain::interior, 0, v.GetNBlocks(), md_rhs,
+                                     parthenon::TopologicalElement::CC);
+  RiotLoop::outer(
+      idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
+        auto pv = RiotLoop::make_pack_view(idx_range, v_base);
+        auto div = RiotLoop::make_var_view(idx_range, v, cv::delta());
+        RiotLoop::inner(idx_range, [&](const auto c) {
+          const Real dE = -div(c);
+          pv(ccbulk::electron_internal_energy(), c) += dE;
+          pv(ccbulk::total_material_energy(), c) += dE;
+          // The ~logarithmic change of T_e, as in the ionization conduction
+          const Real tele = pv(ccbulk::electron_temperature(), c);
+          const Real tele_old = pv(cv::temp_tstep_criterion(), c);
+          const Real Tscale = std::max(tele, tele_old);
+          const Real del = Tscale > T_scale_floor
+                               ? std::abs(tele - tele_old) /
+                                     ((Tscale + T_scale_floor) * fractional_change_scale)
+                               : 0.0;
+          pv(cv::temp_tstep_criterion(), c) = std::min(del, 2.0) / dt;
+        });
       });
   return TaskStatus::complete;
 }
@@ -770,8 +762,9 @@ bool InitializeElectronConduction(StateDescriptor *pkg, ParameterInput *pin) {
       "Electron conductivity: constant, the power law kappa_0 (T_e / T_0)^n, the "
       "Spitzer-Harm conductivity times kappa_0, or the Braginskii conductivity "
       "tensor of a magnetized plasma times kappa_0");
-  params.Add("electron_conductivity_model", ConductivityFromString(model));
-  const bool anisotropic = model == "braginskii";
+  const Conductivity conductivity = ConductivityFromString(model);
+  params.Add("electron_conductivity_model", conductivity);
+  const bool anisotropic = conductivity == Conductivity::Braginskii;
   PARTHENON_REQUIRE_THROWS(!anisotropic || pin->GetOrAddBoolean("physics", "mhd", false),
                            "The braginskii electron conductivity needs physics/mhd = "
                            "true");
@@ -793,7 +786,9 @@ bool InitializeElectronConduction(StateDescriptor *pkg, ParameterInput *pin) {
   // The exponent s of the conductivity in T_e for the Newton Jacobian, d kappa / d T_e =
   // s kappa / T_e (5/2 for Spitzer, neglecting the Coulomb logarithm and the ionization).
   // The braginskii model sets the derivative itself.
-  const Real slope = model == "constant" ? 0.0 : model == "power_law" ? exponent : 2.5;
+  const Real slope = (conductivity == Conductivity::Constant)   ? 0.0
+                     : (conductivity == Conductivity::PowerLaw) ? exponent
+                                                                : 2.5;
   params.Add("electron_conductivity_slope", slope);
 
   const int iterations = pin->GetOrAddInteger(
@@ -863,12 +858,11 @@ bool InitializeElectronConduction(StateDescriptor *pkg, ParameterInput *pin) {
                              std::vector<int>{6});
     m_tensor.RegisterRefinementOps<ProlongateSharedLinear, RestrictAverage>();
     pkg->AddField<cv::Daniso>(m_tensor);
-    auto m_aniso = Metadata({Metadata::Derived, Metadata::OneCopy, Metadata::Cell,
-                             Metadata::Vector, OperatorSplit},
-                            std::vector<int>{3});
-    pkg->AddField<cv::aniso_flux>(m_aniso);
     if (righi_leduc) {
-      pkg->AddField<cv::righi_leduc>(m_aniso);
+      pkg->AddField<cv::righi_leduc>(
+          Metadata({Metadata::Derived, Metadata::OneCopy, Metadata::Cell,
+                    Metadata::Vector, OperatorSplit},
+                   std::vector<int>{3}));
       // The Righi-Leduc velocity, whose edge fluxes hold the edge w
       pkg->AddField<cv::righi_leduc_velocity>(
           Metadata({Metadata::Face, Metadata::Derived, Metadata::OneCopy,
@@ -1020,10 +1014,19 @@ parthenon::TaskCollection ElectronConductionStep(Mesh *pmesh, parthenon::SimTime
                                        cv::delta::name()};
   if (newton || anisotropic) solver_vars.push_back(cv::Dcell::name());
   if (newton) solver_vars.push_back(cv::dDcell_dT::name());
-  if (anisotropic) {
-    solver_vars.insert(solver_vars.end(), {cv::Daniso::name(), cv::aniso_flux::name()});
-  }
+  if (anisotropic) solver_vars.push_back(cv::Daniso::name());
   if (thermoelectric) solver_vars.push_back(cv::peltier::name());
+
+  // The heat fluxes of the residual, of the T_e of the iterate
+  namespace co = ConductionOperators;
+  co::fluxes_t rhs_fluxes = nullptr;
+  DispatchFlags(
+      [&](auto a, auto p, auto r) {
+        rhs_fluxes = co::SetConductionFluxes<ccbulk::electron_temperature, false,
+                                             decltype(a)::value, decltype(p)::value,
+                                             decltype(r)::value>;
+      },
+      anisotropic, thermoelectric, righi_leduc);
 
   const int num_partitions = pmesh->DefaultNumPartitions();
   parthenon::TaskRegion &tr = tc.AddRegion(num_partitions);
@@ -1033,9 +1036,6 @@ parthenon::TaskCollection ElectronConductionStep(Mesh *pmesh, parthenon::SimTime
     auto &md = pmesh->mesh_data.Add(base_container, md_base, solver_vars);
     auto &md_u = pmesh->mesh_data.Add(u_container, md, {cv::delta::name()});
     auto &md_rhs = pmesh->mesh_data.Add(rhs_container, md, {cv::delta::name()});
-    // The solver base container on the multigrid levels, which setup fills with the
-    // restricted coefficients
-    RiotUtils::AddMultigridSolverContainers(pmesh, i, base_container, solver_vars);
 
     // Without the field step the step of the generalized Ohm's law starts here
     auto start = implicit ? none : AddStartElectronStepTasks(tl, none, md_base);
@@ -1066,21 +1066,10 @@ parthenon::TaskCollection ElectronConductionStep(Mesh *pmesh, parthenon::SimTime
           l1.get());
       auto coef = itl.AddTask(reset, CalculateConduction, md_base.get(), md.get(), dt);
       auto local = itl.AddTask(reset, SetLocal, md_base.get(), md.get(), md_rhs.get());
-      auto flux = itl.AddTask(
-          coef,
-          Ionization::CalculateRHSFluxes<ccbulk::electron_temperature, cv::D, cv::delta>,
-          md, md_rhs);
-      if (anisotropic) {
-        flux = itl.AddTask(flux, AddAnisoRHSFluxes, md.get(), md_rhs.get(), false);
-      }
-      if (thermoelectric) {
-        flux = itl.AddTask(flux, AddPeltierFluxes, md.get(), md_rhs.get(), dt);
-      }
-      if (righi_leduc) {
-        flux = itl.AddTask(flux, AddRighiLeducFluxes, md_base.get(), md_rhs.get());
-      }
-      auto rhs =
-          Ionization::AddFluxContribution<cv::delta>(itl, flux | local, md, md_rhs);
+      auto flux = itl.AddTask(coef, rhs_fluxes, md.get(), md.get(), md_rhs.get(),
+                              md_base.get(), dt);
+      auto rhs = co::AddConductionDivergence<co::DivergenceInit::add>(itl, flux | local,
+                                                                      md, md, md_rhs);
       // The braginskii model sets the derivative of Dcell with Dcell
       if (newton && !anisotropic) {
         rhs = rhs | itl.AddTask(coef, SetNewtonCoefficient, md_base.get());
@@ -1103,23 +1092,10 @@ parthenon::TaskCollection ElectronConductionStep(Mesh *pmesh, parthenon::SimTime
     // Update the energies by the divergence of the heat flux of the final iterate, with
     // the coefficients of the last iteration, so the step conserves energy whatever the
     // tolerances
-    auto flux = tl.AddTask(
-        iterate,
-        Ionization::CalculateRHSFluxes<ccbulk::electron_temperature, cv::D, cv::delta>,
-        md, md_rhs);
-    if (anisotropic) {
-      flux = tl.AddTask(flux, AddAnisoRHSFluxes, md.get(), md_rhs.get(), true);
-    }
-    if (thermoelectric) {
-      flux = tl.AddTask(flux, AddPeltierFluxes, md.get(), md_rhs.get(), dt);
-    }
-    if (righi_leduc) {
-      flux = tl.AddTask(flux, AddRighiLeducFluxes, md_base.get(), md_rhs.get());
-    }
-    auto zero = tl.AddTask(
-        flux, parthenon::solvers::utils::SetToZero<parthenon::TypeList<cv::delta>>,
-        md_rhs);
-    auto div = Ionization::AddFluxContribution<cv::delta>(tl, zero, md, md_rhs);
+    auto flux = tl.AddTask(iterate, rhs_fluxes, md.get(), md.get(), md_rhs.get(),
+                           md_base.get(), dt);
+    auto div =
+        co::AddConductionDivergence<co::DivergenceInit::zero>(tl, flux, md, md, md_rhs);
     auto update = tl.AddTask(div, UpdateStateFromFluxes, md_base.get(), md_rhs.get(), dt);
     RiotUtils::AddOperatorSplitFinalizeTasks(tl, update, md_base);
   }

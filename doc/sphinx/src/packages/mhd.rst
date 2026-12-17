@@ -91,18 +91,15 @@ Generalized Ohm's law
 ---------------------
 
 ``physics/generalized_ohm = true`` enables the generalized Ohm's law package.
-It has two parts: Ohmic resistivity (``resistivity``, on by default, which
-needs ``physics/mhd = true``) and a nonlinear electron conduction step
-(``electron_conduction``, off by default, which needs ``physics/ionization =
-true``; see :ref:`sec:gol-conduction` below). Either may be turned off, so the
-conduction step can also run on a hydro problem without a field. Resistivity
-works through the magnetic
-diffusivity :math:`D_\eta > 0` (length\ :sup:`2`/time) set by ``eta`` of the
-``<generalized_ohm>`` block. It is built from the Gaussian resistivity
-:math:`\eta` (s) as :math:`D_\eta = c^2\eta/4\pi`. Ohm's law
-:math:`\vec{E}_\mathrm{HL} = (\eta/4\pi)\vec{J}_\mathrm{HL}` becomes
-:math:`\vec{\mathcal{E}} = D_\eta\vec{J}` with the factors of :math:`c` in
-:math:`\vec{\mathcal{E}}` and :math:`\vec{J}` above, so the constant is absorbed,
+It has two parts, either of which may be turned off: Ohmic resistivity
+(``resistivity``, on by default, which needs ``physics/mhd = true``) and a
+nonlinear electron conduction step (``electron_conduction``, off by default,
+which needs ``physics/ionization = true``; see :ref:`sec:gol-conduction`), so
+the conduction step can also run on a hydro problem without a field.
+
+Resistivity works through the magnetic diffusivity :math:`D_\eta > 0`
+(length\ :sup:`2`/time), built from the Gaussian resistivity :math:`\eta` (s)
+as :math:`D_\eta = c^2\eta/4\pi`, so that the factors of :math:`c` are absorbed
 and all of the parameters and fields below hold :math:`D_\eta`,
 
 .. math::
@@ -110,165 +107,103 @@ and all of the parameters and fields below hold :math:`D_\eta`,
      \frac{\partial \vec{B}}{\partial t} + \nabla\!\times\!\left(\vec{\mathcal{E}}
        + D_\eta\vec{J}\right) = \vec{0}, \qquad \vec{J} = \nabla\!\times\!\vec{B}.
 
-The current :math:`\vec{J}` lives on the cell edges, as the circulation of the
-face field around each edge divided by the area it encloses, so the resistive
-EMF :math:`D_\eta\vec{J}` goes through the same constrained transport update
-and flux correction as the ideal EMF, and :math:`\nabla\!\cdot\!\vec{B}` stays at
-round-off. The total energy includes :math:`\tfrac{1}{2}B^2`, and its flux
-gains the resistive Poynting flux :math:`D_\eta\vec{J}\times\vec{B}`, so the
-total energy is conserved and the magnetic energy lost in each cell is
-deposited there as the Ohmic heating :math:`D_\eta J^2`. On each face the
-flux is built from the mean resistive EMF of the edges bounding the face and
-the mean cell-centered field of the two cells, as in Athena++. With
-``physics/ionization = true`` the heating goes to the electron internal
-energy and the ion energy is unchanged; otherwise it goes to the bulk
-internal energy. ``mode`` chooses the time integration:
+The current lives on the cell edges, so the resistive EMF goes through the same
+constrained transport update and flux correction as the ideal EMF and
+:math:`\nabla\!\cdot\!\vec{B}` stays at round-off. The total energy flux gains
+the Poynting flux :math:`D_\eta\vec{J}\times\vec{B}`, so the total energy is
+conserved and the magnetic energy lost is deposited as the Ohmic heating
+:math:`D_\eta J^2`: in the electrons with ``physics/ionization = true``,
+otherwise in the bulk internal energy. ``mode`` chooses the time integration:
 
 - ``explicit`` (default) adds :math:`D_\eta\vec{J}` to the edge EMFs in each
   stage of the integrator. The time step is limited to
-  :math:`\mathrm{cfl}/\sum_d 2D_\eta/\Delta x_d^2` in each cell, with the cell
-  :math:`D_\eta` and the hydro ``cfl`` (the package's time step
-  estimate), as well as by the fast speed. The Poynting flux is added to the
-  hydro energy fluxes in the same stage.
-- ``implicit`` takes an operator-split backward Euler step after each
-  hydro step, with no resistive time step limit. It solves
+  :math:`\mathrm{cfl}/\sum_d 2D_\eta/\Delta x_d^2`, with the hydro ``cfl``.
+- ``implicit`` takes an operator-split backward Euler step after each hydro
+  step, with no resistive time step limit, solving
 
   .. math::
 
        \left[\mathsf{I} + \Delta t\left(\nabla\!\times D_\eta\nabla\!\times
          - \nabla D_\eta\nabla\!\cdot\right)\right]\vec{B}^* = \vec{B}^n
 
-  for the face field :math:`\vec{B}^*` (``ffbulk::resistive_bfield``), then sets the
-  edge EMF to :math:`D_\eta\nabla\!\times\!\vec{B}^*` and updates
-  :math:`\vec{B}^{n+1} = \vec{B}^n - \Delta t\,\nabla\!\times\!(D_\eta\nabla\!\times\!\vec{B}^*)`
-  by constrained transport, and the total energy with the Poynting flux
-  :math:`D_\eta\vec{J}^*\times\vec{B}^*`. The grad-div term vanishes for a divergence-free
-  field and makes the operator :math:`\mathsf{I} - D_\eta\Delta t\nabla^2` for
-  constant :math:`D_\eta`, which multigrid handles well (this regularized
-  system, including a spatially varying :math:`D_\eta`, follows Graves et al.,
-  *J. Comput. Phys.* **227**, 4797, 2008). Because the final update
-  is constrained transport, :math:`\nabla\!\cdot\!\vec{B}` stays at round-off
-  whatever the solver tolerance. The solver is BiCGSTAB preconditioned by
-  geometric multigrid, so ``parthenon/mesh/multigrid = true`` is required. Its
-  options (``max_iterations``, ``residual_tolerance``, the multigrid
-  smoother, ...) go in the ``<generalized_ohm/solver_params>`` block. With
-  mesh refinement, ``parthenon/mesh/base_block_coarsenings = 1`` lets
-  multigrid coarsen below the root grid and reduces the iteration count.
+  for the face field :math:`\vec{B}^*` (``ffbulk::resistive_bfield``) and
+  updating :math:`\vec{B}` by constrained transport with the EMF
+  :math:`D_\eta\nabla\!\times\!\vec{B}^*`, so :math:`\nabla\!\cdot\!\vec{B}`
+  stays at round-off whatever the solver tolerance. The grad-div term, which
+  vanishes for a divergence-free field, regularizes the operator (Graves et
+  al., *J. Comput. Phys.* **227**, 4797, 2008). The solver is BiCGSTAB
+  preconditioned by geometric multigrid, so ``parthenon/mesh/multigrid =
+  true`` is required; its options go in the ``<generalized_ohm/solver_params>``
+  block. With mesh refinement, ``parthenon/mesh/base_block_coarsenings = 1``
+  reduces the iteration count.
 
-Both modes work in cylindrical coordinates, where the faces on the axis have
-zero area and are left unchanged. The solve uses the mesh boundary conditions
-of ``ffbulk::bfield``. A zero-gradient copy of :math:`B_\phi` at a radial
-boundary would leave the current :math:`J_z = B_\phi/r` on the boundary
-edges, which drives a Poynting flux into the domain and makes round-off
-:math:`B_\phi` grow when :math:`D_\eta` is large there. The package
-therefore holds :math:`rB_\phi` constant in the ghosts of a cylindrical
-``outflow`` boundary in :math:`r` (current-free outflow).
+Both modes work in cylindrical coordinates, where the faces on the axis are
+left unchanged. The solve uses the boundary conditions of ``ffbulk::bfield``,
+except that a cylindrical ``outflow`` boundary in :math:`r` holds
+:math:`rB_\phi` constant in the ghosts (current-free outflow).
 
 Resistivity Models
 ~~~~~~~~~~~~~~~~~~
 
-``model`` sets :math:`D_\eta` in each cell from the state,
-before each use (every stage in explicit mode, once per step in implicit
-mode). All models are clamped to [``eta_min``, ``eta_max``];
-``eta_max`` plays the role of a vacuum diffusivity.
+``model`` sets :math:`D_\eta` in each cell from the state, clamped to
+[``eta_min``, ``eta_max``]; ``eta_max`` plays the role of a vacuum diffusivity.
+On the edges :math:`D_\eta` is the volume weighted harmonic mean of the cells
+around the edge, and on the faces the mean of the two cells.
 
 - ``constant`` (default): :math:`D_\eta` = ``eta``.
 - ``power_law``: :math:`D_\eta = D_{\eta,0}\,(\rho/\rho_0)^{-\alpha}`, with
   :math:`D_{\eta,0}` = ``eta``, :math:`\rho_0` = ``rho0`` and
-  :math:`\alpha` = ``exponent`` (both required), from the bulk
-  density.
-- ``spitzer``: ``eta`` times the magnetic diffusivity of the Spitzer
-  resistivity perpendicular to :math:`\vec{B}`, in cgs units (cm\ :sup:`2`/s),
-  for each material :math:`m`,
+  :math:`\alpha` = ``exponent`` (both required), from the bulk density.
+- ``spitzer``: ``eta`` times the Spitzer magnetic diffusivity in cgs units,
+  for each material :math:`m`
 
   .. math::
 
        \frac{1}{D_{\eta,m}} = \frac{4\pi}{c^2}\,\frac{n_e e^2\tau_e}{m_e}
          = \frac{4\pi}{c^2}\,\frac{3\,(k T_e)^{3/2}}{4\sqrt{2\pi m_e}\,Z e^2\ln\Lambda},
 
-  which is :math:`D_{\eta,m} = c^2\eta_m/4\pi` for the resistivity
-  :math:`\eta_m = 1.03\times10^{-2}\,Z\ln\Lambda\,T_\mathrm{eV}^{-3/2}`
-  Ω cm of the NRL formulary. Converting Ω cm to s (dividing by
-  :math:`8.988\times10^{11}`) gives
-  :math:`D_{\eta,m}\,[\mathrm{cm^2/s}] \approx 7.96\times10^{7}\,\eta_m\,[\Omega\,\mathrm{cm}]`. It needs
-  ``physics/ionization = true``, which supplies :math:`T_e` and the charge
-  state :math:`Z` of each material, and uses the ionization package's
-  ``coulomb_logarithm`` choice, ``zbar_floor`` and
-  ``ion_number_density_floor`` (Chapter :ref:`chap:ionization`). Materials in
-  a mixed cell add as parallel conductors,
-  :math:`1/D_\eta = \sum_m f_m/D_{\eta,m}` (the conductivities
-  :math:`1/\eta_m` differ from :math:`1/D_{\eta,m}` by a constant) with :math:`f_m` the volume fractions,
-  and ``eta`` multiplies the result. Cold or empty regions have
-  :math:`D_\eta\to\infty`, so set a finite ``eta_max``: with the default
-  the explicit time step underflows to zero there.
-- ``braginskii``: the tensor diffusivity of a magnetized plasma, with
-  :math:`D_\parallel` along :math:`\hat{b} = \vec{B}/|\vec{B}|` and
-  :math:`D_\perp` across it,
+  added over the materials of a mixed cell as parallel conductors,
+  :math:`1/D_\eta = \sum_m f_m/D_{\eta,m}` with :math:`f_m` the volume
+  fractions. It needs ``physics/ionization = true``, and uses its
+  ``coulomb_logarithm``, ``zbar_floor`` and ``ion_number_density_floor``
+  (Chapter :ref:`chap:ionization`). Cold or empty regions have
+  :math:`D_\eta\to\infty`, so set a finite ``eta_max``.
+- ``braginskii``: the tensor diffusivity of a magnetized plasma,
 
   .. math::
 
        \vec{\mathcal{E}}_\eta = D_\parallel\vec{J}
-         + (D_\perp - D_\parallel)(\mathsf{I} - \hat{b}\hat{b})\cdot\vec{J}.
+         + (D_\perp - D_\parallel)(\mathsf{I} - \hat{b}\hat{b})\cdot\vec{J},
 
-  Each is ``eta`` times the ``spitzer`` diffusivity above (with the same
-  mixing of materials) scaled by the dimensionless resistivities
-  :math:`\alpha_\parallel(Z)` and :math:`\alpha_\perp(Z, x_e)` of Davies
-  et al., *Phys. Plasmas* **28**, 012305 (2021), with the Hall parameter
-  :math:`x_e = \omega_{ce}\tau_e` of the cell field. :math:`D_\perp` rises
-  from :math:`D_\parallel` at :math:`x_e = 0` (about half the ``spitzer``
-  value for :math:`Z = 1`) to the ``spitzer`` value for :math:`x_e\gg1`. The
-  cross-field (wedge) term is left out. ``ccbulk::Deta`` holds
-  :math:`D_\parallel`, which is treated as above, and
-  ``ccbulk::Deta_aniso`` the positive semi-definite correction
-  :math:`\mathsf{W} = (D_\perp - D_\parallel)(\mathsf{I} - \hat{b}\hat{b})`.
-  The current is averaged from the edges to the cells, multiplied by
-  :math:`\mathsf{W}` there and averaged back to the edges with the adjoint
-  weights, so the correction to the EMF only removes energy, its heating
-  :math:`\vec{J}\cdot\mathsf{W}\vec{J}` is deposited with the Poynting flux
-  like the isotropic part, and :math:`\nabla\!\cdot\!\vec{B}` stays at
-  round-off. In the implicit step the correction enters the operator on every
-  grid, the multigrid levels included, with :math:`\mathsf{W}` restricted to
-  them and its exact Jacobi diagonal on a uniform grid; only levels whose
-  blocks are a single cell wide keep the isotropic operator, since the cell
-  current reads two ghost layers. A broad spectrum of modes then takes fewer
-  iterations than an isotropic run at :math:`D_\perp`, flat in resolution. The explicit time step uses :math:`D_\perp`. The model needs
+  with :math:`\hat{b} = \vec{B}/|\vec{B}|` and each diffusivity ``eta``
+  times the ``spitzer`` one scaled by the resistivities
+  :math:`\alpha_\parallel(Z)` and :math:`\alpha_\perp(Z, x_e)` of Davies et
+  al., *Phys. Plasmas* **28**, 012305 (2021), at the Hall parameter
+  :math:`x_e = \omega_{ce}\tau_e`. The cross-field (wedge) term is left out.
+  The correction :math:`\mathsf{W} = (D_\perp - D_\parallel)(\mathsf{I} -
+  \hat{b}\hat{b})` acts on the cell current, so it only removes energy and
+  :math:`\nabla\!\cdot\!\vec{B}` stays at round-off. In the implicit step it is
+  part of the operator on every multigrid level whose blocks are wider than one
+  cell. The explicit time step uses :math:`D_\perp`. It needs
   ``physics/ionization = true`` and ``parthenon/mesh/nghost`` of at least 2.
-
-The curl-curl term needs :math:`D_\eta` on the edges, where the current lives.
-The edge value is the control-volume weighted harmonic mean of the (up to
-four) cells around the edge, :math:`D_{\eta,e} = V_e / \sum_c (V_{c,e}/D_{\eta,c})`.
-A current along the edge crosses these cells in parallel, so their
-conductances add, a low-:math:`D_\eta` conductor is not swamped by a
-neighbouring vacuum cell, and a piecewise linear steady state across a layer
-interface on an edge is exact. The grad-div term uses the mean of the two
-cells on each face. In the implicit step both are coefficients of the solve
-and are restricted to the multigrid levels. Strong contrasts raise the solver
-iteration count only mildly: across two layers with a :math:`D_\eta` contrast of
-:math:`10^6` and :math:`D_\eta\Delta t\,\lambda_\mathrm{max}\sim5\times10^7`,
-BiCGSTAB takes about 10 iterations to a tolerance of :math:`10^{-12}`.
 
 .. _`sec:gol-conduction`:
 
 Electron Conduction
 ~~~~~~~~~~~~~~~~~~~
 
-``electron_conduction = true`` adds an operator-split backward-Euler step for
+``electron_conduction = true`` adds an operator-split backward Euler step for
 the electron temperature after the resistive step,
 
 .. math::
 
      E_e(T_e^{n+1}) - E_e^n = \Delta t\,\nabla\!\cdot\!\left(\kappa(T_e^{n+1})\nabla T_e^{n+1}\right),
 
-with :math:`E_e` the electron internal energy of the ionization package
-(Chapter :ref:`chap:ionization`), which supplies :math:`T_e` and the electron
-heat capacity. It replaces ``ionization/electron_thermal_conduction``, the
-linearized step with :math:`\kappa` and :math:`c_v` frozen at :math:`T^n`;
-enabling both is an error. Ion conduction stays in the ionization package.
-With a conductivity that rises steeply with :math:`T_e`, such as Spitzer–Härm,
-a linearized step much longer than the explicit diffusion time lags a heat
-front, which advances into cold material only at its cold conductivity. This
-step instead solves the equation above fully nonlinearly, by up to
-``electron_conduction_iterations`` iterations of the linear solve
+with :math:`E_e` and :math:`T_e` of the ionization package (Chapter
+:ref:`chap:ionization`). It replaces ``ionization/electron_thermal_conduction``,
+the step linearized at :math:`T^n`; enabling both is an error. Ion conduction
+stays in the ionization package. The equation is solved fully nonlinearly by up
+to ``electron_conduction_iterations`` iterations of
 
 .. math::
 
@@ -276,205 +211,100 @@ step instead solves the equation above fully nonlinearly, by up to
        = E_e^n - E_e(T^k) + \Delta t\,\nabla\!\cdot\!\left(\kappa(T^k)\nabla T^k\right),
      \qquad T^{k+1} = T^k + \delta,
 
-with the coefficients refreshed at each iterate (a lagged-coefficient
-Jacobian, without the :math:`\partial\kappa/\partial T` terms, so convergence
-is linear). An update that would lower :math:`T_e` by more than 90% is applied
-as :math:`T_e\,e^{\delta/T_e}`, which keeps it positive. The iterations stop
-when :math:`\sum|\delta|/\sum T_e` over the mesh falls below
-``electron_conduction_tolerance``; otherwise the step continues from the last
-iterate with a warning. The energies are then updated by the divergence of
-the heat flux at the final iterate, not by :math:`\rho c_v\delta`, so the step
-conserves energy to round-off whether or not it converged. One iteration
-is the linearized step of the ionization package. The solver is BiCGSTAB
-preconditioned by geometric multigrid (``parthenon/mesh/multigrid = true`` is
-required), with its options in the ``<generalized_ohm/conduction_solver_params>``
-block.
+with, if ``electron_conduction_newton`` (default ``true``), the derivative
+:math:`\partial\kappa/\partial T_e = s\,\kappa/T_e` of the face conductivity
+added to the Jacobian (:math:`s` the exponent of the model in :math:`T_e`;
+the multigrid preconditioner keeps the lagged-coefficient operator), and
+otherwise the lagged-coefficient (Picard) Jacobian. An update that would lower
+:math:`T_e` by more than 90% is applied as :math:`T_e\,e^{\delta/T_e}`. The
+iterations stop when :math:`\sum|\delta|/\sum T_e` falls below
+``electron_conduction_tolerance``, otherwise the step continues with a
+warning. The energies are updated by the divergence of the heat flux at the
+final iterate, so the step conserves energy to round-off whether or not it
+converged. The solver is BiCGSTAB preconditioned by geometric multigrid
+(``parthenon/mesh/multigrid = true`` is required), with its options in the
+``<generalized_ohm/conduction_solver_params>`` block.
 
-``electron_conductivity_model`` sets :math:`\kappa` in each cell:
+``electron_conductivity_model`` sets :math:`\kappa` in each cell, and the face
+conductivity is the mean of the two cells:
 
 - ``spitzer`` (default): ``electron_conductivity`` times the Spitzer–Härm
-  conductivity of the ionization package, with its ``coulomb_logarithm``,
-  ``zbar_floor`` and ``ion_number_density_floor``. The materials of a mixed
-  cell add with their volume fractions (the arithmetic mean).
-- ``constant``: :math:`\kappa` = ``electron_conductivity``.
+  conductivity of the ionization package (:math:`s = 5/2`), the materials of a
+  mixed cell added with their volume fractions.
+- ``constant``: :math:`\kappa` = ``electron_conductivity`` (:math:`s = 0`).
 - ``power_law``: :math:`\kappa = \kappa_0\,(T_e/T_0)^n`, with :math:`\kappa_0`
   = ``electron_conductivity``, :math:`T_0` =
   ``electron_conductivity_temperature`` and :math:`n` =
-  ``electron_conductivity_exponent``.
-- ``braginskii``: the conductivity tensor of a magnetized plasma,
-  :math:`\kappa = \kappa_\perp\mathsf{I} + (\kappa_\parallel -
-  \kappa_\perp)\hat{b}\hat{b}`, with :math:`\hat{b}` the direction of the
-  cell field. :math:`\kappa_\parallel` is the ``spitzer`` conductivity and
-  :math:`\kappa_\perp/\kappa_\parallel` is Braginskii's ratio (Rev. Plasma
-  Phys. 1, 205, 1965, Table 2, interpolated in :math:`1/Z`) at the Hall
-  parameter :math:`x_e = \omega_{ce}\tau_e` of each material, which falls from
-  1 at :math:`x_e = 0` as about :math:`x_e^{-2}`. The cross-field (Righi–Leduc)
-  part is not included. It needs ``physics/mhd = true`` and
-  ``parthenon/mesh/nghost`` of at least 2, and at :math:`\vec{B} = 0` it is
-  the ``spitzer`` model.
+  ``electron_conductivity_exponent`` (:math:`s = n`).
+- ``braginskii``: :math:`\kappa = \kappa_\perp\mathsf{I} + (\kappa_\parallel -
+  \kappa_\perp)\hat{b}\hat{b}`, with :math:`\kappa_\parallel` the ``spitzer``
+  conductivity and :math:`\kappa_\perp/\kappa_\parallel` Braginskii's ratio
+  (Rev. Plasma Phys. 1, 205, 1965, Table 2, interpolated in :math:`1/Z`) at
+  the Hall parameter of each material. The anisotropic correction is
+  symmetric and positive semi-definite, is in the operator on every
+  multigrid level whose blocks are wider than one cell, and is lagged in the
+  Newton Jacobian. It needs ``physics/mhd = true`` and
+  ``parthenon/mesh/nghost`` of at least 2. The multigrid iterations still grow
+  with resolution at strong anisotropy, so it is meant for :math:`x_e \lesssim
+  1` and :math:`\kappa_\parallel/\kappa_\perp \lesssim 10`.
 
-The face conductivity is the mean of the two cells. With
-``electron_conduction_newton`` (the default) the Jacobian also has its derivative with
-respect to :math:`T_e` in either cell, with :math:`\partial\kappa/\partial T_e
-= s\,\kappa/T_e` and :math:`s` the exponent of the model in :math:`T_e` (0 for
-``constant``, :math:`n` for ``power_law`` and 5/2 for ``spitzer``, neglecting
-the dependence of the Coulomb logarithm and the ionization on :math:`T_e`).
-For ``braginskii`` this is the derivative of :math:`\kappa_\perp`, with
-:math:`x_e \propto T_e^{3/2}`, and the anisotropic part is lagged.
-This Jacobian is not symmetric; the multigrid preconditioner keeps the
-lagged-coefficient operator.
+``electron_flux_limiter`` :math:`f > 0` limits the heat flux smoothly: every
+electron coefficient (:math:`\kappa_\parallel`, :math:`\kappa_\perp`,
+:math:`\kappa_\wedge` and :math:`\beta`, in both the field and electron steps)
+is multiplied by :math:`\phi = 1/(1 + |q|/(f q_{fs}))`, with :math:`|q|` the
+Spitzer–Härm flux of :math:`T_e^n` and :math:`q_{fs} = n_e k_B T_e \sqrt{k_B
+T_e/m_e}` (``gol::heat_flux_ratio`` holds :math:`|q|/(f q_{fs})`), fixed for
+the step. The flux is bounded by about :math:`f q_{fs}`. It needs
+``electron_conduction``.
 
-With ``braginskii`` the isotropic part :math:`\kappa_\perp` takes the face
-fluxes above, and the correction :math:`(\kappa_\parallel -
-\kappa_\perp)\hat{b}\hat{b} = \vec{a}\vec{a}^T/\Delta t` adds to each face
-the mean over its two cells of :math:`\vec{a}(\vec{a}\cdot\nabla T_e)`, from
-centered cell gradients and weighted by the cell volumes. Its divergence is
-the adjoint of the cell gradient, so the correction is symmetric and positive
-semi-definite, and vanishes on faces of zero area (the axis). It is part of
-the residual and of the Jacobian on every grid: the multigrid levels restrict
-:math:`\mathsf{W} = \vec{a}\vec{a}^T` (levels of single-cell blocks, which
-cannot fill the two ghost layers of the stencil, keep :math:`\kappa_\perp`
-only), and the Jacobi diagonal adds :math:`\tfrac{1}{2}(\sum_d
-\sqrt{W_{dd}}/\Delta x_d)^2`. The Newton terms are on the leaf grid only. In ``conduction_aniso.py --noise 8`` (hydrogen at
-:math:`10^7` K and :math:`10^{-3}` g/cm\ :sup:`3`), the linear iterations of a
-nonlinear iteration (``electron_conduction_solver_iterations``) are
-
-.. list-table::
-   :header-rows: 1
-
-   * - :math:`x_e`
-     - :math:`\kappa_\parallel/\kappa_\perp`
-     - :math:`32^2`
-     - :math:`64^2`
-   * - 0
-     - 1
-     - 10
-     - 11
-   * - 0.56
-     - 2.0
-     - 9
-     - 9
-   * - 1.7
-     - 6.7
-     - 10
-     - 12
-   * - 3.3
-     - 14.5
-     - 12
-     - 16
-   * - 6.7
-     - 38
-     - 11
-     - 18
-
-The iterations still grow with resolution at strong anisotropy, so the model
-is meant for mild anisotropy, :math:`x_e \lesssim 1` and
-:math:`\kappa_\parallel/\kappa_\perp \lesssim 10`.
-
-Setting ``electron_flux_limiter`` to :math:`f > 0` limits the heat flux
-smoothly. At the start of the step of the generalized Ohm's law each cell
-gets :math:`\phi = 1/(1 + |q|/(f q_{fs}))` (``gol::heat_flux_ratio`` holds
-:math:`|q|/(f q_{fs})`), with :math:`|q|` the Spitzer–Härm flux of
-:math:`T_e^n` and :math:`q_{fs} = n_e k_B T_e \sqrt{k_B T_e/m_e}` the
-free-streaming flux, both on the faces, :math:`q_{fs}` averaged over the two
-cells, taking in each direction the larger ratio of the cell's two faces.
-With ``braginskii``, :math:`|q|` includes the anisotropic correction. The
-limiter needs ``electron_conduction``. :math:`\phi` is fixed for the step and multiplies every electron
-coefficient, :math:`\kappa_\parallel`, :math:`\kappa_\perp`,
-:math:`\kappa_\wedge` and :math:`\beta`, in both the field and the electron
-steps, so the thermoelectric coupling stays well-posed, the operator stays
-symmetric and the Newton iterations converge quadratically. The flux is
-bounded by about :math:`f q_{fs}`, exceeded within a step by about the
-relative change of :math:`T_e` in it.
-
-The time step limits the change of :math:`T_e` across the step of the
-generalized Ohm's law, from :math:`T_e^n`, to about
+The time step limits the change of :math:`T_e` across the step to about
 ``fractional_change_scale`` of :math:`\max(T_e, T_\mathrm{floor})`, with
 :math:`T_\mathrm{floor}` = ``T_scale_floor``.
-
-``heat_wave.py`` in ``inputs/mhd`` runs the Zel'dovich heat wave of
-:math:`\kappa \propto T^{5/2}` (``power_law``) against its self-similar
-solution. At about 450 explicit diffusion times per step the linearized step
-(``--iterations 1``) lags the front by a quarter, while the converged step
-keeps it within a cell, in 5 to 11 Newton iterations per step
-(``--newton``) or 16 to 35 Picard iterations.
 
 Thermoelectric Coupling
 ~~~~~~~~~~~~~~~~~~~~~~~
 
-``thermoelectric = true`` adds the thermal force of the electrons to Ohm's law
-and the matching Peltier heat flux to the electron conduction, with the
-coefficient :math:`\beta = \beta_\perp\mathsf{I} + (\beta_\parallel -
-\beta_\perp)\hat{b}\hat{b}` of Braginskii's Table 2 (interpolated in
-:math:`1/Z` like :math:`\kappa`; :math:`\beta_\parallel = 0.711` for
-:math:`Z = 1`) at the Hall parameter of each material, mixed by volume. In
-Riot units, with :math:`\chi = c/(\sqrt{4\pi}e)`, the Seebeck EMF and the
-Peltier flux are
+``thermoelectric = true`` adds the thermal force to Ohm's law and the matching
+Peltier heat flux to the electron conduction, with :math:`\beta =
+\beta_\perp\mathsf{I} + (\beta_\parallel - \beta_\perp)\hat{b}\hat{b}` of
+Braginskii's Table 2 at the Hall parameter of each material, mixed by volume.
+With :math:`\chi = c/(\sqrt{4\pi}e)`,
 
 .. math::
 
      \vec{\mathcal{E}}_s = -\chi k_B\,\beta\cdot\nabla T_e, \qquad
      \vec{q}_\Pi = -\chi k_B\,T_e\,\beta\cdot\vec{J}.
 
-Their work on the electrons, :math:`\vec{J}\cdot\vec{\mathcal{E}}_s -
-\nabla\!\cdot\vec{q}_\Pi = \chi k_B T_e\nabla\!\cdot(\beta\vec{J})`, is the
-Thomson heat, which vanishes for uniform :math:`\beta`. The cross-field
-:math:`\beta_\wedge` part is left out here; its Nernst EMF and Ettingshausen
-flux are the ``nernst`` and ``ettingshausen`` options below. It needs the
+:math:`\beta` is set at the start of the resistive step from :math:`\vec{B}^n`
+and :math:`T_e^n`. The Seebeck EMF of :math:`T_e^n` enters the right-hand side
+of the field solve and the final EMF and Poynting flux, and the conduction step
+adds the Peltier flux of :math:`\vec{J}^{n+1}`, explicit in each iterate.
+Both energies are updated by flux divergences, so the total energy is conserved
+to round-off and the discrete Seebeck work and Peltier heating cancel in space;
+the split in time leaves a remainder of first order in :math:`\Delta t`. The
+cross-field part is the ``nernst`` and ``ettingshausen`` options. It needs the
 ``braginskii`` resistivity with ``mode = implicit`` and ``electron_conduction =
 true``.
-
-The coupling is split between the two steps. :math:`\beta` is set with
-:math:`D_\eta` at the start of the resistive step, from :math:`\vec{B}^n` and
-:math:`T_e^n`, and stored as ``ccbulk::thermoelectric_perp`` :math:`= \chi
-k_B\beta_\perp` and ``ccbulk::thermoelectric_aniso`` :math:`= \vec{s} =
-\sqrt{\chi k_B(\beta_\parallel - \beta_\perp)}\,\hat{b}`. The cell EMF
-:math:`-(\chi k_B\beta_\perp\nabla T_e^n + \vec{s}(\vec{s}\cdot\nabla
-T_e^n))`, from centered cell gradients, is averaged to the edges like the
-anisotropic resistive EMF and enters the right-hand side of the field solve,
-:math:`\vec{B}^n - \Delta t\,\nabla\!\times\!\vec{\mathcal{E}}_s`, and the
-final EMF and Poynting flux, so its work goes to the electrons with the Ohmic
-heating and :math:`\nabla\!\cdot\!\vec{B}` stays at round-off. The
-conduction step then adds the Peltier flux of the new cell current
-:math:`\vec{J}^{n+1}` to its face fluxes, as the mean of
-:math:`T_e\chi k_B\beta\cdot\vec{J}` over the two cells, which is the adjoint
-of the centered gradient. It is evaluated at each iterate and lagged in the
-Jacobian. Both energies are updated by the flux divergences, so the total
-energy is conserved and the ion energy unchanged to round-off, and in space
-the discrete Seebeck work and Peltier heating cancel like the continuous ones.
-The split in time leaves a remainder of first order in :math:`\Delta t`, from
-the change of :math:`T_e` over the step.
 
 Biermann Battery
 ~~~~~~~~~~~~~~~~
 
-``biermann = true`` adds the EMF of the electron pressure gradient,
+``biermann = true`` adds the EMF
 
 .. math::
 
      \vec{\mathcal{E}}_B = -\chi k_B\,T_e\nabla\ln n_e,
 
-which is :math:`-\chi\nabla p_e/n_e` less the gradient :math:`-\chi
-k_B\nabla T_e`, which generates no field. It generates :math:`\partial_t\vec{B}
-= \chi k_B\nabla T_e\times\nabla\ln n_e`, so it acts where the temperature
-and density gradients cross, and it is a source, independent of
-:math:`\vec{B}`. It needs ``mode = implicit`` and ionization, with any
-resistivity model. :math:`T_e` and :math:`\ln n_e` (with :math:`n_e` floored at
-the product of the ionization ``zbar_floor`` and ``ion_number_density_floor``)
-of the start of the step are averaged from the cells to the nodes, and on the
-edge from node :math:`a` to node :math:`b`, of length :math:`L`,
-
-.. math::
-
-     L\,\mathcal{E}_{B,ab} = -\chi k_B\,\tfrac12(T_a + T_b)(\ln n_b - \ln n_a).
-
-The circulation around a face then telescopes, so no field is generated, to
-round-off, where :math:`T_e` is uniform, :math:`n_e` is uniform or :math:`T_e`
-is affine in :math:`\ln n_e`. With the Seebeck EMF it enters the right-hand
-side of the field solve and the final EMF and Poynting flux, so its work goes to
-the electrons with the Ohmic heating. Unresolved shocks generate field that does
-not converge with resolution (Graziani et al. 2015), and no shock switch is
-applied yet.
+the electron pressure gradient force less the gradient part, which generates
+no field. It is a source independent of :math:`\vec{B}`, from :math:`T_e` and
+:math:`n_e` of the start of the step (:math:`n_e` floored at the product of the
+ionization ``zbar_floor`` and ``ion_number_density_floor``), built on the edges
+from node values so that no field is generated, to round-off, where
+:math:`T_e` or :math:`n_e` is uniform or :math:`T_e` is affine in :math:`\ln
+n_e`. It enters the field solve and the energy like the Seebeck EMF. It needs
+``mode = implicit`` and ionization, with any resistivity model. Unresolved
+shocks generate field that does not converge with resolution (Graziani et al.
+2015), and no shock switch is applied.
 
 Nernst Effect
 ~~~~~~~~~~~~~
@@ -488,31 +318,13 @@ Nernst Effect
      \vec{u}_N = -\nu\,\nabla_\perp T_e, \qquad
      \nu = \frac{\beta_\wedge}{x_e}\frac{k_B\tau_e}{m_e},
 
-so the field is advected down the electron temperature gradient at the Nernst
-velocity :math:`\vec{u}_N`, out of hot regions. :math:`\beta_\wedge/x_e`, from
-the rational fit of Braginskii's Table 2 used for the thermoelectric
-coefficient, is finite at :math:`x_e = 0`, so :math:`\nu` (stored as
-``ccbulk::nernst_coefficient``, mixed by volume over the materials) and
-:math:`\vec{u}_N` are finite at :math:`\vec{B} = 0`, where :math:`\nabla_\perp
-= \nabla`. It needs the ``braginskii`` resistivity with ``mode = implicit``.
-
-:math:`\vec{u}_N` is set in the cells from :math:`\vec{B}^n` and the centered
-gradient of :math:`T_e^n` of the Seebeck EMF, and averaged to the edges like the
-anisotropic resistive EMF. On the :math:`\mathcal{E}_n` edges, with
-:math:`(n, p, q)` cyclic,
-
-.. math::
-
-     \mathcal{E}_{N,n} = -(u_p B_q - u_q B_p),
-
-with :math:`B_q` of the face upwind along :math:`p` and :math:`B_p` of the face
-upwind along :math:`q`, the donor-cell EMF of kinematic constrained transport.
-It is explicit in :math:`\vec{B}^n`: with the Seebeck and Biermann EMFs it
-enters the right-hand side of the field solve and the final EMF and Poynting
-flux, so its work goes to the electrons and :math:`\nabla\!\cdot\!\vec{B}`
-stays at round-off. The package then limits the time step to
-:math:`\Delta t \le C / \max\sum_d |u_{N,d}|/\Delta x_d`, with the ``cfl``
-:math:`C` of the ``<hydro>`` block.
+which advects the field down the electron temperature gradient.
+:math:`\nu` (``ccbulk::nernst_coefficient``) is finite at :math:`\vec{B} = 0`.
+The EMF is the donor-cell EMF of :math:`\vec{u}_N` and :math:`\vec{B}^n`,
+explicit, and enters the field solve and the energy like the Seebeck EMF. The
+time step is limited to :math:`C / \max\sum_d |u_{N,d}|/\Delta x_d`, with the
+hydro ``cfl`` :math:`C`. It needs the ``braginskii`` resistivity with ``mode =
+implicit``.
 
 Ettingshausen Effect
 ~~~~~~~~~~~~~~~~~~~~
@@ -524,22 +336,11 @@ Ettingshausen Effect
      \vec{q}_E = -\chi k_B\,T_e\,\beta_\wedge\,\hat{b}\times\vec{J}
      = -\nu\,T_e\,\vec{B}\times\vec{J},
 
-with the :math:`\nu` of the Nernst effect. By the Onsager relations the
-Peltier coefficient is the :math:`\beta` of the thermal force, at the same
-field, so the sign of the cross-field part is that of the Nernst EMF, as in
-Braginskii's heat flux. Across a field :math:`B_z(x)`, the flux
-:math:`-\nu T_e\,\partial_x(B^2/2)\,\hat{x}` carries heat down the magnetic
-pressure gradient. The cross-field parts produce no entropy, and, unlike the
-symmetric part, the Nernst work and the Ettingshausen heating do not cancel:
-they exchange energy reversibly between the field and the electrons. It needs
+with the :math:`\nu` of the Nernst effect, of the field and current of
+:math:`\vec{B}^{n+1}`, explicit in each iterate like the rest of the Peltier
+flux. With the Nernst EMF it exchanges energy reversibly between the field and
+the electrons. It has no time step limit of its own. It needs
 ``thermoelectric = true``.
-
-:math:`\nu` is set with :math:`\beta` at the start of the resistive step, and
-the conduction step adds :math:`\nu\vec{B}\times\vec{J}` of the cell field
-and current of :math:`\vec{B}^{n+1}` to the cell Peltier flux, so the flux is
-evaluated at each iterate of :math:`T_e` and lagged in the Jacobian like the
-rest of the Peltier flux, and both energies are updated by its divergence. It
-has no time step limit of its own.
 
 Righi–Leduc Effect
 ~~~~~~~~~~~~~~~~~~
@@ -552,28 +353,16 @@ Righi–Leduc Effect
      = \nabla\times(T_e\vec{w}) + T_e\vec{u}, \qquad
      \vec{w} = \kappa_\wedge\hat{b}, \qquad \vec{u} = -\nabla\times\vec{w},
 
-which is perpendicular to both the field and the temperature gradient, so it
-produces no entropy. :math:`\kappa_\wedge` is the Spitzer–Härm
-:math:`\kappa_\parallel` times the ratio :math:`\kappa_\wedge/\kappa_\parallel`
-of Braginskii's table used for the ``braginskii`` conductivity, mixed by volume
-over the materials, and is zero at :math:`\vec{B} = 0`. It needs
+with :math:`\kappa_\wedge` from Braginskii's table, zero at :math:`\vec{B} =
+0`. Only the advective part :math:`T_e\vec{u}` is kept, with :math:`\vec{u}`
+(``gol::righi_leduc_velocity``) the discrete curl of :math:`\vec{w}`
+(``gol::righi_leduc``) of :math:`\vec{B}^{n+1}` and :math:`T_e^n`, divergence
+free on every level, so a uniform :math:`T_e` stays uniform with mesh
+refinement too. The flux is the upwind :math:`T_e^n`, explicit and first order.
+The time step is limited to :math:`C\min 2V\rho c_{v,e}/\sum_f |u_f| A_f`, with
+the hydro ``cfl`` :math:`C`. Dropping :math:`\nabla\times(T_e\vec{w})` changes
+the flux through the boundary of a non-periodic domain. It needs
 ``electron_conductivity_model = braginskii``.
-
-The divergence-free part :math:`\nabla\times(T_e\vec{w})` drops out of the
-energy equation, so the flux is taken in its advective form :math:`T_e\vec{u}`:
-:math:`\vec{w}` is set in the cells (``gol::righi_leduc``) from
-:math:`\vec{B}^{n+1}` and :math:`T_e^n` at the start of the conduction step,
-averaged to the edges like the anisotropic resistive EMF and corrected at
-fine–coarse boundaries like an EMF, and :math:`\vec{u}` on the faces
-(``gol::righi_leduc_velocity``) is its discrete curl, which has no discrete
-divergence on any level, so a uniform :math:`T_e` is left unchanged to
-round-off with mesh refinement too. The face flux is :math:`u_f` times
-the upwind :math:`T_e^n`, explicit and first order, and is added to the
-residual and to the final fluxes, so both energies are updated by its
-divergence and :math:`T_e` keeps within its range. The package then limits the
-time step to :math:`\Delta t \le C\min 2V\rho c_{v,e}/\sum_f |u_f| A_f`, with
-the ``cfl`` :math:`C` of the ``<hydro>`` block. Dropping the divergence-free
-part changes the flux through the boundary of a domain that is not periodic.
 
 Initial Conditions
 ------------------
@@ -639,6 +428,9 @@ strong uniform field in hydrogen with the ``braginskii`` model, and ``--noise``
 adds a broad spectrum of modes. ``conduction_aniso.py`` decays an electron
 temperature mode with the ``braginskii`` conductivity in a uniform field along
 ``--bdir``, across or along the wave vector, also with ``--noise``.
+``heat_wave.py`` runs the Zel'dovich heat wave of :math:`\kappa \propto
+T^{5/2}` (``power_law``) against its self-similar solution, with
+``--iterations 1`` for the linearized step and ``--newton``.
 ``thermoelectric.py`` generates a field from the Seebeck EMF of an electron
 temperature mode across a uniform field (``--case seebeck``), or balances the
 Seebeck work against the Peltier heating at a current (``--case peltier``).
@@ -856,18 +648,14 @@ addition to those of Chapter :ref:`chap:hydro`. ``ffbulk`` is
      - :math:`\mathsf{W}`
      - 6
      - Cell, Derived, OneCopy; anisotropic correction :math:`(D_\perp - D_\parallel)(\mathsf{I} - \hat{b}\hat{b})` of the ``braginskii`` model (not the full tensor), in Voigt order (xx, yy, zz, yz, zx, xy). Also OperatorSplit, GMGRestrict and FillGhost with implicit resistivity.
-   * - ccbulk::aniso_resistive_emf
-     - :math:`\mathsf{W}\vec{J}`
+   * - ccbulk::resistive_cell_emf
+     - :math:`\mathsf{W}\vec{J} + \vec{\mathcal{E}}_s`
      - 3
-     - Cell, Derived, OneCopy; cell-centered anisotropic EMF of the ``braginskii`` model (scratch). Also OperatorSplit with implicit resistivity.
+     - Cell, Derived, OneCopy; cell-centered EMF of the anisotropic correction of the ``braginskii`` model and, with ``thermoelectric``, the Seebeck EMF (scratch). Also OperatorSplit with implicit resistivity.
    * - ccbulk::thermoelectric_perp, ccbulk::thermoelectric_aniso
      - :math:`\chi k_B\beta_\perp`, :math:`\vec{s}`
      - 1, 3
      - Cell, Derived, OneCopy, OperatorSplit; thermoelectric coefficient :math:`\chi k_B\beta = \chi k_B\beta_\perp\mathsf{I} + \vec{s}\vec{s}^T`. ``thermoelectric`` only.
-   * - ccbulk::seebeck_emf
-     - :math:`\vec{\mathcal{E}}_s`
-     - 3
-     - Cell, Derived, OneCopy, OperatorSplit; cell-centered Seebeck EMF (scratch). ``thermoelectric`` only.
    * - ccbulk::nernst_coefficient, ccbulk::nernst_velocity
      - :math:`\nu`, :math:`\vec{u}_N`
      - 1, 3
@@ -888,10 +676,10 @@ addition to those of Chapter :ref:`chap:hydro`. ``ffbulk`` is
      - :math:`|q|/(f q_{fs})`
      - 1
      - Cell, Derived, OneCopy, FillGhost, OperatorSplit; ratio of the unlimited heat flux of :math:`T_e^n` to the limit, every electron coefficient divided by one plus it. ``electron_conduction`` or ``nernst``.
-   * - gol::Daniso, gol::aniso_flux
-     - :math:`\mathsf{W}`, :math:`\mathsf{W}\nabla T`
-     - 6, 3
-     - Cell, Derived, OneCopy, OperatorSplit; anisotropic correction :math:`\mathsf{W} = \Delta t\,(\kappa_\parallel - \kappa_\perp)\hat{b}\hat{b}` of the ``braginskii`` model (not the full tensor), in Voigt order (xx, yy, zz, yz, zx, xy), and its cell flux (scratch, Vector). ``Daniso`` is also GMGRestrict and FillGhost. ``braginskii`` only.
+   * - gol::Daniso
+     - :math:`\mathsf{W}`
+     - 6
+     - Cell, Derived, OneCopy, OperatorSplit, GMGRestrict, FillGhost; anisotropic correction :math:`\mathsf{W} = \Delta t\,(\kappa_\parallel - \kappa_\perp)\hat{b}\hat{b}` of the ``braginskii`` model (not the full tensor), in Voigt order (xx, yy, zz, yz, zx, xy). ``braginskii`` only.
    * - gol::peltier
      - :math:`\chi k_B\beta\cdot\vec{J}`
      - 3
