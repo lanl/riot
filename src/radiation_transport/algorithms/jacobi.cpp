@@ -1391,11 +1391,8 @@ TaskStatus JacobiFeedback(MeshData<Real> *rbase, MeshData<Real> *riter,
   const auto &eos_map = materials->Param<parthenon::ParArray1D<int>>("d.EOS_from_matid");
   const auto &nphase = materials->Param<parthenon::ParArray1D<int>>("d.nphase");
   const bool separate_temperatures = Materials::SeparateTemperatures(pm);
-  // In relaxation mode the radiation temperature is the advanced cell (or electron)
-  // temperature. PTE recovers it in the closure from the old value, as on main.
-  const bool relaxation = Closure::RelaxationMode(pm);
   const bool common_temperature =
-      relaxation && !CoupledFields<temperature>::electrons && !separate_temperatures;
+      !CoupledFields<temperature>::electrons && !separate_temperatures;
   // Compute feedback
   auto idx_space =
       RiotFlatLoop::GetIndexSpace(IndexDomain::interior, vo.GetNBlocks(), rbase);
@@ -1494,8 +1491,7 @@ TaskStatus JacobiFeedback(MeshData<Real> *rbase, MeshData<Real> *riter,
         [[maybe_unused]] auto &nphase_ = nphase;
         [[maybe_unused]] const bool separate_ = separate_temperatures;
         if constexpr (CoupledFields<temperature>::electrons) {
-          if (relaxation)
-            vu(b, temperature(), k, j, i) = vg(b, ccr::temperature(), k, j, i);
+          vu(b, temperature(), k, j, i) = vg(b, ccr::temperature(), k, j, i);
           vu(b, internal_energy(), k, j, i) += dE;
         } else {
           // Into E_m, from the temperatures before the solve to the advanced ones

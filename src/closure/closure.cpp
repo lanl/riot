@@ -189,15 +189,28 @@ void ApplyPTE(MeshData<Real> *md) {
 }
 
 //----------------------------------------------------------------------------------------
+//! \fn  void Closure::RelaxInstantly
+void RelaxInstantly(MeshData<Real> *md) {
+  if (RelaxationMode(md->GetParentPointer())) Relax(md, Stage{});
+}
+
+//----------------------------------------------------------------------------------------
+//! \fn  TaskID Closure::AddStageTask
+parthenon::TaskID AddStageTask(parthenon::TaskList &tl, parthenon::TaskID dep,
+                               MeshData<Real> *md, const Stage &stage) {
+  if (!RelaxationMode(md->GetParentPointer())) return dep;
+  return tl.AddTask(dep, Relax, md, stage);
+}
+
+//----------------------------------------------------------------------------------------
 //! \fn  TaskID Closure::AddPostSplitTask
 //! \brief Relax over relaxation_dt. A zero-duration stage keeps cleanup and instantaneous
-//! constraints active. In PTE mode the closure runs in the derived fill instead.
+//! constraints active.
 parthenon::TaskID AddPostSplitTask(parthenon::TaskList &tl, parthenon::TaskID dep,
                                    MeshData<Real> *md, Real relaxation_dt) {
-  if (!RelaxationMode(md->GetParentPointer())) return dep;
   const Stage stage =
       (relaxation_dt > 0.0) ? Stage{relaxation_dt, 1.0, 0.0, 1.0, 0.0, 1.0} : Stage{};
-  return tl.AddTask(dep, Relax, md, stage);
+  return AddStageTask(tl, dep, md, stage);
 }
 
 //----------------------------------------------------------------------------------------

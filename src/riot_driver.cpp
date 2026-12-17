@@ -447,10 +447,8 @@ TaskCollection RiotDriver::RiotStepTasks() {
       }
 
       auto ready = update_mat | radial_return | electron_entropy_to_energy;
-      if (Closure::RelaxationMode(pmesh)) {
-        ready = tl.AddTask(ready, Closure::Relax, mu0.get(),
-                           Closure::MakeStage(*integrator, stage));
-      }
+      ready = Closure::AddStageTask(tl, ready, mu0.get(),
+                                    Closure::MakeStage(*integrator, stage));
       auto int_derived =
           tl.AddTask(ready, Multiphysics::FillInteriorDerived<false>, mu0.get());
 

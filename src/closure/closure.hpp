@@ -106,6 +106,14 @@ KOKKOS_INLINE_FUNCTION Real StageWeight(const Real tau, const Stage &stage) {
 
 TaskStatus Relax(MeshData<Real> *md, const Stage stage);
 
+//! \brief Relax over zero duration in relaxation mode, which the fills at initialization,
+//! restart and remesh need.
+void RelaxInstantly(MeshData<Real> *md);
+
+//! \brief Relax over the stage. In pte mode the closure runs in the derived fill instead.
+parthenon::TaskID AddStageTask(parthenon::TaskList &tl, parthenon::TaskID dep,
+                               MeshData<Real> *md, const Stage &stage);
+
 //! \brief Check the split update and enforce any instantaneous constraint, relaxing over
 //! relaxation_dt (see RiotUtils::AddOperatorSplitFinalizeTasks).
 parthenon::TaskID AddPostSplitTask(parthenon::TaskList &tl, parthenon::TaskID dep,

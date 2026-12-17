@@ -140,11 +140,7 @@ void FillInteriorFields(MeshData<Real> *md) {
 // and remesh need. The stage and split tasks have already relaxed.
 template <bool relax>
 TaskStatus FillInteriorDerived(MeshData<Real> *md) {
-  if constexpr (relax) {
-    if (Closure::RelaxationMode(md->GetParentPointer())) {
-      Closure::Relax(md, Closure::Stage{});
-    }
-  }
+  if constexpr (relax) Closure::RelaxInstantly(md);
   FillInteriorFields(md);
   Closure::FillInteriorDerived(md);
   return TaskStatus::complete;
