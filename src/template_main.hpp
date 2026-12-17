@@ -16,7 +16,6 @@
 
 #include <defs.hpp>
 #include <parthenon_manager.hpp>
-#include <outputs/outputs.hpp>
 
 #include "diagnostics/diagnostics.hpp"
 #include "riot_pgen/pgen.hpp"
