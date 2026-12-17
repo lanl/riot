@@ -462,8 +462,8 @@ void ComputeFreeElectronNumberDensity(MeshData<Real> *md) {
 } // ComputeFreeElectronNumberDensity
 
 namespace {
-// Calls SplitEnergyToMaterials in every interior cell of md, with the electron and ion
-// energies get(b, k, j, i) returns, adding the shares to the E_m of target
+// Calls SplitEnergyToMaterials in every interior cell of md, with the electron energy
+// get(b, k, j, i) returns, adding the shares to the E_m of target
 template <typename Get_t>
 TaskStatus SplitToMaterials(MeshData<Real> *md, MeshData<Real> *target,
                             const Get_t &get) {
@@ -477,9 +477,8 @@ TaskStatus SplitToMaterials(MeshData<Real> *md, MeshData<Real> *target,
       materials->Param<parthenon::ParArray1D<int>>("d.EOS_from_matid");
   const auto &nphase = materials->Param<parthenon::ParArray1D<int>>("d.nphase");
 
-  auto v =
-      riot::MakePack<cm::rho, cm::lr_cache, cm::lT_cache, cm::ionization_zbar,
-                     cm::specific_heat, ccmat::rho, ccbulk::electron_temperature>(md);
+  auto v = riot::MakePack<cm::rho, cm::lr_cache, cm::lT_cache, cm::ionization_zbar,
+                          ccmat::rho, ccbulk::electron_temperature>(md);
   auto vt = riot::MakePack<ccmat::total_material_energy>(target);
   const int nblocks = v.GetNBlocks();
   if (nblocks == 0) return TaskStatus::complete;
@@ -494,9 +493,8 @@ TaskStatus SplitToMaterials(MeshData<Real> *md, MeshData<Real> *target,
         RiotEOS::FillEosMap<ccmat::rho>(v, b, nmat, eos_from_matid, nphase, eos_map);
         RiotLoop::inner(idx_range, [&](const int k, const int j, const int i) {
           RiotEOS::LambdaIndexerMulti<decltype(v)> lambda(v, b, k, j, i);
-          const auto de = get(b, k, j, i);
-          SplitEnergyToMaterials(electron_eos, eos_map, lambda, de.first, de.second, v, b,
-                                 k, j, i, [&](const int m) -> Real & {
+          SplitEnergyToMaterials(electron_eos, eos_map, lambda, get(b, k, j, i), v, b, k,
+                                 j, i, [&](const int m) -> Real & {
                                    return vt(b, ccmat::total_material_energy(m), k, j, i);
                                  });
         });
@@ -514,8 +512,7 @@ TaskStatus AddElectronSourceToMaterials(MeshData<Real> *md, MeshData<Real> *dudt
   if (vs.GetNBlocks() == 0) return TaskStatus::complete;
   return SplitToMaterials(
       md, dudt, KOKKOS_LAMBDA(const int b, const int k, const int j, const int i) {
-        return Kokkos::pair<Real, Real>(
-            vs(b, ccbulk::electron_internal_energy(), k, j, i), 0.0);
+        return vs(b, ccbulk::electron_internal_energy(), k, j, i);
       });
 }
 
@@ -528,8 +525,7 @@ TaskStatus AddElectronEnergyToMaterials(MeshData<Real> *md, const Real dt) {
   if (vs.GetNBlocks() == 0) return TaskStatus::complete;
   return SplitToMaterials(
       md, md, KOKKOS_LAMBDA(const int b, const int k, const int j, const int i) {
-        return Kokkos::pair<Real, Real>(dt * vs(b, ccbulk::laser_deposition(), k, j, i),
-                                        0.0);
+        return dt * vs(b, ccbulk::laser_deposition(), k, j, i);
       });
 }
 

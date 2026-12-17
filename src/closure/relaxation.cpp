@@ -1583,7 +1583,7 @@ TaskStatus Relax(MeshData<Real> *md, const Stage stage) {
             S(m, comp::energy) = 0.0;
           };
 
-          // Threshold masking, as in PostCommsFillDerived
+          // Threshold masking, as in FillMaterialStates
           std::array<int, MAX_MATERIALS> slice;
           int n = 0;
           for (int m = 0; m < nmat; m++) {
@@ -1832,7 +1832,7 @@ TaskStatus Relax(MeshData<Real> *md, const Stage stage) {
           }
 
           // A material compressed below the volume fraction threshold is masked here
-          // rather than later in PostCommsFillDerived
+          // rather than later in FillMaterialStates
           int n_kept = 0;
           Real asum = 0.0;
           for (int s = 0; s < n; s++) {

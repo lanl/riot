@@ -720,7 +720,7 @@ TaskStatus AddReactionEnergy(MeshData<Real> *umd, MeshData<Real> *src,
   const auto &nphase = materials->Param<parthenon::ParArray1D<int>>("d.nphase");
 
   auto v = riot::MakePack<ccmat::rho, ccmat::total_material_energy, cm::rho,
-                          cm::temperature, cm::specific_heat, cm::lr_cache, cm::lT_cache,
+                          cm::temperature, cm::lr_cache, cm::lT_cache,
                           cm::ionization_zbar, ccbulk::electron_temperature>(umd);
   auto vs = riot::MakePack<ccbulk::total_energy, ccbulk::electron_internal_energy>(src);
   const int nblocks = v.GetNBlocks();
@@ -741,8 +741,7 @@ TaskStatus AddReactionEnergy(MeshData<Real> *umd, MeshData<Real> *src,
             RiotEOS::LambdaIndexerMulti<decltype(v)> lambda(v, b, k, j, i);
             Ionization::SplitEnergyToMaterials(
                 eos, eos_map, lambda,
-                beta_dt * pvs(ccbulk::electron_internal_energy(), kji), 0.0, v, b, k, j,
-                i);
+                beta_dt * pvs(ccbulk::electron_internal_energy(), kji), v, b, k, j, i);
             return;
           }
           auto T = [&](const int m) { return v(b, cm::temperature(m), k, j, i); };

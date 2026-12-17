@@ -362,25 +362,21 @@ IonShares(const pack_t &v, const int b, const int k, const int j, const int i,
   }
 }
 
-// Relaxation mode: shares the energy de_e given to the electrons of a cell and de_i given
-// to its ions among S(m), by default the E_m.  The electrons share by
-// rhobar_m c_v,e,m(rho_m, T_e) and the ions as in IonShares, so that every material's
-// electron (ion) temperature rises by the same amount to first order.  Without heat
-// capacity the shares are by mass.
+// Shares the energy de_e given to the electrons of a cell among S(m), by default the
+// E_m, by rhobar_m c_v,e,m(rho_m, T_e), so that every material's electron temperature
+// rises by the same amount to first order.  Without heat capacity the shares are by mass.
 template <typename Lambda_t, class pack_t, typename EosMap_t, typename Target_t>
 KOKKOS_FORCEINLINE_FUNCTION void
 SplitEnergyToMaterials(const RiotEOS::EOS_Array_t &electron_eos, const EosMap_t &eos_map,
-                       Lambda_t &lambda, const Real de_e, const Real de_i,
-                       const pack_t &v, const int b, const int k, const int j,
-                       const int i, const Target_t &S) {
+                       Lambda_t &lambda, const Real de_e, const pack_t &v, const int b,
+                       const int k, const int j, const int i, const Target_t &S) {
   namespace ccbulk = cell_variables::cell_averaged::bulk;
   namespace ccmat = cell_variables::cell_averaged::mat;
   namespace cm = cell_variables::material_averaged;
   const int nmat = v.GetSize(b, ccmat::rho());
   const Real tele = v(b, ccbulk::electron_temperature(), k, j, i);
 
-  std::array<Real, RiotLimits::MAX_MATERIALS> ce, wi;
-  IonShares(v, b, k, j, i, wi);
+  std::array<Real, RiotLimits::MAX_MATERIALS> ce;
   Real ce_sum = 0.0, msum = 0.0;
   for (int m = 0; m < nmat; m++) {
     const Real rhobar = v(b, ccmat::rho(m), k, j, i);
@@ -397,18 +393,17 @@ SplitEnergyToMaterials(const RiotEOS::EOS_Array_t &electron_eos, const EosMap_t 
     const Real rhobar = v(b, ccmat::rho(m), k, j, i);
     const Real wm = (msum > 0.0) ? std::max(rhobar, 0.0) / msum : 1.0 / nmat;
     const Real we = use_ce ? ce[m] / ce_sum : wm;
-    S(m) += we * de_e + wi[m] * de_i;
+    S(m) += we * de_e;
   }
 }
 
 template <typename Lambda_t, class pack_t, typename EosMap_t>
 KOKKOS_FORCEINLINE_FUNCTION void
 SplitEnergyToMaterials(const RiotEOS::EOS_Array_t &electron_eos, const EosMap_t &eos_map,
-                       Lambda_t &lambda, const Real de_e, const Real de_i,
-                       const pack_t &v, const int b, const int k, const int j,
-                       const int i) {
+                       Lambda_t &lambda, const Real de_e, const pack_t &v, const int b,
+                       const int k, const int j, const int i) {
   namespace ccmat = cell_variables::cell_averaged::mat;
-  SplitEnergyToMaterials(electron_eos, eos_map, lambda, de_e, de_i, v, b, k, j, i,
+  SplitEnergyToMaterials(electron_eos, eos_map, lambda, de_e, v, b, k, j, i,
                          [&](const int m) -> Real & {
                            return v(b, ccmat::total_material_energy(m), k, j, i);
                          });

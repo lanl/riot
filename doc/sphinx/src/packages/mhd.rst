@@ -36,14 +36,12 @@ Heaviside–Lorentz fields (so :math:`\nabla\!\times\!\vec{B} =
 Each ``ccmat::total_material_energy`` contains internal energy and the
 material's share of kinetic energy. RIOT derives ``ccbulk::total_energy``
 by summing those energies and adding the cell's magnetic energy once.
-The energy budget keeps that magnetic energy as its own cell field
-``ccbulk::magnetic_energy``, so remeshing conserves the total
-:math:`\sum_m E_m + e_B` like any other cell data. The closure exchange sets
-:math:`e_B` to :math:`\tfrac12|\vec{B}|^2` each stage and gives the materials
-any difference, which is nonzero only after a remesh.
-Problem generators set the face field and :math:`E_m` without magnetic
-energy; the hydro package seeds :math:`e_B = \tfrac12|\vec{B}|^2` after
-initialization.
+That magnetic energy is its own cell field :math:`e_B`
+(``ccbulk::magnetic_energy``), so remeshing conserves
+:math:`\sum_m E_m + e_B`. Each stage, and the implicit resistivity, set
+:math:`e_B = \tfrac12|\vec{B}|^2` and give the materials the change.
+Problem generators set :math:`E_m` without magnetic energy; the hydro package
+seeds :math:`e_B` after initialization.
 PTE recovers the thermal energy directly from the material sum minus the
 bulk kinetic energy.
 
@@ -64,12 +62,14 @@ weight of Athena++. The EMFs are stored as the edge fluxes of
 across fine/coarse boundaries.
 
 At each Runge--Kutta stage RIOT corrects both the face fluxes and the
-edge EMFs before advancing the face field. Let :math:`M = B^2/2` at the
-cell center. The change due to the stage is
+edge EMFs before advancing the face field. The magnetic energy change due to
+the stage is
 
 .. math::
 
-   \Delta M = M^{s+1} - \gamma_0 M^s - \gamma_1 M^n .
+   \Delta M = \tfrac12|\vec{B}^{s+1}|^2 - \gamma_0 e_B^s - \gamma_1 e_B^n ,
+
+with :math:`\vec{B}^{s+1}` at the cell center.
 
 RIOT subtracts :math:`\Delta M` and the advected material energy increments
 from the conservative bulk energy increment. It shares the remaining work

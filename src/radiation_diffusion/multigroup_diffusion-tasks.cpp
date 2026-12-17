@@ -485,22 +485,17 @@ parthenon::TaskStatus MultiGroupTasks<temperature>::CorrectTotalEnergy(
 
   // The electron heat is shared by electron heat capacity. Without electrons the heat is
   // deposited from the temperatures before the solve to the advanced one.
-  const bool split_electrons = std::is_same_v<temperature, ccbulk::electron_temperature>;
+  constexpr bool split_electrons =
+      std::is_same_v<temperature, ccbulk::electron_temperature>;
   auto &materials = pmesh->packages.Get("materials");
   const auto &eos = materials->Param<RiotEOS::EOS_Array_t>(
       split_electrons ? "d.d.electron_EOS" : "d.d.EOS");
   const auto &eos_from_matid =
       materials->Param<parthenon::ParArray1D<int>>("d.EOS_from_matid");
   const auto &nphase = materials->Param<parthenon::ParArray1D<int>>("d.nphase");
-  static const auto desc_split = parthenon::MakePackDescriptor<
-      cm::rho, cm::lr_cache, cm::lT_cache, cm::ionization_zbar, cm::specific_heat,
-      ccmat::rho, ccmat::total_material_energy, ccbulk::electron_temperature>(
-      md_base.get());
-  decltype(desc_split.GetPack(md_base.get())) pack_split;
-  if (split_electrons) pack_split = desc_split.GetPack(md_base.get());
 
   // The electron internal energy over the interior plus one ghost layer, matching the old
-  // RawMemoryIndexer halo of 1. E_m over the interior.
+  // RawMemoryIndexer halo of 1, and E_m over the same cells.
   using lt = RiotUtils::LoopType<>;
   auto idx_space = lt::GetIndexSpace(IndexDomain::interior, split_electrons ? 1 : 0,
                                      pack_base.GetNBlocks(), md_base.get(), TE::CC);
@@ -519,11 +514,11 @@ parthenon::TaskStatus MultiGroupTasks<temperature>::CorrectTotalEnergy(
         RiotLoop::inner(idx_range, [&](const int k, const int j, const int i) {
           Real &eint = pack_base(b, internal_energy(), k, j, i);
           const Real dE = eint_new(k, j, i) - eint;
-          if (split_electrons) {
-            RiotEOS::LambdaIndexerMulti<decltype(pack_split)> lambda(pack_split, b, k, j,
-                                                                     i);
-            Ionization::SplitEnergyToMaterials(eos, eos_map, lambda, dE, 0.0, pack_split,
-                                               b, k, j, i);
+          if constexpr (split_electrons) {
+            RiotEOS::LambdaIndexerMulti<decltype(pack_base)> lambda(pack_base, b, k, j,
+                                                                    i);
+            Ionization::SplitEnergyToMaterials(eos, eos_map, lambda, dE, pack_base, b, k,
+                                               j, i);
             eint = eint_new(k, j, i);
           } else {
             Closure::DepositEnergy(

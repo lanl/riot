@@ -246,13 +246,11 @@ KOKKOS_FORCEINLINE_FUNCTION Real StageMagneticEnergy(
     const Coords &coords, const View &pv, const InitialView &pv0, RiotLoop::Index3 c,
     RiotLoop::Index3 di, RiotLoop::Index3 dj, RiotLoop::Index3 dk, Real gam0, Real gam1) {
   namespace ccbulk = cell_variables::cell_averaged::bulk;
-  // initial stays zero in the first stage, where gam1 = 0
-  Real next[3], initial[3] = {0.0, 0.0, 0.0};
+  Real next[3], initial[3];
   auto change = [&](auto d_tag, RiotLoop::Index3 dd) {
     constexpr int d = decltype(d_tag)::value;
     next[d] = CellBComponent<d>(coords, pv, c, dd);
     const Real stage = pv(ccbulk::bfield(d), c);
-    if (gam1 == 0.0) return 0.5 * (next[d] - stage) * (next[d] + stage);
     initial[d] = CellBComponent<d>(coords, pv0, c, dd);
     return 0.5 * (gam0 * (next[d] - stage) * (next[d] + stage) +
                   gam1 * (next[d] - initial[d]) * (next[d] + initial[d]));

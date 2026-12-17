@@ -292,8 +292,9 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
     hydro->AddField<ccbulk::bfield>(m);
 
     // Magnetic energy of the energy budget, so that the total sum E_m + e_B is remeshed
-    // conservatively. The closure exchange sets it each stage, without a flux, and gives
-    // E_m any difference from 1/2 |B|^2. Only its conservation matters on remesh.
+    // conservatively. Hydro::StageMagneticEnergy (each stage) and the implicit
+    // resistivity set it to 1/2 |B|^2, without a flux, and give E_m the change. Only its
+    // conservation matters on remesh.
     m = Metadata({Metadata::Cell, Metadata::Independent, Metadata::Intensive,
                   Metadata::Conserved, Metadata::Restart});
     m.RegisterRefinementOps<parthenon::refinement_ops::ProlongatePiecewiseConstant,

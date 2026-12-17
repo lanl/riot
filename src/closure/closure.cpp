@@ -202,11 +202,8 @@ void ApplyPTE(MeshData<Real> *md) {
 
 //----------------------------------------------------------------------------------------
 //! \fn  TaskID Closure::AddPostSplitTask
-//! \brief Relax over relaxation_dt. When the RK integrator has already relaxed over the
-//! step it is zero, and a zero-duration stage keeps cleanup and instantaneous constraints
-//! active. When no RK stage relaxes (today, the fixed-fluid step) it is the step's dt. In
-//! PTE mode the closure runs in the derived fill, after every stage and every
-//! operator-split step.
+//! \brief Relax over relaxation_dt. A zero-duration stage keeps cleanup and instantaneous
+//! constraints active. In PTE mode the closure runs in the derived fill instead.
 parthenon::TaskID AddPostSplitTask(parthenon::TaskList &tl, parthenon::TaskID dep,
                                    MeshData<Real> *md, Real relaxation_dt) {
   if (!RelaxationMode(md->GetParentPointer())) return dep;

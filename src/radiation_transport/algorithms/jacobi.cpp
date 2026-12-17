@@ -1394,8 +1394,8 @@ TaskStatus JacobiFeedback(MeshData<Real> *rbase, MeshData<Real> *riter,
   // In relaxation mode the radiation temperature is the advanced cell (or electron)
   // temperature. PTE recovers it in the closure from the old value, as on main.
   const bool relaxation = Closure::RelaxationMode(pm);
-  const bool common_temperature = relaxation && !CoupledFields<temperature>::electrons &&
-                                  !Materials::SeparateTemperatures(pm);
+  const bool common_temperature =
+      relaxation && !CoupledFields<temperature>::electrons && !separate_temperatures;
   // Compute feedback
   auto idx_space =
       RiotFlatLoop::GetIndexSpace(IndexDomain::interior, vo.GetNBlocks(), rbase);

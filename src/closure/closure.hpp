@@ -106,11 +106,8 @@ KOKKOS_INLINE_FUNCTION Real StageWeight(const Real tau, const Stage &stage) {
 
 TaskStatus Relax(MeshData<Real> *md, const Stage stage);
 
-//! \brief Check the split update and enforce any instantaneous constraint. relaxation_dt
-//! is the time to relax the materials over in this finalize. Leave it zero when the RK
-//! integrator already relaxes over the step, which is every operator-split step taken
-//! alongside hydro. Pass the step's dt only when no RK stage does (today, the fixed-fluid
-//! step).
+//! \brief Check the split update and enforce any instantaneous constraint, relaxing over
+//! relaxation_dt (see RiotUtils::AddOperatorSplitFinalizeTasks).
 parthenon::TaskID AddPostSplitTask(parthenon::TaskList &tl, parthenon::TaskID dep,
                                    MeshData<Real> *md, Real relaxation_dt = 0.0);
 

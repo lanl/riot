@@ -21,8 +21,6 @@
 
 #include <singularity-eos/eos/eos.hpp>
 
-#include "closure/closure.hpp"
-
 namespace riot {
 
 namespace internal {

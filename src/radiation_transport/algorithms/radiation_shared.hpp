@@ -58,7 +58,7 @@ ShareElectronFeedback(const RiotEOS::EOS_Array_t &eos,
     map[m] = eos_from_matid(field.sparse_id) + field.v;
   }
   RiotEOS::LambdaIndexerMulti<Pack> lambda(v, b, k, j, i);
-  Ionization::SplitEnergyToMaterials(eos, map, lambda, delta, 0.0, v, b, k, j, i);
+  Ionization::SplitEnergyToMaterials(eos, map, lambda, delta, v, b, k, j, i);
 }
 
 //----------------------------------------------------------------------------------------

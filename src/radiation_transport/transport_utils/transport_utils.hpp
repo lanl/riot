@@ -753,7 +753,7 @@ PolyRoot(const Real tp1, const Real ubulk, const UnitUtils uu, const Real cdt,
 //----------------------------------------------------------------------------------------
 //! \fn  Real AdvancedTemperature
 //! \brief Computes advanced temperature for radiation source term, the root of the
-//! energy exchange with the stored internal energy field (see CoupledFields)
+//! energy exchange starting from the coupled internal energy ubase (see CoupledFields)
 template <typename V1, typename EOS, typename EOSMAP, typename V2>
 KOKKOS_FORCEINLINE_FUNCTION static bool
 AdvancedTemperature(Real &temp, const Real ubase, const bool &verbose, const Real &tflr,
