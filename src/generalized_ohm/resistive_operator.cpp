@@ -1524,6 +1524,22 @@ TaskStatus CopyBToResistiveSolve(MeshData<Real> *md_base, MeshData<Real> *md_u,
 
 //----------------------------------------------------------------------------------------
 //! \fn  TaskID GeneralizedOhm::ResistiveEquation::Ax
+//! \brief The ghosts of the restricted Deta_aniso on a multigrid level, which the
+//!        anisotropic correction of Ax reads
+parthenon::TaskID
+ResistiveEquation::AddSetupTasks(parthenon::TaskList &tl, parthenon::TaskID dependence,
+                                 std::shared_ptr<parthenon::MeshData<Real>> &md) {
+  auto pmesh = md->GetMeshPointer();
+  if (!pmesh->packages.Get("generalized_ohm")->Param<bool>("anisotropic")) {
+    return dependence;
+  }
+  auto &md_w =
+      pmesh->mesh_data.Add("resistivity_aniso", md, {ccbulk::Deta_aniso::name()});
+  return parthenon::AddBoundaryExchangeTasks<parthenon::BoundaryType::gmg_same>(
+      dependence, tl, md_w, pmesh->multilevel);
+}
+
+//----------------------------------------------------------------------------------------
 //! \brief The edge EMF eta curl md_in, corrected at fine-coarse boundaries on leaf
 //!        grids (including the base_block_coarsenings multigrid levels), then the face
 //!        update. Two-level composite multigrid levels skip the flux correction, as in

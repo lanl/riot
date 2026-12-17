@@ -23,9 +23,9 @@
 
 #include <algorithm>
 #include <cmath>
-#include <limits>
 #include <memory>
 
+#include <bvals/comms/bvals_in_one.hpp>
 #include <parthenon/package.hpp>
 
 #include "ionization/conduction_equation.hpp"
@@ -38,10 +38,9 @@ namespace GeneralizedOhm {
 //----------------------------------------------------------------------------------------
 //! \fn  parthenon::TaskStatus AddNewtonFluxes
 //! \brief Add the linearization of the face diffusion coefficients to the fluxes of md,
-//!        -phi (dD/dT_L var_L + dD/dT_R var_R) (T_R - T_L) / dx, with D = (D_L + D_R) / 2
+//!        -(dD/dT_L var_L + dD/dT_R var_R) (T_R - T_L) / dx, with D = (D_L + D_R) / 2
 //!        on the face of cells L and R from the cell coefficients Dcell, dD/dT =
-//!        dDcell_dT / 2 and T the electron temperature of md_mat. phi, the face
-//!        coefficient D over (D_L + D_R) / 2 (1 but for the flux limiter), is lagged.
+//!        dDcell_dT / 2 and T the electron temperature of md_mat
 template <class var_t>
 inline parthenon::TaskStatus
 AddNewtonFluxes(std::shared_ptr<parthenon::MeshData<Real>> &md_mat,
@@ -56,8 +55,7 @@ AddNewtonFluxes(std::shared_ptr<parthenon::MeshData<Real>> &md_mat,
   static auto desc =
       parthenon::MakePackDescriptor<var_t>(md.get(), {}, {PDOpt::WithFluxes});
   static auto desc_mat =
-      parthenon::MakePackDescriptor<temp_t, cv::Dcell, cv::dDcell_dT, cv::D>(
-          md_mat.get());
+      parthenon::MakePackDescriptor<temp_t, cv::dDcell_dT>(md_mat.get());
   auto pack = desc.GetPack(md.get());
   auto pack_mat = desc_mat.GetPack(md_mat.get());
 
@@ -77,14 +75,8 @@ AddNewtonFluxes(std::shared_ptr<parthenon::MeshData<Real>> &md_mat,
             const Real grad = (pack_mat(b, temp_t(), k, j, i) -
                                pack_mat(b, temp_t(), k - koff, j - joff, i - ioff)) /
                               coords.Dxc(dim + 1, k, j, i);
-            const Real d_mean =
-                0.5 * (pack_mat(b, cv::Dcell(), k, j, i) +
-                       pack_mat(b, cv::Dcell(), k - koff, j - joff, i - ioff));
-            // D = 0 where the conductivities of both cells vanish
-            const Real phi = pack_mat(b, te, cv::D(), k, j, i) /
-                             std::max(d_mean, std::numeric_limits<Real>::min());
             pack.flux(b, dir, var_t(), k, j, i) -=
-                0.5 * phi * grad *
+                0.5 * grad *
                 (pack_mat(b, cv::dDcell_dT(), k, j, i) * pack(b, var_t(), k, j, i) +
                  pack_mat(b, cv::dDcell_dT(), k - koff, j - joff, i - ioff) *
                      pack(b, var_t(), k - koff, j - joff, i - ioff));
@@ -169,15 +161,13 @@ KOKKOS_FORCEINLINE_FUNCTION Real AnisoFaceFlux(const Coords_t &coords, const Pac
 
 //----------------------------------------------------------------------------------------
 //! \fn  void AddAnisoFluxes
-//! \brief Add the anisotropic correction to the fluxes of var_t of md_out, -phi (V_L w_L
-//!        + V_R w_R) / (2 A dx) on the face of area A between cells L and R of volumes V
+//! \brief Add the anisotropic correction to the fluxes of var_t of md_out, -(V_L w_L +
+//!        V_R w_R) / (2 A dx) on the face of area A between cells L and R of volumes V
 //!        and centers dx apart, with w the normal component of aniso_flux of md_coef
 //!        (SetAnisoCellFlux). The divergence of these fluxes is the adjoint of the cell
-//!        gradient of SetAnisoCellFlux, so without the flux limiter (phi = 1) the
-//!        correction operator is symmetric and positive semi-definite. With limited,
-//!        phi is the face coefficient D of md_coef over (Dcell_L + Dcell_R) / 2, else
-//!        phi = 1, as on the multigrid levels, which do not hold Dcell.
-template <class var_t, bool limited = true>
+//!        gradient of SetAnisoCellFlux, so the correction operator is symmetric and
+//!        positive semi-definite.
+template <class var_t>
 inline void AddAnisoFluxes(parthenon::MeshData<Real> *md_coef,
                            parthenon::MeshData<Real> *md_out) {
   using namespace parthenon;
@@ -187,13 +177,7 @@ inline void AddAnisoFluxes(parthenon::MeshData<Real> *md_coef,
 
   static auto desc =
       parthenon::MakePackDescriptor<var_t>(md_out, {}, {PDOpt::WithFluxes});
-  static auto desc_coef = [&]() {
-    if constexpr (limited) {
-      return parthenon::MakePackDescriptor<cv::aniso_flux, cv::Dcell, cv::D>(md_coef);
-    } else {
-      return parthenon::MakePackDescriptor<cv::aniso_flux>(md_coef);
-    }
-  }();
+  static auto desc_coef = parthenon::MakePackDescriptor<cv::aniso_flux>(md_coef);
   auto pack = desc.GetPack(md_out);
   auto pack_coef = desc_coef.GetPack(md_coef);
 
@@ -210,26 +194,12 @@ inline void AddAnisoFluxes(parthenon::MeshData<Real> *md_coef,
         idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
           const auto &coords = pack.GetCoordinates(b);
           RiotLoop::inner(idx_range, [&](const int k, const int j, const int i) {
-            Real phi = 1.0;
-            if constexpr (limited) {
-              const Real d_mean =
-                  0.5 * (pack_coef(b, cv::Dcell(), k, j, i) +
-                         pack_coef(b, cv::Dcell(), k - koff, j - joff, i - ioff));
-              // D = 0 where the conductivities of both cells vanish
-              phi = pack_coef(b, te, cv::D(), k, j, i) /
-                    std::max(d_mean, std::numeric_limits<Real>::min());
-            }
             pack.flux(b, dir, var_t(), k, j, i) -=
-                phi * AnisoFaceFlux(coords, pack_coef, b, dim, k, j, i, koff, joff, ioff);
+                AnisoFaceFlux(coords, pack_coef, b, dim, k, j, i, koff, joff, ioff);
           });
         });
   }
 }
-
-//! The lagged-coefficient Jacobian of the electron conduction residual
-using ConductionEquation =
-    Ionization::LinearizedDiffusionEquation<ConductionVars::delta, ConductionVars::D,
-                                            ConductionVars::diag_loc>;
 
 //----------------------------------------------------------------------------------------
 //! \fn  void AddAnisoDiagonal
@@ -293,9 +263,8 @@ using ConductionEquation =
 //! (anisotropic, AddAnisoFluxes) on every grid, with the restricted W on the multigrid
 //! levels, and on the leaf grid of the outer solver the derivative of the face diffusion
 //! coefficients with respect to the electron temperature (newton, AddNewtonFluxes),
-//! which makes it non-symmetric. The multigrid levels leave out the flux limiter of the
-//! correction, and those whose blocks are a single cell wide the correction, since its
-//! cell flux reads two ghost layers.
+//! which makes it non-symmetric. The multigrid levels whose blocks are a single cell wide
+//! leave out the correction, since its cell flux reads two ghost layers.
 template <bool newton, bool anisotropic>
 class ConductionOperator : public ConductionEquation {
  public:
@@ -314,10 +283,8 @@ class ConductionOperator : public ConductionEquation {
       if (leaf) flux = tl.AddTask(flux, AddNewtonFluxes<cv::delta>, md_mat, md_in);
     }
     if constexpr (anisotropic) {
-      if (leaf) {
-        flux = tl.AddTask(flux, AddAnisoOperatorFluxes<true>, md_mat.get(), md_in.get());
-      } else if (RiotUtils::HasTwoGhostLayers(md_mat.get())) {
-        flux = tl.AddTask(flux, AddAnisoOperatorFluxes<false>, md_mat.get(), md_in.get());
+      if (leaf || RiotUtils::HasTwoGhostLayers(md_mat.get())) {
+        flux = tl.AddTask(flux, AddAnisoOperatorFluxes, md_mat.get(), md_in.get());
       }
     }
     return Ionization::AddFluxContribution<cv::delta>(tl, diag | flux, md_in, md_out);
@@ -334,13 +301,26 @@ class ConductionOperator : public ConductionEquation {
     return parthenon::TaskStatus::complete;
   }
 
+  //! The multigrid setup of each level: the ghosts of the restricted W, which the
+  //! correction reads
+  parthenon::TaskID AddSetupTasks(parthenon::TaskList &tl, parthenon::TaskID dependence,
+                                  std::shared_ptr<parthenon::MeshData<Real>> &md) {
+    if constexpr (anisotropic) {
+      auto pmesh = md->GetMeshPointer();
+      auto &md_w =
+          pmesh->mesh_data.Add("conduction_aniso", md, {ConductionVars::Daniso::name()});
+      return parthenon::AddBoundaryExchangeTasks<parthenon::BoundaryType::gmg_same>(
+          dependence, tl, md_w, pmesh->multilevel);
+    }
+    return dependence;
+  }
+
  private:
-  //! The correction fluxes of delta of md_in, with the flux limiter if limited
-  template <bool limited>
+  //! The correction fluxes of delta of md_in
   static parthenon::TaskStatus AddAnisoOperatorFluxes(parthenon::MeshData<Real> *md_mat,
                                                       parthenon::MeshData<Real> *md_in) {
     SetAnisoCellFlux<ConductionVars::delta>(md_in, md_mat);
-    AddAnisoFluxes<ConductionVars::delta, limited>(md_mat, md_in);
+    AddAnisoFluxes<ConductionVars::delta>(md_mat, md_in);
     return parthenon::TaskStatus::complete;
   }
 };

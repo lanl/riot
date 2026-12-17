@@ -119,7 +119,9 @@ void FillFaceEtaDir(MeshData<Real> *md, const Pack_t &v) {
 //!        chi k_B (beta_par - beta_perp) bhat bhat. The cross-field part is left out.
 //!        With nernst (which needs anisotropic), also nernst_coefficient, the sum over
 //!        the materials of the volume fraction times (beta_wedge / x_e) k_B tau_e / m_e,
-//!        for the Nernst and Ettingshausen effects.
+//!        for the Nernst and Ettingshausen effects. The thermoelectric and Nernst
+//!        coefficients are divided by 1 + heat_flux_ratio, the flux limiter of the
+//!        electron conduction, as kappa is.
 template <bool anisotropic, bool thermoelectric, bool nernst>
 void FillPlasmaResistivity(MeshData<Real> *md, const IndexDomain domain) {
   namespace ccmat = cell_variables::cell_averaged::mat;
@@ -129,6 +131,7 @@ void FillPlasmaResistivity(MeshData<Real> *md, const IndexDomain domain) {
   using te_perp = ccbulk::thermoelectric_perp;
   using te_aniso = ccbulk::thermoelectric_aniso;
   using nu_n = ccbulk::nernst_coefficient;
+  using limit_t = ConductionVars::heat_flux_ratio;
   static_assert(anisotropic || !thermoelectric, "thermoelectric needs anisotropic");
   static_assert(anisotropic || !nernst, "nernst needs anisotropic");
   auto pm = md->GetMeshPointer();
@@ -136,7 +139,7 @@ void FillPlasmaResistivity(MeshData<Real> *md, const IndexDomain domain) {
   auto v =
       riot::MakePack<ccmat::rho, cm::rho, ccmat::volume_fraction, cm::ionization_zbar,
                      ccbulk::electron_temperature, ccbulk::temperature, ccbulk::Deta,
-                     ccbulk::bfield, w, te_perp, te_aniso, nu_n>(md);
+                     ccbulk::bfield, w, te_perp, te_aniso, nu_n, limit_t>(md);
   if (v.GetNBlocks() == 0) return;
   const auto model = pkg->Param<Spitzer>("spitzer");
   auto &ionization = pm->packages.Get("ionization");
@@ -190,6 +193,15 @@ void FillPlasmaResistivity(MeshData<Real> *md, const IndexDomain domain) {
           }
         };
         auto nu = nernst_view();
+        // heat_flux_ratio is only registered, and so only viewed, with thermoelectric or
+        // nernst
+        auto limit = [&]() {
+          if constexpr (thermoelectric || nernst) {
+            return RiotLoop::make_var_view(idx_range, v, limit_t());
+          } else {
+            return inv_diff;
+          }
+        }();
         for (int m = 0; m < nmat; ++m) {
           auto rhom = RiotLoop::make_var_view(idx_range, v, cm::rho(m));
           auto fvm = RiotLoop::make_var_view(idx_range, v, ccmat::volume_fraction(m));
@@ -243,6 +255,7 @@ void FillPlasmaResistivity(MeshData<Real> *md, const IndexDomain domain) {
           auto sy = thermo_view(te_aniso(1));
           auto sz = thermo_view(te_aniso(2));
           RiotLoop::inner(idx_range, [&](const auto kji) {
+            [[maybe_unused]] const Real phi = 1.0 / (1.0 + limit(kji));
             const Real d_par = model(inv_diff(kji));
             const Real d_aniso = model(inv_diff_perp(kji)) - d_par;
             // bhat is bounded, so the round-off d_aniso at B = 0 cannot overflow
@@ -262,12 +275,13 @@ void FillPlasmaResistivity(MeshData<Real> *md, const IndexDomain domain) {
                   Transport::chi * Ionization::CouplingModelConstants::kberg;
               // beta_perp <= beta_par in every material, so the sums keep the order
               const Real s =
-                  std::sqrt(chi_kb * std::max(beta_par(kji) - beta_perp(kji), 0.0));
-              beta_perp(kji) *= chi_kb;
+                  std::sqrt(chi_kb * phi * std::max(beta_par(kji) - beta_perp(kji), 0.0));
+              beta_perp(kji) *= chi_kb * phi;
               beta_par(kji) = s * bh[0];
               sy(kji) = s * bh[1];
               sz(kji) = s * bh[2];
             }
+            if constexpr (nernst) nu(kji) *= phi;
           });
         } else {
           RiotLoop::inner(idx_range,

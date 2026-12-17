@@ -13,7 +13,7 @@
 // This file was made in part with generative AI.
 //
 // Electron heat conduction of the generalized Ohm's law: the backward Euler step for T_e,
-//   E_e(T_e) - E_e(T_e^n) + div q(T_e) = 0,  q = -dt kappa(T_e) grad T_e,
+//   E_e(T_e) - E_e(T_e^*) + div q(T_e) = 0,  q = -dt kappa(T_e) grad T_e,
 // solved by iterating the linearized solve (rho c_ve + div q') delta = residual with
 // kappa and c_ve at the latest iterate, T_e -= delta. The first iteration is the
 // linearized step. The energies are then updated by the divergence of the heat flux of
@@ -21,6 +21,9 @@
 // magnetized plasma (the braginskii model), kappa = kappa_perp I + (kappa_par -
 // kappa_perp) bhat bhat, the isotropic kappa_perp part on the faces and the positive
 // semi-definite correction from the cell gradient (SetAnisoCellFlux, AddAnisoFluxes).
+// T_e^* is the temperature after the field step. The flux limiter divides kappa, and the
+// thermoelectric coefficients of both steps, by a cell factor of T_e^n that is fixed for
+// the step (StartElectronStep).
 
 #include <algorithm>
 #include <array>
@@ -89,7 +92,8 @@ Conductivity ConductivityFromString(const std::string &model) {
 //!        derivatives of W are left out of the Jacobian. With wedge, also righi_leduc =
 //!        dt kappa_wedge bhat, with kappa_wedge = kappa_par r_wedge and r_wedge the ratio
 //!        of the cross-field to the parallel conductivity of
-//!        BraginskiiElectronConductivity, for the Righi-Leduc heat flux.
+//!        BraginskiiElectronConductivity, for the Righi-Leduc heat flux. Every
+//!        coefficient is divided by 1 + heat_flux_ratio (HeatFluxRatio).
 template <bool newton, bool wedge>
 void BraginskiiCellConduction(MeshData<Real> *md, const Real dt) {
   using TE = parthenon::TopologicalElement;
@@ -107,10 +111,10 @@ void BraginskiiCellConduction(MeshData<Real> *md, const Real dt) {
       materials->Param<parthenon::ParArray1D<int>>("d.EOS_from_matid");
   const auto &nphase = materials->Param<parthenon::ParArray1D<int>>("d.nphase");
 
-  auto v = riot::MakePack<cm::lT_cache, cm::lr_cache, cm::rho, ccmat::rho,
-                          ccbulk::electron_temperature, ccbulk::temperature,
-                          cm::ionization_zbar, ccmat::volume_fraction, ccbulk::bfield,
-                          cv::Dcell, cv::dDcell_dT, cv::Daniso, cv::righi_leduc>(md);
+  auto v = riot::MakePack<
+      cm::lT_cache, cm::lr_cache, cm::rho, ccmat::rho, ccbulk::electron_temperature,
+      ccbulk::temperature, cm::ionization_zbar, ccmat::volume_fraction, ccbulk::bfield,
+      cv::Dcell, cv::dDcell_dT, cv::Daniso, cv::righi_leduc, cv::heat_flux_ratio>(md);
   using lt = RiotUtils::LoopType<>;
   auto idx_space = lt::GetIndexSpace(IndexDomain::entire, 0, v.GetNBlocks(), md, TE::CC);
   RiotLoop::outer(
@@ -144,6 +148,7 @@ void BraginskiiCellConduction(MeshData<Real> *md, const Real dt) {
         auto bx = RiotLoop::make_var_view(idx_range, v, ccbulk::bfield(0));
         auto by = RiotLoop::make_var_view(idx_range, v, ccbulk::bfield(1));
         auto bz = RiotLoop::make_var_view(idx_range, v, ccbulk::bfield(2));
+        auto limit = RiotLoop::make_var_view(idx_range, v, cv::heat_flux_ratio());
         for (int m = 0; m < nmat; ++m) {
           auto rhom = RiotLoop::make_var_view(idx_range, v, cm::rho(m));
           auto fvm = RiotLoop::make_var_view(idx_range, v, ccmat::volume_fraction(m));
@@ -166,7 +171,7 @@ void BraginskiiCellConduction(MeshData<Real> *md, const Real dt) {
             const Real bmag = std::sqrt(SQR(bx(kji)) + SQR(by(kji)) + SQR(bz(kji)));
             const Real x = Transport::HallParameter(bmag, tau);
             const auto ratio = Transport::BraginskiiElectronConductivity(zbarf, x);
-            const Real d_par = dt * kappa0 * fvm(kji) * kappa;
+            const Real d_par = dt * kappa0 * fvm(kji) * kappa / (1.0 + limit(kji));
             const Real d = d_par * ratio.perp / ratio.par;
             d_perp(kji) = (m == 0) ? d : d_perp(kji) + d;
             d_aniso(kji) = (m == 0) ? d_par - d : d_aniso(kji) + d_par - d;
@@ -216,7 +221,8 @@ void BraginskiiCellConduction(MeshData<Real> *md, const Real dt) {
 }
 
 //----------------------------------------------------------------------------------------
-//! \brief Dcell = dt kappa in the cells of md, the entire domain
+//! \brief Dcell = dt kappa / (1 + heat_flux_ratio) in the cells of md, the entire domain,
+//!        with the flux limiter of HeatFluxRatio
 template <Conductivity model>
 void CellConduction(MeshData<Real> *md, const Real dt) {
   using TE = parthenon::TopologicalElement;
@@ -243,7 +249,8 @@ void CellConduction(MeshData<Real> *md, const Real dt) {
 
     auto v = riot::MakePack<cm::lT_cache, cm::lr_cache, cm::rho, ccmat::rho,
                             ccbulk::electron_temperature, ccbulk::temperature,
-                            cm::ionization_zbar, ccmat::volume_fraction, cv::Dcell>(md);
+                            cm::ionization_zbar, ccmat::volume_fraction, cv::Dcell,
+                            cv::heat_flux_ratio>(md);
     using lt = RiotUtils::LoopType<>;
     auto idx_space =
         lt::GetIndexSpace(IndexDomain::entire, 0, v.GetNBlocks(), md, TE::CC);
@@ -256,6 +263,7 @@ void CellConduction(MeshData<Real> *md, const Real dt) {
           auto tele =
               RiotLoop::make_var_view(idx_range, v, ccbulk::electron_temperature());
           auto tion = RiotLoop::make_var_view(idx_range, v, ccbulk::temperature());
+          auto limit = RiotLoop::make_var_view(idx_range, v, cv::heat_flux_ratio());
           for (int m = 0; m < nmat; ++m) {
             auto rhom = RiotLoop::make_var_view(idx_range, v, cm::rho(m));
             auto fvm = RiotLoop::make_var_view(idx_range, v, ccmat::volume_fraction(m));
@@ -267,7 +275,7 @@ void CellConduction(MeshData<Real> *md, const Real dt) {
               const Real kappa = Ionization::SpitzerHarmConductivity(
                   tele(kji), tion(kji), zbarm(kji) * ni, ni, mi, zbarm(kji), log_kind,
                   zbar_floor, ni_floor);
-              const Real d = dt * kappa0 * fvm(kji) * kappa;
+              const Real d = dt * kappa0 * fvm(kji) * kappa / (1.0 + limit(kji));
               d_cell(kji) = (m == 0) ? d : d_cell(kji) + d;
             });
             idx_range.TeamBarrier();
@@ -276,7 +284,8 @@ void CellConduction(MeshData<Real> *md, const Real dt) {
   } else {
     const Real inv_t0 = 1.0 / pkg->Param<Real>("electron_conductivity_temperature");
     const Real n = pkg->Param<Real>("electron_conductivity_exponent");
-    auto v = riot::MakePack<ccbulk::electron_temperature, cv::Dcell>(md);
+    auto v =
+        riot::MakePack<ccbulk::electron_temperature, cv::Dcell, cv::heat_flux_ratio>(md);
     RiotFlatLoop::four_d(
         "GeneralizedOhm::CellConduction",
         RiotFlatLoop::GetIndexSpace(IndexDomain::entire, v.GetNBlocks(), md),
@@ -285,32 +294,40 @@ void CellConduction(MeshData<Real> *md, const Real dt) {
           if constexpr (model == Conductivity::PowerLaw) {
             kappa *= std::pow(v(b, ccbulk::electron_temperature(), k, j, i) * inv_t0, n);
           }
-          v(b, cv::Dcell(), k, j, i) = dt * kappa;
+          v(b, cv::Dcell(), k, j, i) =
+              dt * kappa / (1.0 + v(b, cv::heat_flux_ratio(), k, j, i));
         });
   }
 }
 
 //----------------------------------------------------------------------------------------
-//! \brief Average Dcell of md to the faces of md_out, D = (D_L + D_R) / 2. With limited,
-//!        D is divided by 1 + |q| / (f q_fs), with |q| = D |T_R - T_L| / (dt dx) the
-//!        face-normal heat flux, q_fs = n_e k_B T_e sqrt(k_B T_e / m_e) the
-//!        free-streaming flux averaged over the two cells and f the
-//!        electron_flux_limiter, which bounds |q| by f q_fs. With anisotropic, q includes
-//!        the anisotropic correction of aniso_flux (AnisoFaceFlux), which the limiter
-//!        then scales by the same factor (AddAnisoFluxes).
-template <bool limited, bool anisotropic>
-void DiffusionToFaces(MeshData<Real> *md, MeshData<Real> *md_out, const Real dt,
-                      const Real flux_limiter) {
+//! \brief Call f with the conductivity model as a std::integral_constant
+template <class F>
+void DispatchConductivity(const Conductivity model, F &&f) {
+  using C = Conductivity;
+  switch (model) {
+  case C::Constant:
+    f(std::integral_constant<C, C::Constant>());
+    break;
+  case C::PowerLaw:
+    f(std::integral_constant<C, C::PowerLaw>());
+    break;
+  case C::Spitzer:
+    f(std::integral_constant<C, C::Spitzer>());
+    break;
+  case C::Braginskii:
+    f(std::integral_constant<C, C::Braginskii>());
+    break;
+  }
+}
+
+//----------------------------------------------------------------------------------------
+//! \brief Average Dcell of md to the faces of md_out, D = (D_L + D_R) / 2
+void DiffusionToFaces(MeshData<Real> *md, MeshData<Real> *md_out) {
   using TE = parthenon::TopologicalElement;
-  using Ionization::CouplingModelConstants::kberg;
-  using Ionization::CouplingModelConstants::me;
-  auto v = riot::MakePack<cv::Dcell, ccbulk::electron_temperature,
-                          ccbulk::electron_number_density, cv::aniso_flux>(md);
+  auto v = riot::MakePack<cv::Dcell>(md);
   auto v_out = riot::MakePack<cv::D>(md_out);
   const int ndim = md->GetParentPointer()->ndim;
-  const Real inv_f_dt = limited ? 1.0 / (flux_limiter * dt) : 0.0;
-  // Without electrons (q_fs = 0) the limited flux vanishes
-  constexpr Real tiny = std::numeric_limits<Real>::min();
   // The stencil reaches the low-side neighbor, so this loop uses (k, j, i)
   for (int dim = 0; dim < ndim; ++dim) {
     const auto te = dim == 0 ? TE::F1 : (dim == 1 ? TE::F2 : TE::F3);
@@ -322,70 +339,136 @@ void DiffusionToFaces(MeshData<Real> *md, MeshData<Real> *md_out, const Real dt,
         lt::GetIndexSpace(IndexDomain::interior, 0, v.GetNBlocks(), md, te);
     RiotLoop::outer(
         idx_space_face, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
-          const auto &coords = v.GetCoordinates(b);
           RiotLoop::inner(idx_range, [&](const int k, const int j, const int i) {
-            const Real d_face = 0.5 * (v(b, cv::Dcell(), k, j, i) +
-                                       v(b, cv::Dcell(), k - koff, j - joff, i - ioff));
-            if constexpr (limited) {
-              const Real tr = v(b, ccbulk::electron_temperature(), k, j, i);
-              const Real tl =
-                  v(b, ccbulk::electron_temperature(), k - koff, j - joff, i - ioff);
-              const Real nr = v(b, ccbulk::electron_number_density(), k, j, i);
-              const Real nl =
-                  v(b, ccbulk::electron_number_density(), k - koff, j - joff, i - ioff);
-              const Real q_fs = 0.5 * (nr * (kberg * tr) * std::sqrt(kberg * tr / me) +
-                                       nl * (kberg * tl) * std::sqrt(kberg * tl / me));
-              Real q = d_face * (tr - tl) / coords.Dxc(dim + 1, k, j, i);
-              if constexpr (anisotropic) {
-                q += AnisoFaceFlux(coords, v, b, dim, k, j, i, koff, joff, ioff);
-              }
-              q = std::abs(q);
-              v_out(b, te, cv::D(), k, j, i) =
-                  d_face / (1.0 + q * inv_f_dt / std::max(q_fs, tiny));
-            } else {
-              v_out(b, te, cv::D(), k, j, i) = d_face;
-            }
+            v_out(b, te, cv::D(), k, j, i) =
+                0.5 * (v(b, cv::Dcell(), k, j, i) +
+                       v(b, cv::Dcell(), k - koff, j - joff, i - ioff));
           });
         });
   }
 }
 
-template <Conductivity model>
-void Conduction(MeshData<Real> *md, MeshData<Real> *md_out, const Real dt,
-                const Real flux_limiter) {
-  CellConduction<model>(md, dt);
-  constexpr bool anisotropic = model == Conductivity::Braginskii;
-  // The correction flux of T_e, for the limiter and the residual
-  if constexpr (anisotropic) SetAnisoCellFlux<ccbulk::electron_temperature>(md, md_out);
-  if (flux_limiter > 0.0) {
-    DiffusionToFaces<true, anisotropic>(md, md_out, dt, flux_limiter);
-  } else {
-    DiffusionToFaces<false, anisotropic>(md, md_out, dt, flux_limiter);
-  }
-}
-
 //----------------------------------------------------------------------------------------
 //! \brief The diffusion coefficients at the current T_e: Dcell = dt kappa in the cells
-//!        of md and the face D, with the flux limiter, in md_out. With the braginskii
-//!        model, kappa is kappa_perp, and Daniso and the correction flux aniso_flux of
-//!        T_e are set as well.
+//!        of md and the face D in md_out, both limited by the heat_flux_ratio of the
+//!        start of the step. With the braginskii model, kappa is kappa_perp, and Daniso
+//!        and the correction flux aniso_flux of T_e are set as well.
 TaskStatus CalculateConduction(MeshData<Real> *md, MeshData<Real> *md_out,
                                const Real dt) {
   auto &pkg = md->GetParentPointer()->packages.Get("generalized_ohm");
+  DispatchConductivity(pkg->Param<Conductivity>("electron_conductivity_model"),
+                       [&](auto model_t) {
+                         constexpr Conductivity model = decltype(model_t)::value;
+                         CellConduction<model>(md, dt);
+                         // The correction flux of T_e, for the residual
+                         if constexpr (model == Conductivity::Braginskii) {
+                           SetAnisoCellFlux<ccbulk::electron_temperature>(md, md_out);
+                         }
+                       });
+  DiffusionToFaces(md, md_out);
+  return TaskStatus::complete;
+}
+
+//----------------------------------------------------------------------------------------
+//! \brief heat_flux_ratio = |q| / (f q_fs) in the interior cells of md, from the heat
+//!        flux q of the unlimited conductivity of the current T_e, the free-streaming
+//!        flux q_fs = n_e k_B T_e sqrt(k_B T_e / m_e) and the electron_flux_limiter f.
+//!        Each face has the ratio of its face-normal flux, isotropic plus anisotropic
+//!        correction (AnisoFaceFlux), to the mean q_fs of its two cells, and the
+//!        component along each direction is the larger of the two faces of the cell, so
+//!        a cold cell ahead of a front sees the flux into it, against the q_fs of the hot
+//!        side. The conductivities of the step are divided by 1 + heat_flux_ratio, which
+//!        bounds |q| by about f q_fs.
+template <bool anisotropic>
+void HeatFluxRatio(MeshData<Real> *md, const Real flux_limiter) {
+  using TE = parthenon::TopologicalElement;
+  using Ionization::CouplingModelConstants::kberg;
+  using Ionization::CouplingModelConstants::me;
+  using tele = ccbulk::electron_temperature;
+  auto v = riot::MakePack<cv::Dcell, tele, ccbulk::electron_number_density,
+                          cv::aniso_flux, cv::heat_flux_ratio>(md);
+  const int ndim = md->GetParentPointer()->ndim;
+  using lt = RiotUtils::LoopType<>;
+  auto idx_space =
+      lt::GetIndexSpace(IndexDomain::interior, 0, v.GetNBlocks(), md, TE::CC);
+  // The stencil reaches both neighbors in each direction, so this loop uses (k, j, i)
+  RiotLoop::outer(
+      idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
+        const auto &coords = v.GetCoordinates(b);
+        RiotLoop::inner(idx_range, [&](const int k, const int j, const int i) {
+          auto free_streaming = [&](const int kc, const int jc, const int ic) {
+            const Real kt = kberg * v(b, tele(), kc, jc, ic);
+            return v(b, ccbulk::electron_number_density(), kc, jc, ic) * kt *
+                   std::sqrt(kt / me);
+          };
+          // The face-normal flux through the low face of cell (k, j, i) along dim over
+          // the free-streaming flux of the face, the mean of its two cells, which the
+          // hot cell sets at a front
+          auto face_ratio = [&](const int dim, const int kf, const int jf,
+                                const int if_) {
+            const int io = dim == 0;
+            const int jo = dim == 1;
+            const int ko = dim == 2;
+            Real q =
+                0.5 *
+                (v(b, cv::Dcell(), kf, jf, if_) +
+                 v(b, cv::Dcell(), kf - ko, jf - jo, if_ - io)) *
+                (v(b, tele(), kf, jf, if_) - v(b, tele(), kf - ko, jf - jo, if_ - io)) /
+                coords.Dxc(dim + 1, kf, jf, if_);
+            if constexpr (anisotropic) {
+              q += AnisoFaceFlux(coords, v, b, dim, kf, jf, if_, ko, jo, io);
+            }
+            return parthenon::robust::ratio(
+                std::abs(q), 0.5 * flux_limiter *
+                                 (free_streaming(kf, jf, if_) +
+                                  free_streaming(kf - ko, jf - jo, if_ - io)));
+          };
+          Real g2 = 0.0;
+          for (int dim = 0; dim < ndim; ++dim) {
+            const Real g =
+                std::max(face_ratio(dim, k, j, i),
+                         face_ratio(dim, k + (dim == 2), j + (dim == 1), i + (dim == 0)));
+            g2 += g * g;
+          }
+          // Bounded, so that it can be prolongated
+          v(b, cv::heat_flux_ratio(), k, j, i) =
+              std::min(std::sqrt(g2), parthenon::robust::LARGE<Real>());
+        });
+      });
+}
+
+//----------------------------------------------------------------------------------------
+//! \brief At the start of the step of the generalized Ohm's law, store T_e^n in
+//!        temp_tstep_criterion, for the T_e change criterion of the timestep at the end
+//!        of the electron step, and with the flux limiter set heat_flux_ratio from the
+//!        unlimited conductivity of T_e^n (HeatFluxRatio). It is fixed for the step, and
+//!        limits kappa and the thermoelectric coefficients of both the field and
+//!        electron steps alike. The ghosts of heat_flux_ratio are left to an exchange.
+TaskStatus StartElectronStep(MeshData<Real> *md) {
+  auto &pkg = md->GetParentPointer()->packages.Get("generalized_ohm");
   const Real flux_limiter = pkg->Param<Real>("electron_flux_limiter");
-  switch (pkg->Param<Conductivity>("electron_conductivity_model")) {
-  case Conductivity::Constant:
-    Conduction<Conductivity::Constant>(md, md_out, dt, flux_limiter);
-    break;
-  case Conductivity::PowerLaw:
-    Conduction<Conductivity::PowerLaw>(md, md_out, dt, flux_limiter);
-    break;
-  case Conductivity::Spitzer:
-    Conduction<Conductivity::Spitzer>(md, md_out, dt, flux_limiter);
-    break;
-  case Conductivity::Braginskii:
-    Conduction<Conductivity::Braginskii>(md, md_out, dt, flux_limiter);
-    break;
+  auto v = riot::MakePack<ccbulk::electron_temperature, cv::temp_tstep_criterion,
+                          cv::heat_flux_ratio>(md);
+  RiotFlatLoop::four_d(
+      "GeneralizedOhm::StartElectronStep",
+      RiotFlatLoop::GetIndexSpace(IndexDomain::entire, v.GetNBlocks(), md),
+      KOKKOS_LAMBDA(const int b, const int k, const int j, const int i) {
+        v(b, cv::temp_tstep_criterion(), k, j, i) =
+            v(b, ccbulk::electron_temperature(), k, j, i);
+        // The unlimited conductivity
+        v(b, cv::heat_flux_ratio(), k, j, i) = 0.0;
+      });
+  if (flux_limiter > 0.0) {
+    DispatchConductivity(pkg->Param<Conductivity>("electron_conductivity_model"),
+                         [&](auto model_t) {
+                           constexpr Conductivity model = decltype(model_t)::value;
+                           constexpr bool anisotropic = model == Conductivity::Braginskii;
+                           CellConduction<model>(md, 1.0);
+                           if constexpr (anisotropic) {
+                             SetAnisoCellFlux<ccbulk::electron_temperature>(md, md);
+                           }
+                           HeatFluxRatio<anisotropic>(md, flux_limiter);
+                         });
   }
   return TaskStatus::complete;
 }
@@ -465,7 +548,8 @@ TaskStatus AddPeltierFluxes(MeshData<Real> *md, MeshData<Real> *md_rhs, const Re
 }
 
 //----------------------------------------------------------------------------------------
-//! \brief Store T_e^n in temperature_old, the start of the step
+//! \brief Store T_e at the start of the electron step, T_e^* after the field step, in
+//!        temperature_old
 TaskStatus StoreTemperature(MeshData<Real> *md) {
   auto v = riot::MakePack<ccbulk::electron_temperature, cv::temperature_old>(md);
   RiotFlatLoop::four_d(
@@ -481,7 +565,7 @@ TaskStatus StoreTemperature(MeshData<Real> *md) {
 //----------------------------------------------------------------------------------------
 //! \brief The heat capacity sum_m f_m rho_m c_ve,m at the iterate T_e in diag_loc of
 //!        md_out and, with residual, the local part of the residual, sum_m f_m rho_m
-//!        (e_m(T_e) - e_m(T_e^n)), in delta of md_rhs, with T_e^n from temperature_old
+//!        (e_m(T_e) - e_m(T_e^*)), in delta of md_rhs, with T_e^* from temperature_old
 template <bool residual>
 void LocalTerms(MeshData<Real> *md, MeshData<Real> *md_out, MeshData<Real> *md_rhs) {
   auto pm = md->GetParentPointer();
@@ -613,8 +697,10 @@ TaskStatus Completion(std::shared_ptr<reduce_t> l1, std::shared_ptr<int> passes,
 
 //----------------------------------------------------------------------------------------
 //! \brief Add -div q, held in delta of md_rhs, to the electron and total energies, and
-//!        set the T_e change criterion of the timestep. T_e is the final iterate, the
-//!        guess for the temperature of the new energy.
+//!        set the T_e change criterion of the timestep from the change of T_e across the
+//!        step of the generalized Ohm's law, field step included, with T_e^n held in
+//!        temp_tstep_criterion (StartElectronStep). T_e is the final iterate, the guess
+//!        for the temperature of the new energy.
 TaskStatus UpdateStateFromFluxes(MeshData<Real> *md_base, MeshData<Real> *md_rhs,
                                  const Real dt) {
   auto &pkg = md_base->GetParentPointer()->packages.Get("generalized_ohm");
@@ -624,8 +710,7 @@ TaskStatus UpdateStateFromFluxes(MeshData<Real> *md_base, MeshData<Real> *md_rhs
   auto v = riot::MakePack<cv::delta>(md_rhs);
   auto v_base =
       riot::MakePack<ccbulk::electron_temperature, ccbulk::total_material_energy,
-                     ccbulk::electron_internal_energy, cv::temperature_old,
-                     cv::temp_tstep_criterion>(md_base);
+                     ccbulk::electron_internal_energy, cv::temp_tstep_criterion>(md_base);
   RiotFlatLoop::four_d(
       "GeneralizedOhm::UpdateStateFromConductionFluxes",
       RiotFlatLoop::GetIndexSpace(IndexDomain::interior, v.GetNBlocks(), md_rhs),
@@ -635,7 +720,7 @@ TaskStatus UpdateStateFromFluxes(MeshData<Real> *md_base, MeshData<Real> *md_rhs
         v_base(b, ccbulk::total_material_energy(), k, j, i) += dE;
         // The ~logarithmic change of T_e, as in the ionization conduction
         const Real tele = v_base(b, ccbulk::electron_temperature(), k, j, i);
-        const Real tele_old = v_base(b, cv::temperature_old(), k, j, i);
+        const Real tele_old = v_base(b, cv::temp_tstep_criterion(), k, j, i);
         const Real Tscale = std::max(tele, tele_old);
         const Real del = Tscale > T_scale_floor
                              ? std::abs(tele - tele_old) /
@@ -723,14 +808,14 @@ bool InitializeElectronConduction(StateDescriptor *pkg, ParameterInput *pin) {
                                "Relative L1 change of T_e at which the electron "
                                "conduction iterations stop"));
   const bool newton = pin->GetOrAddBoolean(
-      "generalized_ohm", "electron_conduction_newton", false,
-      "Newton (rather than lagged-coefficient) Jacobian of the electron conduction "
-      "iterations");
+      "generalized_ohm", "electron_conduction_newton", true,
+      "Newton (rather than lagged-coefficient, Picard) Jacobian of the electron "
+      "conduction iterations");
   params.Add("electron_conduction_newton", newton);
   const Real flux_limiter =
       pin->GetOrAddReal("generalized_ohm", "electron_flux_limiter", 0.0,
-                        "Electron heat flux limiter f, bounding the flux by f n_e k_B "
-                        "T_e v_te; 0 for none");
+                        "Electron heat flux limiter f, bounding the flux by about f "
+                        "n_e k_B T_e v_te, of kappa and beta alike; 0 for none");
   PARTHENON_REQUIRE_THROWS(flux_limiter >= 0.0,
                            "generalized_ohm/electron_flux_limiter must be non-negative");
   params.Add("electron_flux_limiter", flux_limiter);
@@ -739,8 +824,8 @@ bool InitializeElectronConduction(StateDescriptor *pkg, ParameterInput *pin) {
   // above T_scale_floor
   params.Add("fractional_change_scale",
              pin->GetOrAddReal("generalized_ohm", "fractional_change_scale", 0.1,
-                               "Allowed fractional change of T_e in the electron "
-                               "conduction step"));
+                               "Allowed fractional change of T_e in the step of the "
+                               "generalized Ohm's law"));
   params.Add("T_scale_floor",
              pin->GetOrAddReal("generalized_ohm", "T_scale_floor", 1.0,
                                "Temperature below which the change of T_e does not "
@@ -839,8 +924,9 @@ bool InitializeElectronConduction(StateDescriptor *pkg, ParameterInput *pin) {
 
 //----------------------------------------------------------------------------------------
 //! \fn  Real GeneralizedOhm::ElectronConductionTimestep
-//! \brief The timestep at which the change of T_e of the latest step, about
-//!        |T_e - T_e^n| / (T_e fractional_change_scale) per step, would be 1
+//! \brief The timestep at which the change of T_e of the latest step of the generalized
+//!        Ohm's law, about |T_e - T_e^n| / (T_e fractional_change_scale) per step, would
+//!        be 1
 Real ElectronConductionTimestep(MeshData<Real> *md) {
   auto v = riot::MakePack<cv::temp_tstep_criterion>(md);
   using rt = RiotUtils::ReductionType<Kokkos::Max<Real>>;
@@ -855,6 +941,26 @@ Real ElectronConductionTimestep(MeshData<Real> *md) {
       });
   // Before the first step the criterion is zero
   return max_rate > 0.0 ? 1.0 / max_rate : std::numeric_limits<Real>::max();
+}
+
+//----------------------------------------------------------------------------------------
+//! \fn  TaskID GeneralizedOhm::AddStartElectronStepTasks
+//! \brief The first tasks of the step of the generalized Ohm's law, before the field step
+//!        if there is one: T_e^n for the timestep and, with the flux limiter, the
+//!        heat_flux_ratio of T_e^n with its ghosts (StartElectronStep)
+parthenon::TaskID AddStartElectronStepTasks(parthenon::TaskList &tl,
+                                            parthenon::TaskID dependency,
+                                            std::shared_ptr<MeshData<Real>> &md_base) {
+  auto pmesh = md_base->GetMeshPointer();
+  auto start = tl.AddTask(dependency, StartElectronStep, md_base.get());
+  if (!(pmesh->packages.Get("generalized_ohm")->Param<Real>("electron_flux_limiter") >
+        0.0)) {
+    return start;
+  }
+  auto &md_ratio =
+      pmesh->mesh_data.Add("gol_heat_flux_ratio", md_base, {cv::heat_flux_ratio::name()});
+  return parthenon::AddBoundaryExchangeTasks<parthenon::BoundaryType::any>(
+      start, tl, md_ratio, pmesh->multilevel);
 }
 
 //----------------------------------------------------------------------------------------
@@ -905,6 +1011,7 @@ parthenon::TaskCollection ElectronConductionStep(Mesh *pmesh, parthenon::SimTime
       pkg->Param<Conductivity>("electron_conductivity_model") == Conductivity::Braginskii;
   const bool thermoelectric = pkg->Param<bool>("thermoelectric");
   const bool righi_leduc = pkg->Param<bool>("righi_leduc");
+  const bool implicit = pkg->Param<bool>("implicit");
   auto l1 = pkg->Param<std::shared_ptr<reduce_t>>("conduction_l1");
   auto solver =
       pkg->Param<std::shared_ptr<parthenon::solvers::SolverBase>>("conduction_solver");
@@ -930,10 +1037,12 @@ parthenon::TaskCollection ElectronConductionStep(Mesh *pmesh, parthenon::SimTime
     // restricted coefficients
     RiotUtils::AddMultigridSolverContainers(pmesh, i, base_container, solver_vars);
 
-    auto store = tl.AddTask(none, StoreTemperature, md_base.get());
+    // Without the field step the step of the generalized Ohm's law starts here
+    auto start = implicit ? none : AddStartElectronStepTasks(tl, none, md_base);
+    auto store = tl.AddTask(start, StoreTemperature, md_base.get());
     // The Peltier flux of the current of B^{n+1}, from the resistive step
     if (thermoelectric) store = tl.AddTask(store, SetPeltierCellFlux, md_base.get());
-    // The Righi-Leduc velocity of T_e^n, of the edge w corrected at fine-coarse
+    // The Righi-Leduc velocity of T_e^*, of the edge w corrected at fine-coarse
     // boundaries so that it has no divergence on any level
     if (righi_leduc) {
       auto &md_rl = pmesh->mesh_data.AddShallow("righi_leduc", md_base,
@@ -977,23 +1086,6 @@ parthenon::TaskCollection ElectronConductionStep(Mesh *pmesh, parthenon::SimTime
         rhs = rhs | itl.AddTask(coef, SetNewtonCoefficient, md_base.get());
       }
       auto setup = solver->AddSetupTasks(itl, rhs, i, pmesh);
-      // The ghosts of the restricted W on the multigrid levels
-      if (anisotropic) {
-        auto exchange = setup;
-        for (int level = pmesh->GetGMGMinLevel(); level <= pmesh->GetGMGMaxLevel();
-             ++level) {
-          auto partitions = pmesh->GetMultigridBlockPartitions(level);
-          if (i >= partitions.size()) continue;
-          auto &md_level = pmesh->mesh_data.Add("base", partitions[i]);
-          auto &md_w =
-              pmesh->mesh_data.Add("conduction_aniso", md_level, {cv::Daniso::name()});
-          exchange =
-              exchange |
-              parthenon::AddBoundaryExchangeTasks<parthenon::BoundaryType::gmg_same>(
-                  setup, itl, md_w, pmesh->multilevel);
-        }
-        setup = exchange;
-      }
       auto solve = solver->AddTasks(itl, setup, i, pmesh);
       // delta in the ghosts, so the iterate is current there for the coefficients
       auto exchange = parthenon::AddBoundaryExchangeTasks<parthenon::BoundaryType::any>(

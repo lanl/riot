@@ -72,6 +72,9 @@ TaskStatus AddOhmicHeating(MeshData<Real> *md, MeshData<Real> *dudt);
 // electron_conduction.cpp
 bool InitializeElectronConduction(StateDescriptor *pkg, ParameterInput *pin);
 Real ElectronConductionTimestep(MeshData<Real> *md);
+parthenon::TaskID AddStartElectronStepTasks(parthenon::TaskList &tl,
+                                            parthenon::TaskID dependency,
+                                            std::shared_ptr<MeshData<Real>> &md_base);
 Real RighiLeducTimestep(MeshData<Real> *md);
 Real electron_conduction_iterations(MeshData<Real> *md);
 Real electron_conduction_solver_iterations(MeshData<Real> *md);

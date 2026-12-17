@@ -347,6 +347,15 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
   const bool explicit_resistivity = resistivity && !params.Get<bool>("implicit");
   params.Add("explicit_resistivity", explicit_resistivity);
   const bool electron_conduction = InitializeElectronConduction(pkg.get(), pin);
+  // The flux limiter of kappa and beta, |q| / (f q_fs) of the start of the step, zero
+  // (no limiting) unless the electron step has a limiter. Exchanged by the steps.
+  if (electron_conduction || params.Get<bool>("nernst")) {
+    static const parthenon::MetadataFlag OperatorSplit =
+        Metadata::GetOrAddFlag(riot::metadata::OperatorSplit);
+    pkg->AddField<ConductionVars::heat_flux_ratio>(
+        Metadata({Metadata::Cell, Metadata::Derived, Metadata::OneCopy,
+                  Metadata::FillGhost, OperatorSplit}));
+  }
   if (explicit_resistivity || electron_conduction || params.Get<bool>("nernst")) {
     pkg->EstimateTimestepMesh = EstimateTimestepMesh;
   }
@@ -419,6 +428,7 @@ parthenon::TaskCollection ResistiveStep(Mesh *pmesh, parthenon::SimTime &tm,
   const bool thermoelectric = pkg->Param<bool>("thermoelectric");
   const bool biermann = pkg->Param<bool>("biermann");
   const bool nernst = pkg->Param<bool>("nernst");
+  const bool electron_conduction = pkg->Param<bool>("electron_conduction");
 
   const int num_partitions = pmesh->DefaultNumPartitions();
   parthenon::TaskRegion &tr = tc.AddRegion(num_partitions);
@@ -441,7 +451,10 @@ parthenon::TaskCollection ResistiveStep(Mesh *pmesh, parthenon::SimTime &tm,
     // restricted eta
     RiotUtils::AddMultigridSolverContainers(pmesh, i, "resistivity_base", base_fields);
 
-    auto fill = tl.AddTask(none, FillResistivity, md_base.get());
+    // The step of the generalized Ohm's law starts here, with the flux limiter of T_e^n
+    auto begin =
+        electron_conduction ? AddStartElectronStepTasks(tl, none, md_base) : none;
+    auto fill = tl.AddTask(begin, FillResistivity, md_base.get());
     auto copy =
         tl.AddTask(fill, CopyBToResistiveSolve, md_base.get(), md_u.get(), md_rhs.get());
     if (thermoelectric || biermann || nernst) {
@@ -455,22 +468,6 @@ parthenon::TaskCollection ResistiveStep(Mesh *pmesh, parthenon::SimTime &tm,
       copy = tl.AddTask(set, AddSourceRHS, md_rhs.get(), dt);
     }
     auto setup = solver->AddSetupTasks(tl, copy, i, pmesh);
-    // The ghosts of the restricted Deta_aniso on the multigrid levels
-    if (anisotropic) {
-      auto exchange = setup;
-      for (int level = pmesh->GetGMGMinLevel(); level <= pmesh->GetGMGMaxLevel();
-           ++level) {
-        auto partitions = pmesh->GetMultigridBlockPartitions(level);
-        if (i >= partitions.size()) continue;
-        auto &md_level = pmesh->mesh_data.Add("base", partitions[i]);
-        auto &md_w = pmesh->mesh_data.Add("resistivity_aniso", md_level,
-                                          {ccbulk::Deta_aniso::name()});
-        exchange = exchange |
-                   parthenon::AddBoundaryExchangeTasks<parthenon::BoundaryType::gmg_same>(
-                       setup, tl, md_w, multilevel);
-      }
-      setup = exchange;
-    }
     auto solve = solver->AddTasks(tl, setup, i, pmesh);
     if (i == 0) {
       tl.AddTask(solve, [pkg, solver]() {

@@ -314,7 +314,7 @@ block.
   the ``spitzer`` model.
 
 The face conductivity is the mean of the two cells. With
-``electron_conduction_newton`` the Jacobian also has its derivative with
+``electron_conduction_newton`` (the default) the Jacobian also has its derivative with
 respect to :math:`T_e` in either cell, with :math:`\partial\kappa/\partial T_e
 = s\,\kappa/T_e` and :math:`s` the exponent of the model in :math:`T_e` (0 for
 ``constant``, :math:`n` for ``power_law`` and 5/2 for ``spitzer``, neglecting
@@ -335,8 +335,7 @@ the residual and of the Jacobian on every grid: the multigrid levels restrict
 :math:`\mathsf{W} = \vec{a}\vec{a}^T` (levels of single-cell blocks, which
 cannot fill the two ghost layers of the stencil, keep :math:`\kappa_\perp`
 only), and the Jacobi diagonal adds :math:`\tfrac{1}{2}(\sum_d
-\sqrt{W_{dd}}/\Delta x_d)^2`. The flux limiter and the Newton terms are on
-the leaf grid only. In ``conduction_aniso.py --noise 8`` (hydrogen at
+\sqrt{W_{dd}}/\Delta x_d)^2`. The Newton terms are on the leaf grid only. In ``conduction_aniso.py --noise 8`` (hydrogen at
 :math:`10^7` K and :math:`10^{-3}` g/cm\ :sup:`3`), the linear iterations of a
 nonlinear iteration (``electron_conduction_solver_iterations``) are
 
@@ -373,15 +372,23 @@ is meant for mild anisotropy, :math:`x_e \lesssim 1` and
 :math:`\kappa_\parallel/\kappa_\perp \lesssim 10`.
 
 Setting ``electron_flux_limiter`` to :math:`f > 0` limits the heat flux
-smoothly, dividing the conductivity on each face by :math:`1 + |q|/(f
-q_{fs})`, with :math:`|q| = \kappa\,|T_R - T_L|/\Delta x` the face-normal
-Spitzer–Härm flux and :math:`q_{fs} = n_e k_B T_e \sqrt{k_B T_e/m_e}` the
-free-streaming flux, averaged over the two cells. The flux is then bounded by
-:math:`f q_{fs}`. With ``braginskii``, :math:`|q|` includes the anisotropic
-correction. The limiter is evaluated at each iterate and lagged in the
-Jacobian, so Newton iterations converge only linearly where it acts.
+smoothly. At the start of the step of the generalized Ohm's law each cell
+gets :math:`\phi = 1/(1 + |q|/(f q_{fs}))` (``gol::heat_flux_ratio`` holds
+:math:`|q|/(f q_{fs})`), with :math:`|q|` the Spitzer–Härm flux of
+:math:`T_e^n` and :math:`q_{fs} = n_e k_B T_e \sqrt{k_B T_e/m_e}` the
+free-streaming flux, both on the faces, :math:`q_{fs}` averaged over the two
+cells, taking in each direction the larger ratio of the cell's two faces.
+With ``braginskii``, :math:`|q|` includes the anisotropic correction. The
+limiter needs ``electron_conduction``. :math:`\phi` is fixed for the step and multiplies every electron
+coefficient, :math:`\kappa_\parallel`, :math:`\kappa_\perp`,
+:math:`\kappa_\wedge` and :math:`\beta`, in both the field and the electron
+steps, so the thermoelectric coupling stays well-posed, the operator stays
+symmetric and the Newton iterations converge quadratically. The flux is
+bounded by about :math:`f q_{fs}`, exceeded within a step by about the
+relative change of :math:`T_e` in it.
 
-The time step limits the change of :math:`T_e` in a step to about
+The time step limits the change of :math:`T_e` across the step of the
+generalized Ohm's law, from :math:`T_e^n`, to about
 ``fractional_change_scale`` of :math:`\max(T_e, T_\mathrm{floor})`, with
 :math:`T_\mathrm{floor}` = ``T_scale_floor``.
 
@@ -389,8 +396,8 @@ The time step limits the change of :math:`T_e` in a step to about
 :math:`\kappa \propto T^{5/2}` (``power_law``) against its self-similar
 solution. At about 450 explicit diffusion times per step the linearized step
 (``--iterations 1``) lags the front by a quarter, while the converged step
-keeps it within a cell, in 16 to 35 iterations per step (5 to 11 with
-``--newton``).
+keeps it within a cell, in 5 to 11 Newton iterations per step
+(``--newton``) or 16 to 35 Picard iterations.
 
 Thermoelectric Coupling
 ~~~~~~~~~~~~~~~~~~~~~~~
@@ -505,8 +512,7 @@ enters the right-hand side of the field solve and the final EMF and Poynting
 flux, so its work goes to the electrons and :math:`\nabla\!\cdot\!\vec{B}`
 stays at round-off. The package then limits the time step to
 :math:`\Delta t \le C / \max\sum_d |u_{N,d}|/\Delta x_d`, with the ``cfl``
-:math:`C` of the ``<hydro>`` block. The electron heat flux limiter does not
-yet limit :math:`\beta_\wedge`.
+:math:`C` of the ``<hydro>`` block.
 
 Ettingshausen Effect
 ~~~~~~~~~~~~~~~~~~~~
@@ -567,8 +573,7 @@ residual and to the final fluxes, so both energies are updated by its
 divergence and :math:`T_e` keeps within its range. The package then limits the
 time step to :math:`\Delta t \le C\min 2V\rho c_{v,e}/\sum_f |u_f| A_f`, with
 the ``cfl`` :math:`C` of the ``<hydro>`` block. Dropping the divergence-free
-part changes the flux through the boundary of a domain that is not periodic, and
-the electron heat flux limiter does not limit :math:`\kappa_\wedge`.
+part changes the flux through the boundary of a domain that is not periodic.
 
 Initial Conditions
 ------------------
@@ -748,12 +753,12 @@ Input Parameters
      - Tolerance on :math:`\sum|\delta T_e|/\sum T_e` of the iterations.
    * - electron_conduction_newton
      - bool
-     - ``false``
+     - ``true``
      - Add the :math:`\partial\kappa/\partial T_e` terms to the Jacobian (Newton).
    * - electron_flux_limiter
      - Real
      - ``0``
-     - Heat flux limiter :math:`f`, bounding the flux by :math:`f n_e k_B T_e v_{te}`; 0 for none.
+     - Heat flux limiter :math:`f`, bounding the flux by about :math:`f n_e k_B T_e v_{te}` with a cell factor of :math:`T_e^n` on :math:`\kappa` and :math:`\beta`; 0 for none.
    * - thermoelectric
      - bool
      - ``false``
@@ -777,7 +782,7 @@ Input Parameters
    * - fractional_change_scale
      - Real
      - ``0.1``
-     - Allowed fractional change of :math:`T_e` in a step (time step limit).
+     - Allowed fractional change of :math:`T_e` in the step of the generalized Ohm's law (time step limit).
    * - T_scale_floor
      - Real
      - ``1``
@@ -876,9 +881,13 @@ addition to those of Chapter :ref:`chap:hydro`. ``ffbulk`` is
      - 1, 1
      - Cell, Derived, OperatorSplit, GMGRestrict; unknown and heat capacity of the electron conduction iterations (``delta`` also WithFluxes, FillGhost, GMGProlongate; ``diag_loc`` also OneCopy).
    * - gol::temperature_old, gol::temp_tstep_criterion
-     - :math:`T_e^n`
+     - :math:`T_e^*`, :math:`T_e^n`
      - 1, 1
-     - Cell, Derived, OneCopy; electron temperature at the start of the step and the time step criterion of its change.
+     - Cell, Derived, OneCopy; electron temperature after the field step, and :math:`T_e^n` until it becomes the time step criterion of the change of :math:`T_e`.
+   * - gol::heat_flux_ratio
+     - :math:`|q|/(f q_{fs})`
+     - 1
+     - Cell, Derived, OneCopy, FillGhost, OperatorSplit; ratio of the unlimited heat flux of :math:`T_e^n` to the limit, every electron coefficient divided by one plus it. ``electron_conduction`` or ``nernst``.
    * - gol::Daniso, gol::aniso_flux
      - :math:`\mathsf{W}`, :math:`\mathsf{W}\nabla T`
      - 6, 3

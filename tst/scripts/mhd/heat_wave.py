@@ -25,8 +25,8 @@
 # the step. With the Newton Jacobian (electron_conduction_newton) the step must converge
 # to the same solution in fewer iterations. With the heat flux limiter, a large f must
 # reproduce the unlimited step, and in a single limited step the flux through each face,
-# from the energy change, must be the limited flux of the final temperature, below
-# f n_e k_B T_e v_te.
+# from the energy change, must be the flux of the final temperature with the cell limiter
+# of the initial temperature, about f n_e k_B T_e v_te at most.
 
 # Modules
 import logging
@@ -77,24 +77,27 @@ MAX_ONE_DIFF = 1.0e-10
 # Max relative change of the electron and total energies, measured 3.6e-16
 MAX_ENERGY_ERR = 1.0e-14
 # Max nonlinear iterations of a step, measured 35 (10 steps) and 30 (20 steps), below the
-# limit of 60, so the runs converge, and 11 with the Newton Jacobian
+# limit of 60, so the runs converge, and 11 with the Newton Jacobian. With the limiter,
+# fixed for the step, measured 11 and 4 (Newton); a limiter of each iterate took 52 and 50.
 MAX_ITERS = {
     "heat_wave": 40,
     "heat_wave_20": 35,
     "heat_wave_newton": 14,
-    "heat_wave_limited": 56,
-    "heat_wave_limited_newton": 56,
+    "heat_wave_limited": 14,
+    "heat_wave_limited_newton": 6,
 }
 # Max |T_newton - T_picard| / T_c, the two converged to the tolerance, measured 7.4e-9
 MAX_NEWTON_DIFF = 1.0e-7
 # Max |T_nolimit - T| / T_c at f = 1e30, measured 0
 MAX_NOLIMIT_DIFF = 1.0e-12
 # Max |q - q_limited| / max |q| of the flux through the faces in the limited step, q from
-# the change of the electron energy beyond the face and q_limited the limited flux at the
-# final T, measured 2.1e-6 (52 iterations) and 1.9e-6 (Newton, 50 iterations, with the
-# limiter lagged in the Jacobian)
-MAX_LIMIT_ERR = 2.0e-5
-# Min max |q_SH| / max |q| of the limited step, so the limiter acts, measured 8.1
+# the change of the electron energy beyond the face and q_limited the flux at the final T
+# with the limiter of the initial T, measured 5.6e-7 and 5.6e-7 (Newton)
+MAX_LIMIT_ERR = 5.0e-6
+# Max |q| / F q_fs of the limited step, measured 1.002, at the front, where a cell ahead
+# of it heats from the floor within the step, beyond the limiter of its initial T
+MAX_BOUND = 1.1
+# Min max |q_SH| / max |q| of the limited step, so the limiter acts, measured 8.7
 MIN_LIMITING = 4.0
 
 
@@ -123,9 +126,10 @@ def front(x, temp):
 
 def check_limited(problem_id, data0, data, n=2.5):
     """The flux through each face over the single step, from the electron energy gained
-    beyond it, against the limited flux of the final T, q_SH / (1 + |q_SH| / (F q_fs))
-    with q_SH = -(T_L^n + T_R^n) / 2 (T_R - T_L) / dx and q_fs = (T_L^(3/2) +
-    T_R^(3/2)) / 2, and below F q_fs"""
+    beyond it, against the limited flux of the final T, -(phi_L T_L^n + phi_R T_R^n) / 2
+    (T_R - T_L) / dx, with the cell limiter of the initial T, phi = 1 / (1 + g) and g the
+    larger over the two faces of the cell of the unlimited face flux over F q_fs, and
+    about below F q_fs, q_fs = (T_L^(3/2) + T_R^(3/2)) / 2"""
     status = True
     x = data.x.ravel()
     dx = x[1] - x[0]
@@ -133,9 +137,21 @@ def check_limited(problem_id, data0, data, n=2.5):
     var = "c.c.bulk.electron_internal_energy"
     de = (data.Get(var).ravel() - data0.Get(var).ravel()) * dx
     q = np.cumsum(de[::-1])[::-1][1:] / data.Time
-    q_sh = -0.5 * (temp[1:] ** n + temp[:-1] ** n) * np.diff(temp) / dx
+
+    def face_flux(t):
+        return -0.5 * (t[1:] ** n + t[:-1] ** n) * np.diff(t) / dx
+
+    # The faces of each cell of the initial T, periodic
+    temp0 = data0.Get("c.c.bulk.electron_temperature").ravel()
+    temp0 = np.concatenate(([temp0[-1]], temp0, [temp0[0]]))
+    g0 = np.abs(face_flux(temp0)) / (
+        0.5 * FLUX_LIMIT * (temp0[1:] ** 1.5 + temp0[:-1] ** 1.5)
+    )
+    phi = 1.0 / (1.0 + np.maximum(g0[:-1], g0[1:]))
+    kappa = phi * temp**n
+    q_sh = face_flux(temp)
     q_fs = 0.5 * (temp[1:] ** 1.5 + temp[:-1] ** 1.5)
-    q_lim = q_sh / (1.0 + np.abs(q_sh) / (FLUX_LIMIT * q_fs))
+    q_lim = -0.5 * (kappa[1:] + kappa[:-1]) * np.diff(temp) / dx
     err = np.abs(q - q_lim).max() / np.abs(q_lim).max()
     limiting = np.abs(q_sh).max() / np.abs(q).max()
     bound = (np.abs(q) / (FLUX_LIMIT * q_fs)).max()
@@ -157,7 +173,7 @@ def check_limited(problem_id, data0, data, n=2.5):
             )
         )
         status = False
-    if not bound < 1.0:
+    if not bound <= MAX_BOUND:
         logger.warning("{0}: |q| / F q_fs reaches {1:g}".format(problem_id, bound))
         status = False
     return status
