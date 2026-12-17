@@ -57,6 +57,13 @@ a different interpreter, run that interpreter on ``rshow.py`` directly. A
 common cause of an unexpected Tk fallback is that this interpreter does not
 have PySide6.
 
+In a Riot installation (see :doc:`building`) the ``rshow`` command in ``bin``
+starts ``rshow.py`` from the installation's ``python`` directory with ``python3``
+from the active environment. To use a different interpreter, set ``RIOT_PYTHON``.
+Sourcing ``riot-env.sh`` also puts the installed ``rshowlib``, ``parthenon_tools``,
+``riot.py``, and ``singularity_eos`` on ``PYTHONPATH``, so host applications can
+import ``rshowlib`` without a copy of the viewer.
+
 Running the viewer
 ------------------
 

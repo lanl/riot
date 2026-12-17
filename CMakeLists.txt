@@ -79,6 +79,12 @@ option(RIOT_BUILD_SINGULARITY "Build included version of Singularity" ON)
 option(RIOT_BUILD_PYTHON "Build Python interface" ON)
 option(RIOT_BUILD_CAD "Build support for using CAD files" OFF)
 option(RIOT_ENABLE_SANITIZE "Build with address sanitizer" OFF)
+option(RIOT_BUILD_LAUNCHER "Build the coordinate-dispatching `riot` launcher" OFF)
+# Name of the riot executable. The deploy script (script/deploy.sh) builds one
+# executable per coordinate system, with a name like riot-cylindrical.
+set(RIOT_EXECUTABLE_NAME riot CACHE STRING "Name of the riot executable")
+set(RIOT_EXECUTABLE_INSTALL_DIR "${CMAKE_INSTALL_BINDIR}" CACHE STRING
+  "Install directory (relative to the prefix) of the riot executable")
 
 # Compile-time limits. These control fixed-size storage (mostly in
 # hydro/calculate_fluxes and the radiation_diffusion package). Note the
@@ -354,12 +360,6 @@ if(RIOT_BUILD_PYTHON)
       message(FATAL_ERROR "Python not found.")
   endif()
 
-  # JMM: I think we want these even if we are building a code that
-  #  depends on riot. But we only want it if Python is on.
-  install(FILES
-    ${CMAKE_SOURCE_DIR}/script/inputs/riot.py
-    DESTINATION ${Python_SITELIB}
-  )
 endif()
 
 if(RIOT_BUILD_CAD)
@@ -389,6 +389,8 @@ if (PLUGINS_DIR)
 else()
   add_subdirectory(src/plugin_stubs)
 endif()
+
+include(cmake/RiotInstall.cmake)
 
 if(RIOT_ENABLE_UNIT_TESTS OR RIOT_ENABLE_REGRESSION_TESTS)
   message("\nConfiguring tests")

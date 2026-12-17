@@ -1,0 +1,157 @@
+#!/usr/bin/env bash
+# This file was made in part with generative AI.
+#
+# Build and install riot for every coordinate system, plus the `riot` launcher that
+# picks the right one based on <riot>/coordinates in the input or restart file.
+#
+# usage: script/deploy.sh --prefix DIR [options] [-- ] [cmake configure arguments...]
+#
+#   --prefix DIR       install location (required)
+#   --build-root DIR   where the per-coordinate build directories go
+#                      (default: ./build-deploy)
+#   --coords LIST      comma separated subset of cartesian,cylindrical,spherical
+#   --clean            remove the build directories first
+#   -j N               parallel build jobs (default: all cores)
+#   --color/--no-color force colored output on/off. By default color is on whenever
+#                      the script is run from a terminal, even if its output is piped
+#                      (e.g. to tee), and off if NO_COLOR is set, TERM=dumb, or there
+#                      is no controlling terminal (cron, CI).
+#   -h, --help         this message
+#
+# Any other argument is passed to every cmake configure, e.g.
+#   script/deploy.sh --prefix ~/riot -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+#       -DMACHINE_CFG=/path/to/machine.cmake -DRIOT_ENABLE_CUDA=ON
+# CMAKE_BUILD_TYPE defaults to Release.
+#
+# Resulting layout:
+#   <prefix>/bin/riot                         launcher
+#   <prefix>/libexec/riot/riot-<coordinates>  the executables
+#   <prefix>/riot-env.sh, python/, share/    coordinate-independent riot-bundle (see
+#                                             cmake/RiotInstall.cmake)
+# Only install components are used, so the coordinate-specific libparthenon and headers
+# are not installed.
+
+set -euo pipefail
+
+src_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+libexec_dir="libexec/riot"
+prefix=""
+build_root="$PWD/build-deploy"
+coords="cartesian,cylindrical,spherical"
+clean=0
+jobs=""
+color=auto
+cmake_args=()
+
+usage() { sed -n '4,/^set -euo/p' "${BASH_SOURCE[0]}" | sed '$d' | sed 's/^# \{0,1\}//'; }
+die() { echo "deploy.sh: $*" >&2; exit 1; }
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --prefix)     [[ $# -ge 2 ]] || die "--prefix needs an argument"; prefix="$2"; shift 2 ;;
+    --prefix=*)   prefix="${1#*=}"; shift ;;
+    --build-root) [[ $# -ge 2 ]] || die "--build-root needs an argument"; build_root="$2"; shift 2 ;;
+    --build-root=*) build_root="${1#*=}"; shift ;;
+    --coords)     [[ $# -ge 2 ]] || die "--coords needs an argument"; coords="$2"; shift 2 ;;
+    --coords=*)   coords="${1#*=}"; shift ;;
+    --clean)      clean=1; shift ;;
+    --color)      color=1; shift ;;
+    --no-color)   color=0; shift ;;
+    -j)           [[ $# -ge 2 ]] || die "-j needs an argument"; jobs="$2"; shift 2 ;;
+    -j[0-9]*)     jobs="${1#-j}"; shift ;;
+    -h|--help)    usage; exit 0 ;;
+    --)           shift ;;
+    -DPARTHENON_COORDINATES*|-DRIOT_EXECUTABLE_NAME*|-DRIOT_EXECUTABLE_INSTALL_DIR*|\
+-DRIOT_LAUNCHER_LIBEXEC_DIR*|-DRIOT_BUILD_LAUNCHER*|-DCMAKE_INSTALL_PREFIX*)
+                  die "$1 is set by deploy.sh (use --prefix for the install location)" ;;
+    -S|-B|--install-prefix|-H) die "$1 is managed by deploy.sh" ;;
+    *)            cmake_args+=("$1"); shift ;;
+  esac
+done
+
+[[ -n "$prefix" ]] || { usage >&2; die "--prefix is required"; }
+mkdir -p "$prefix"
+prefix="$(cd "$prefix" && pwd -P)"
+
+if [[ -z "$jobs" ]]; then
+  jobs="$(getconf _NPROCESSORS_ONLN 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)"
+fi
+
+# Release unless the user said otherwise
+have_build_type=0
+for a in ${cmake_args[@]+"${cmake_args[@]}"}; do
+  [[ "$a" == -DCMAKE_BUILD_TYPE* ]] && have_build_type=1
+done
+if [[ $have_build_type -eq 0 ]]; then
+  cmake_args+=("-DCMAKE_BUILD_TYPE=Release")
+fi
+
+# Color: compilers and cmake disable it when stdout is not a tty, which is the case
+# when the output is piped to tee. A controlling terminal is a better indicator.
+if [[ "$color" == auto ]]; then
+  color=0
+  if [[ -z "${NO_COLOR:-}" && "${TERM:-dumb}" != dumb ]] &&
+     { [[ -t 1 ]] || [[ -t 2 ]] || { : >/dev/tty; } 2>/dev/null; }; then
+    color=1
+  fi
+fi
+if [[ "$color" == 1 ]]; then
+  export CLICOLOR_FORCE=1
+  have_color_flag=0
+  for a in ${cmake_args[@]+"${cmake_args[@]}"}; do
+    [[ "$a" == -DCMAKE_COLOR_DIAGNOSTICS* ]] && have_color_flag=1
+  done
+  [[ $have_color_flag -eq 0 ]] && cmake_args+=("-DCMAKE_COLOR_DIAGNOSTICS=ON")
+fi
+
+IFS=',' read -r -a coord_list <<< "$coords"
+for c in "${coord_list[@]}"; do
+  case "$c" in cartesian|cylindrical|spherical) ;; *) die "unknown coordinate system '$c'" ;; esac
+done
+
+parthenon_coord_type() {
+  case "$1" in
+    cartesian)   echo UniformCartesian ;;
+    cylindrical) echo UniformCylindrical ;;
+    spherical)   echo UniformSpherical ;;
+  esac
+}
+
+# ---- configure and build everything before installing anything ----------------------
+first="${coord_list[0]}"
+for c in "${coord_list[@]}"; do
+  bdir="$build_root/$c"
+  [[ $clean -eq 1 ]] && rm -rf "$bdir"
+  extra=()
+  # the launcher only needs to be built once
+  [[ "$c" == "$first" ]] && extra+=("-DRIOT_BUILD_LAUNCHER=ON") || extra+=("-DRIOT_BUILD_LAUNCHER=OFF")
+  echo "==== [$c] configure ===="
+  cmake -S "$src_dir" -B "$bdir" \
+    -DPARTHENON_COORDINATES="$(parthenon_coord_type "$c")" \
+    -DRIOT_EXECUTABLE_NAME="riot-$c" \
+    -DRIOT_EXECUTABLE_INSTALL_DIR="$libexec_dir" \
+    -DRIOT_LAUNCHER_LIBEXEC_DIR="$libexec_dir" \
+    -DCMAKE_INSTALL_PREFIX="$prefix" \
+    "${extra[@]}" ${cmake_args[@]+"${cmake_args[@]}"}
+  echo "==== [$c] build ===="
+  cmake --build "$bdir" -j "$jobs"
+done
+
+# ---- install ---------------------------------------------------------------------------
+# Only components are installed (never the libraries/headers of any one variant). The
+# first variant installs the coordinate-independent riot-bundle and the launcher; every
+# variant installs its own executable.
+for c in "${coord_list[@]}"; do
+  bdir="$build_root/$c"
+  echo "==== [$c] install ===="
+  if [[ "$c" == "$first" ]]; then
+    cmake --install "$bdir" --component riot-bundle
+    cmake --install "$bdir" --component riot-launcher
+  fi
+  cmake --install "$bdir" --component riot-executable
+done
+
+echo
+echo "Installed to $prefix"
+echo "  launcher:    $prefix/bin/riot"
+for c in "${coord_list[@]}"; do echo "  executable:  $prefix/$libexec_dir/riot-$c"; done
