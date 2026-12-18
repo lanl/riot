@@ -27,9 +27,15 @@ rho0 = 1.0
 r0 = 0.25
 
 
+def nrbin(res):
+    """Radial bins of the monopole solver for a res^3 base grid (its default)."""
+    return 4 * res
+
+
 def run_sphere(job_id, res, meshblock, extra=()):
     """Run one step of the sphere at res^3 with the given meshblock size."""
     arguments = [
+        "self_gravity/nrbin=" + repr(nrbin(res)),
         "parthenon/job/problem_id=" + job_id,
         "parthenon/mesh/nx1=" + repr(res),
         "parthenon/mesh/nx2=" + repr(res),
