@@ -1493,12 +1493,11 @@ TaskStatus Relax(MeshData<Real> *md, const Stage stage) {
     Te_root_tol = pm->packages.Get("ionization")->Param<Real>("Te_root_tol");
   }
 
-  auto v =
-      riot::MakePack<ccmat::volume_fraction, ccmat::rho, ccmat::total_material_energy,
-                     ccbulk::momentum, ccbulk::temperature,
-                     ccbulk::electron_internal_energy, ccbulk::electron_temperature,
-                     ccbulk::cell_delta, cm::lr_cache, cm::lT_cache, cm::ionization_zbar,
-                     ccmat::ionization_zbar>(md);
+  auto v = riot::MakePack<ccmat::volume_fraction, ccmat::rho,
+                          ccmat::total_material_energy, ccbulk::momentum,
+                          ccbulk::temperature, ccbulk::electron_internal_energy,
+                          ccbulk::electron_temperature, ccbulk::cell_delta, cm::lr_cache,
+                          cm::lT_cache, cm::ionization_zbar, ccmat::ionization_zbar>(md);
   const int nblocks = v.GetNBlocks();
   if (nblocks == 0) return TaskStatus::complete;
   using LambdaIndexer_t = RiotEOS::LambdaIndexerMultiCoord<decltype(v)>;
@@ -1545,10 +1544,9 @@ TaskStatus Relax(MeshData<Real> *md, const Stage stage) {
           // The ionization state after the update, as FillInteriorFields sets it next
           if (electrons) {
             for (int m = 0; m < nmat; m++) {
-              mat[m](cm::ionization_zbar(), kji) =
-                  (mat[m](ccmat::rho(), kji) > 0.0) *
-                  mat[m](ccmat::ionization_zbar(), kji) /
-                  (mat[m](ccmat::rho(), kji) + 1.e-100);
+              mat[m](cm::ionization_zbar(), kji) = (mat[m](ccmat::rho(), kji) > 0.0) *
+                                                   mat[m](ccmat::ionization_zbar(), kji) /
+                                                   (mat[m](ccmat::rho(), kji) + 1.e-100);
             }
           }
 

@@ -569,8 +569,8 @@ void ConvertElectronEnergyEntropyWork(MeshData<Real> *md, const EntropyDirection
       riot::MakePack<ccbulk::electron_pressure, ccbulk::rho, ccbulk::electron_entropy,
                      ccbulk::electron_internal_energy, ccmat::rho,
                      ccmat::total_material_energy, ccbulk::electron_temperature,
-                     ccbulk::electron_bulk_modulus,
-                     ccbulk::electron_gruneisen_parameter>(md);
+                     ccbulk::electron_bulk_modulus, ccbulk::electron_gruneisen_parameter>(
+          md);
   const int nblocks = v.GetNBlocks();
 
   using lt = RiotUtils::LoopType<>;

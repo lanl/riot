@@ -261,8 +261,8 @@ static TaskStatus ExchangeSource(MeshData<Real> *umd, MeshData<Real> *u0md,
       riot::MakePack<ccmat::volume_fraction, ccmat::rho, ccmat::total_material_energy,
                      cm::pressure, cm::electron_pressure, ccbulk::total_energy,
                      ccbulk::electron_internal_energy, ccbulk::bfield,
-                     ccbulk::magnetic_energy, ffbulk::bfield>(
-          umd, std::vector<int>{}, with_fluxes);
+                     ccbulk::magnetic_energy, ffbulk::bfield>(umd, std::vector<int>{},
+                                                              with_fluxes);
   const auto v0 = riot::MakePack<ffbulk::bfield, ccbulk::magnetic_energy>(u0md);
   auto vs = riot::MakePack<ccmat::volume_fraction, ccmat::total_material_energy>(src);
   // Without ion energies the closure dudt stands in; S_e is then never read
@@ -513,16 +513,16 @@ static void FillMaterialStates(MeshData<Real> *md) {
               const Real sie = pv_n(cm::sie(), kji);
               const bool present = (rho_val > 0.0);
               pv_n(cm::temperature(), kji) =
-                  present ? eosm_c.TemperatureFromDensityInternalEnergy(rho_val, sie,
-                                                                        lambda)
-                          : 0.0;
+                  present
+                      ? eosm_c.TemperatureFromDensityInternalEnergy(rho_val, sie, lambda)
+                      : 0.0;
               pv_n(cm::pressure(), kji) =
                   present ? eosm_c.PressureFromDensityInternalEnergy(rho_val, sie, lambda)
                           : 0.0;
               pv_n(cm::specific_heat(), kji) =
-                  present ? eosm_c.SpecificHeatFromDensityInternalEnergy(rho_val, sie,
-                                                                         lambda)
-                          : 0.0;
+                  present
+                      ? eosm_c.SpecificHeatFromDensityInternalEnergy(rho_val, sie, lambda)
+                      : 0.0;
             });
           };
           eosm.EvaluateDevice(eosmloop);

@@ -794,8 +794,8 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin,
            cm_bulk_modulus, cm_cv, mat_stress, stress, mat_eps, eps, gmod, strength_j2,
            mat_iso, iso, phase_rho_sum, phase_fraction, ccmat_ionization_zbar,
            cm_ionization_zbar, cm_ue, cm_sie_e, cm_electron_internal_energy,
-           cm_electron_pressure, cm_lr_cache,
-           cm_lT_cache, ccmat_thinc_states, ccmat_energy);
+           cm_electron_pressure, cm_lr_cache, cm_lT_cache, ccmat_thinc_states,
+           ccmat_energy);
 
   // Instantiate device ParArray1D of EOS and Opacity objects, setup PTE list vector
   const int num_eos = eos_host.size();

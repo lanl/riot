@@ -89,7 +89,8 @@ void FillInteriorFields(MeshData<Real> *md) {
         // The electrons belong to the cell rather than to the E_m
         if (do_ionization) {
           RiotLoop::inner(idx_range, [&](const auto kji) {
-            pv(ccbulk::total_energy(), kji) += pv(ccbulk::electron_internal_energy(), kji);
+            pv(ccbulk::total_energy(), kji) +=
+                pv(ccbulk::electron_internal_energy(), kji);
           });
           idx_range.TeamBarrier();
         }
@@ -203,13 +204,12 @@ void PostCommsFillDerived(MeshData<Real> *md) {
       ccmat::total_material_energy, ccmat::electron_internal_energy, cm::ionization_zbar,
       cm::rho, cm::sie, cm::internal_energy, cm::temperature, cm::pressure,
       cm::bulk_modulus, cm::specific_heat, cm::electron_sie, cm::electron_internal_energy,
-      cm::electron_pressure,
-      cm::lT_cache, cm::lr_cache, ccbulk::rho, ccbulk::momentum, ccbulk::total_energy,
-      ccbulk::velocity, ccbulk::internal_energy, ccbulk::pressure, ccbulk::bulk_modulus,
-      ccbulk::temperature, ccbulk::electron_internal_energy, ccbulk::electron_temperature,
-      ccbulk::electron_pressure, ccbulk::electron_number_density,
-      ccbulk::electron_bulk_modulus, ccbulk::electron_gruneisen_parameter,
-      ccbulk::bfield>(md);
+      cm::electron_pressure, cm::lT_cache, cm::lr_cache, ccbulk::rho, ccbulk::momentum,
+      ccbulk::total_energy, ccbulk::velocity, ccbulk::internal_energy, ccbulk::pressure,
+      ccbulk::bulk_modulus, ccbulk::temperature, ccbulk::electron_internal_energy,
+      ccbulk::electron_temperature, ccbulk::electron_pressure,
+      ccbulk::electron_number_density, ccbulk::electron_bulk_modulus,
+      ccbulk::electron_gruneisen_parameter, ccbulk::bfield>(md);
   const int nblocks = v.GetNBlocks();
   if (nblocks == 0) return;
 

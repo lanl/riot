@@ -234,8 +234,9 @@ EquilibrateElectronIons(BulkIons, const RiotEOS::EOS_Array_t &ion_eos,
   for (int m = 0; m < nmat; m++) {
     const Real rhobar = v(b, ccmat::rho(m), k, j, i);
     if (rhobar > 0.0)
-      ue1 += rhobar * electron_eos(eos_map[m]).InternalEnergyFromDensityTemperature(
-                          v(b, cm::rho(m), k, j, i), tele1, lambda[m]);
+      ue1 += rhobar * electron_eos(eos_map[m])
+                          .InternalEnergyFromDensityTemperature(v(b, cm::rho(m), k, j, i),
+                                                                tele1, lambda[m]);
   }
   const Real due = ue1 - v(b, ccbulk::electron_internal_energy(), k, j, i);
   v(b, ccbulk::electron_internal_energy(), k, j, i) = ue1;
