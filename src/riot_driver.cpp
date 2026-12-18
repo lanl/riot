@@ -339,7 +339,7 @@ TaskCollection RiotDriver::RiotStepTasks() {
         self_gravity_source = tl.AddTask(
             hydro_flx | mix_flx | plasma_viscosity_flx | send_flx | recv_flx | set_flx,
             SelfGravity::CalculateSelfGravitySource, mu0.get(), mbase.get(),
-            self_gravity_pkg->GetOrAddMeshDataSubset(pmesh, "dudt", i).get());
+            RiotUtils::GetOrAddSubsetPartition(pmesh, self_gravity_pkg, "dudt", i).get());
       }
 
       // one giant update kernel to rule them all

@@ -29,10 +29,10 @@ r0 = 0.25
 
 def nrbin(res):
     """Radial bins of the monopole solver for a res^3 base grid (its default)."""
-    return 4 * res
+    return 4 * res + 1
 
 
-def run_sphere(job_id, res, meshblock, extra=()):
+def run_sphere(job_id, res, meshblock, extra=(), nproc=nranks):
     """Run one step of the sphere at res^3 with the given meshblock size."""
     arguments = [
         "self_gravity/nrbin=" + repr(nrbin(res)),
@@ -44,7 +44,7 @@ def run_sphere(job_id, res, meshblock, extra=()):
         "parthenon/meshblock/nx2=" + repr(meshblock),
         "parthenon/meshblock/nx3=" + repr(meshblock),
     ] + list(extra)
-    riot.mpirun(nranks, input_file, arguments)
+    riot.mpirun(nproc, input_file, arguments)
 
 
 def analytic_phi(r, grav_g=1.0):

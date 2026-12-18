@@ -38,8 +38,9 @@ MultipoleSolver::MultipoleSolver(ParameterInput *pin, StateDescriptor *pkg) {
   pkg->AddField<phi>(
       Metadata({Metadata::Cell, Metadata::Derived, Metadata::OneCopy, OperatorSplit}));
 
-  // Default value for nrbin_: 4 * nx1
-  const int nrbin_default = 4 * pin->GetInteger("parthenon/mesh", "nx1");
+  // Default 4 * nx1 + 1: with 4 * nx1, cell centers on a centered cube's diagonals sit
+  // exactly on bin edges, and round-off in the center flips them between bins
+  const int nrbin_default = 4 * pin->GetInteger("parthenon/mesh", "nx1") + 1;
   nrbin_ =
       pin->GetOrAddInteger(block_name, "nrbin", nrbin_default, "Number of radial bins");
   PARTHENON_REQUIRE((nrbin_ > 0), "nrbin > 0 required for multipole gravity.");

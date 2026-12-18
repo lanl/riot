@@ -123,18 +123,18 @@ Self-gravity is enabled with the ``self_gravity`` toggle in the ``<physics>`` bl
      - Expansion center for ``center = fixed``.
    * - nrbin
      - int
-     - ``4 * nx1``
-     - Number of radial shells, from the base grid ``nx1``.
+     - ``4 * nx1 + 1``
+     - Number of radial shells, from the base grid ``nx1``; the ``+ 1`` keeps the cell centers of a centered cube off the shell edges, where round-off in the center would move their mass between shells.
    * - rmax
      - Real
      - see text
-     - Outer radius of the shells; the default is the distance from the origin to the corner ``(x1max, x2max, x3max)``.
+     - Outer radius of the shells, must be positive; the default is the distance from the initial expansion center (the origin for ``com``) to the farthest domain corner.
 
 Restrictions
 ~~~~~~~~~~~~
 
 - Uniform Cartesian coordinates and a 3D mesh only.
-- The default ``rmax`` assumes a domain centered on the origin. For other domains, or if the center of mass moves far, set ``rmax`` so that it covers the mass; cells beyond it are still handled, their mass is added to the last bin, the potential see a point-mass.
+- With ``center = com`` the default ``rmax`` is measured from the origin. If the center of mass moves far from it, set ``rmax`` so that it covers the mass; cells beyond it are still handled, their mass is added to the last bin and they see a point-mass potential.
 - With ``center = com`` every stage performs extra reductions for the center of mass. They reuse the per-material reductions of the ``masses`` diagnostic (``src/diagnostics/masses.cpp``), which do not need that diagnostic to be enabled.
 
 Outputs
