@@ -38,11 +38,13 @@ class MultipoleSolver : public GravitySolver {
   TaskStatus ZeroRadialBins(MeshData<Real> *md);
   TaskStatus AccumulateMassMoments(MeshData<Real> *md);
   TaskStatus CalculateCenterOfMass();
-  TaskStatus BuildRadialTables();
+  TaskStatus AccumulateEnclosedMass(MeshData<Real> *md);
+  TaskStatus CalculatePotential(MeshData<Real> *md);
 
  protected:
   int nrbin_;       // Number of radial bins in the table
   Real rmax_;       // Maximum radius up to which to calculate the potential
+  Real dr_;         // Bin width
   int inert_matid_; // Material excluded from gravity and center of mass calcuation
   Kokkos::View<Real *> m_local_; // Per-rank binned mass
   Kokkos::View<Real *> m_enc_;   // Per-rank enclosed mass

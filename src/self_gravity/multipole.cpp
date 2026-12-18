@@ -48,6 +48,7 @@ MultipoleSolver::MultipoleSolver(ParameterInput *pin, StateDescriptor *pkg) {
   rmax_ = pin->GetOrAddReal(
       block_name, "rmax", rmax_default,
       "Maximum radius relative to center of mass for which to bin mass");
+  dr_ = rmax_ / nrbin_;
 
   // Where to apply center-of-mass correction
   std::string center =
@@ -145,13 +146,66 @@ TaskStatus MultipoleSolver::AccumulateMassMoments(MeshData<Real> *md) {
   return TaskStatus::complete;
 }
 
-// Center of mass from the reduced moments; keep the previous center if there is no mass
+// Center of mass from the reduced moments
 TaskStatus MultipoleSolver::CalculateCenterOfMass() {
   const Real mtot = reduce_com_.val[0];
   if (mtot <= 0.0) return TaskStatus::complete;
   for (int d = 0; d < 3; d++) {
     center_[d] = reduce_com_.val[1 + d] / mtot;
   }
+  return TaskStatus::complete;
+}
+
+TaskStatus MultipoleSolver::AccumulateEnclosedMass(MeshData<Real> *md) {
+  namespace ccmat = cell_variables::cell_averaged::mat;
+  using parthenon::MakePackDescriptor;
+  auto pm = md->GetParentPointer();
+  auto &resolved_pkgs = pm->resolved_packages;
+
+  static auto desc = MakePackDescriptor<ccmat::rho>(resolved_pkgs.get());
+  auto v = desc.GetPack(md);
+  const auto ib = md->GetBoundsI(IndexDomain::interior);
+  const auto jb = md->GetBoundsJ(IndexDomain::interior);
+  const auto kb = md->GetBoundsK(IndexDomain::interior);
+
+  auto &materials = pm->packages.Get("materials");
+  const auto &matids = materials->Param<std::vector<int>>("matids");
+  int nummat = matids.size();
+
+  Kokkos::View<Real *> m_local_dev("m_local_accum", nrbin_);
+  Kokkos::deep_copy(m_local_dev, 0.0);
+
+  for (int matid_target = 0; matid_target < nummat; ++matid_target) {
+    if (matid_target == inert_matid_) continue;
+    Real moment = 0;
+    parthenon::par_for(
+        parthenon::loop_pattern_mdrange_tag, "Accumulate enclosed mass", DevExecSpace(),
+        0, v.GetNBlocks() - 1, kb.s, kb.e, jb.s, jb.e, ib.s, ib.e,
+        KOKKOS_LAMBDA(const int b, const int k, const int j, const int i, Real &lm) {
+          const int nmat_block = v.GetSize(b, ccmat::rho());
+          auto &coords = v.GetCoordinates(b);
+          const Real x[3] = {coords.Xc<X1DIR>(k, j, i), coords.Xc<X2DIR>(k, j, i),
+                             coords.Xc<X3DIR>(k, j, i)};
+          const Real r = std::sqrt(SQR(x[0] - center_[0]) + SQR(x[1] - center_[1]) +
+                                   SQR(x[2] - center_[2]));
+          if (r >= rmax_) return;
+          for (int m = 0; m < nmat_block; ++m) {
+            const int matid = v(b, ccmat::rho(m)).sparse_id;
+            if (matid == matid_target) {
+              const Real rho = v(b, ccmat::rho(m), k, j, i);
+              const Real dV = coords.CellVolume(k, j, i);
+
+              int bin = static_cast<int>(r / dr_);
+              if (bin < 0) bin = 0;
+              if (bin >= nrbin_) bin = nrbin_ - 1;
+              const Real dm = rho * dV;
+              Kokkos::atomic_add(&m_local_dev(bin), dm);
+            }
+          }
+        });
+  }
+  Kokkos::deep_copy(m_local_, m_local_dev);
+
   return TaskStatus::complete;
 }
 
