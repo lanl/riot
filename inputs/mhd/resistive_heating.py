@@ -21,7 +21,12 @@
 # The two differ by the divergence of the Poynting flux eta J x B, so with B0 >> b1 the
 # heating profile shows whether the energy flux carries it. The gas is heavy, so the
 # magnetic pressure gradient barely moves it; --fixed_fluid holds it in place
-# (implicit runs only, as the explicit EMF is part of the hydro step).
+# (implicit runs only, as the explicit EMF is part of the hydro step). With --ionization
+# the heating goes to the electrons of a fully ionized plasma. --spitzer (which implies
+# --ionization) uses the Spitzer diffusivity, --eta times its value at the temperature
+# --temp, in CGS units: fully ionized hydrogen of density --rho, lengths in cm and times
+# in s. The heating is negligible next to the thermal energy, so the diffusivity stays
+# uniform.
 
 import argparse
 import numpy as np
@@ -51,7 +56,17 @@ def make_input():
     parser.add_argument(
         "--fixed_fluid", action="store_true", help="Hold the gas at rest (implicit)"
     )
+    parser.add_argument(
+        "--ionization", action="store_true", help="Fully ionized, heating the electrons"
+    )
+    parser.add_argument(
+        "--spitzer", action="store_true", help="Spitzer diffusivity, in CGS units"
+    )
+    parser.add_argument(
+        "--temp", type=float, default=1.0e7, help="Temperature (K), with --spitzer"
+    )
     args = parser.parse_args()
+    args.ionization = args.ionization or args.spitzer
 
     riot.input("riot", problem="region_pgen")
     riot.input("parthenon/job", problem_id="resistive_heating")
@@ -62,7 +77,9 @@ def make_input():
             "c.c.bulk.bfield",
             "c.c.bulk.internal_energy",
             "c.c.bulk.total_material_energy",
-        ],
+        ]
+        + (["c.c.bulk.electron_internal_energy"] if args.ionization else [])
+        + (["c.c.bulk.Deta"] if args.spitzer else []),
         file_type="hdf5",
         dt=args.tlim,
     )
@@ -84,17 +101,39 @@ def make_input():
     riot.input("parthenon/mesh", **mesh)
     riot.input("parthenon/meshblock", nx1=args.nblock, nx2=1, nx3=1)
 
-    riot.input("material0", eos_type="IdealGas", Gamma=5.0 / 3.0, Cv=1.0)
+    eos = dict(eos_type="IdealGas", Gamma=5.0 / 3.0, Cv=1.0)
+    pressure = 1.0
+    if args.spitzer:
+        # 3/2 (Z + 1) k_B N_A / A of hydrogen
+        const = riot.constants()
+        eos.update(Cv=3.0 * const.kb * const.na)
+        pressure = (eos["Gamma"] - 1.0) * args.rho * eos["Cv"] * args.temp
+    if args.ionization:
+        riot.input("material0", eos="plasma", electron_eos="plasma")
+        riot.input(
+            "plasma", zsplit=True, mean_atomic_mass=1.0, mean_atomic_number=1.0, **eos
+        )
+        riot.input("ionization", fully_ionized=True, root_tol=1.0e-20)
+    else:
+        riot.input("material0", **eos)
 
     riot.input(
-        "physics", hydro=True, mhd=True, resistivity=True, fixed_fluid=args.fixed_fluid
+        "physics",
+        hydro=True,
+        mhd=True,
+        generalized_ohm=True,
+        ionization=args.ionization,
+        fixed_fluid=args.fixed_fluid,
     )
 
     riot.input("hydro", recon="plm", cfl=0.4)
     riot.input(
-        "resistivity", eta=args.eta, mode="implicit" if args.implicit else "explicit"
+        "generalized_ohm",
+        eta=args.eta,
+        mode="implicit" if args.implicit else "explicit",
+        model="spitzer" if args.spitzer else "constant",
     )
-    riot.input("resistivity/solver_params", residual_tolerance=1.0e-12)
+    riot.input("generalized_ohm/solver_params", residual_tolerance=1.0e-12)
 
     riot.input("regions", file=__file__, name="resistive_heating")
     riot.input(
@@ -104,7 +143,13 @@ def make_input():
         matid=0,
         file=__file__,
     )
-    riot.input("resistive_heating/params", rho=args.rho, b0=args.b0, b1=args.b1)
+    riot.input(
+        "resistive_heating/params",
+        rho=args.rho,
+        pressure=pressure,
+        b0=args.b0,
+        b1=args.b1,
+    )
 
 
 class resistive_heating:
@@ -112,7 +157,7 @@ class resistive_heating:
         rho[:] = self.rho
 
     def c_m_pressure_0(self, pos, press):
-        press[:] = 1.0
+        press[:] = self.pressure
 
     def c_c_bulk_velocity(self, pos, vel):
         vel[:] = 0.0

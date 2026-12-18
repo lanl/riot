@@ -137,15 +137,17 @@ def make_input():
 
     riot.input("material0", eos_type="IdealGas", Gamma=5.0 / 3.0, Cv=1.0)
 
-    riot.input("physics", hydro=True, mhd=True, resistivity=True, fixed_fluid=args.soak)
+    riot.input(
+        "physics", hydro=True, mhd=True, generalized_ohm=True, fixed_fluid=args.soak
+    )
 
     riot.input("hydro", recon="plm", cfl=0.4)
     resistivity = dict(eta=args.eta, mode="implicit" if args.implicit else "explicit")
     if args.soak:
         resistivity.update(model="power_law", rho0=1.0, exponent=1.0)
-    riot.input("resistivity", **resistivity)
+    riot.input("generalized_ohm", **resistivity)
     if args.soak:
-        riot.input("resistivity/solver_params", residual_tolerance=1.0e-12)
+        riot.input("generalized_ohm/solver_params", residual_tolerance=1.0e-12)
         riot.input("resistive_rz_soak/params", contrast=args.contrast)
 
     name = "resistive_rz_poloidal" if args.poloidal else "resistive_rz"

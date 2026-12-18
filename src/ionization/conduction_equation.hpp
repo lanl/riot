@@ -171,7 +171,9 @@ AddFluxContribution(parthenon::TaskList &tl, parthenon::TaskID depends_on,
   return tl.AddTask(flux_res, FluxMultiplyMatrix<var_t>, md_in, md_out);
 }
 
-template <class var_t>
+//! The linearized diffusion operator, diag_loc_t var + div(-D_t grad var), with the face
+//! coefficients D_t and the local term diag_loc_t of md_mat
+template <class var_t, class D_t = D, class diag_loc_t = diag_loc>
 class LinearizedDiffusionEquation {
  public:
   using IndependentVars = parthenon::TypeList<var_t>;
@@ -182,9 +184,9 @@ class LinearizedDiffusionEquation {
                        std::shared_ptr<parthenon::MeshData<Real>> &md_mat,
                        std::shared_ptr<parthenon::MeshData<Real>> &md_in,
                        std::shared_ptr<parthenon::MeshData<Real>> &md_out) {
-    auto diag = tl.AddTask(depends_on, CalculateLocalLinear<var_t, diag_loc>, md_mat,
+    auto diag = tl.AddTask(depends_on, CalculateLocalLinear<var_t, diag_loc_t>, md_mat,
                            md_in, md_out);
-    auto flux = tl.AddTask(depends_on, CalculateFluxes<var_t, D>, md_mat, md_in);
+    auto flux = tl.AddTask(depends_on, CalculateFluxes<var_t, D_t>, md_mat, md_in);
     return AddFluxContribution<var_t>(tl, diag | flux, md_in, md_out);
   }
 
@@ -197,7 +199,7 @@ class LinearizedDiffusionEquation {
     using namespace parthenon;
     const int ndim = md_mat->GetMeshPointer()->ndim;
 
-    static auto desc_mat = parthenon::MakePackDescriptor<D, D, diag_loc>(md_mat.get());
+    static auto desc_mat = parthenon::MakePackDescriptor<D_t, diag_loc_t>(md_mat.get());
     static auto desc = parthenon::MakePackDescriptor<var_t>(md_diag.get());
     auto pack = desc.GetPack(md_diag.get());
     auto pack_mat = desc_mat.GetPack(md_mat.get());
@@ -213,30 +215,30 @@ class LinearizedDiffusionEquation {
           const auto &coords = pack.GetCoordinates(b);
           auto pout = RiotLoop::make_pack_view(idx_range, pack);
           RiotLoop::inner(idx_range, [&](const int k, const int j, const int i) {
-            Real diag_elem = (pack_mat(b, TE::F1, D(), k, j, i) *
+            Real diag_elem = (pack_mat(b, TE::F1, D_t(), k, j, i) *
                                   coords.template FaceArea<X1DIR>(k, j, i) /
                                   coords.template Dxc<X1DIR>(k, j, i) +
-                              pack_mat(b, TE::F1, D(), k, j, i + 1) *
+                              pack_mat(b, TE::F1, D_t(), k, j, i + 1) *
                                   coords.template FaceArea<X1DIR>(k, j, i + 1) /
                                   coords.template Dxc<X1DIR>(k, j, i + 1)) /
                              coords.CellVolume(k, j, i);
             diag_elem += (ndim > 1) *
-                         (pack_mat(b, TE::F2, D(), k, j, i) *
+                         (pack_mat(b, TE::F2, D_t(), k, j, i) *
                               coords.template FaceArea<X2DIR>(k, j, i) /
                               coords.template Dxc<X2DIR>(k, j, i) +
-                          pack_mat(b, TE::F2, D(), k, j + (ndim > 1), i) *
+                          pack_mat(b, TE::F2, D_t(), k, j + (ndim > 1), i) *
                               coords.template FaceArea<X2DIR>(k, j + (ndim > 1), i) /
                               coords.template Dxc<X2DIR>(k, j + (ndim > 1), i)) /
                          coords.CellVolume(k, j, i);
             diag_elem += (ndim > 2) *
-                         (pack_mat(b, TE::F3, D(), k, j, i) *
+                         (pack_mat(b, TE::F3, D_t(), k, j, i) *
                               coords.template FaceArea<X3DIR>(k, j, i) /
                               coords.template Dxc<X3DIR>(k, j, i) +
-                          pack_mat(b, TE::F3, D(), k + (ndim > 2), j, i) *
+                          pack_mat(b, TE::F3, D_t(), k + (ndim > 2), j, i) *
                               coords.template FaceArea<X3DIR>(k + (ndim > 2), j, i) /
                               coords.template Dxc<X3DIR>(k + (ndim > 2), j, i)) /
                          coords.CellVolume(k, j, i);
-            pout(var_t(), k, j, i) = pack_mat(b, diag_loc(), k, j, i) + diag_elem;
+            pout(var_t(), k, j, i) = pack_mat(b, diag_loc_t(), k, j, i) + diag_elem;
           });
         });
 

@@ -137,15 +137,15 @@ def analyze():
     analyze_status = True
     errors = {}
     for problem_id, _, max_err in RUNS:
-        # time, dt, cycle, nbtotal, ME, max_divB_dx
-        hst = np.loadtxt("build/src/" + problem_id + ".out0.hst", ndmin=2)
-        if np.isnan(hst).any():
+        hst = riot.history(problem_id)
+        if any(np.isnan(c).any() for c in hst.values()):
             logger.warning(problem_id + ": NaN encountered")
             analyze_status = False
             continue
-        if hst[:, 5].max() > 1.0e-12:
+        divb = hst["max_divB_dx"].max()
+        if divb > 1.0e-12:
             logger.warning(
-                "{0}: max div B dx too large: {1:g}".format(problem_id, hst[:, 5].max())
+                "{0}: max div B dx too large: {1:g}".format(problem_id, divb)
             )
             analyze_status = False
         data = phdf("build/src/" + problem_id + ".out1.final.phdf")
@@ -167,16 +167,18 @@ def analyze():
             logger.warning("Convergence order {0:g} < {1:g}".format(order, MIN_ORDER))
             analyze_status = False
 
-    # time, dt, cycle, nbtotal, ME, max_divB_dx, resistivity_iterations
-    hst = np.loadtxt("build/src/" + STIFF + ".out0.hst", ndmin=2)
+    hst = riot.history(STIFF)
+    time, divb, iters = (
+        hst[c] for c in ("time", "max_divB_dx", "resistivity_iterations")
+    )
     data0 = phdf("build/src/" + STIFF + ".out1.00000.phdf")
     data = phdf("build/src/" + STIFF + ".out1.final.phdf")
-    if abs(data.Time - STIFF_TLIM) > 1.0e-6 or abs(hst[-1, 0] - STIFF_TLIM) > 1.0e-6:
+    if abs(data.Time - STIFF_TLIM) > 1.0e-6 or abs(time[-1] - STIFF_TLIM) > 1.0e-6:
         logger.warning(STIFF + ": did not reach the final time")
         return False
     dz = data.yf[0][1] - data.yf[0][0]
     lam = (np.sin(np.pi * dz) / (0.5 * dz)) ** 2
-    fac = np.prod(1.0 / (1.0 + STIFF_ETA * lam * np.diff(hst[:, 0])))
+    fac = np.prod(1.0 / (1.0 + STIFF_ETA * lam * np.diff(time)))
     err = decay_error(data0, data, fac)
     if not err <= MAX_STIFF_ERR:
         logger.warning(
@@ -185,22 +187,22 @@ def analyze():
             )
         )
         analyze_status = False
-    if hst[:, 5].max() > 1.0e-12:
-        logger.warning(
-            "{0}: max div B dx too large: {1:g}".format(STIFF, hst[:, 5].max())
-        )
+    if divb.max() > 1.0e-12:
+        logger.warning("{0}: max div B dx too large: {1:g}".format(STIFF, divb.max()))
         analyze_status = False
-    if hst[1:, 6].max() > MAX_STIFF_ITERS:
+    if iters[1:].max() > MAX_STIFF_ITERS:
         logger.warning(
             "{0}: {1:g} solver iterations > {2:d}".format(
-                STIFF, hst[1:, 6].max(), MAX_STIFF_ITERS
+                STIFF, iters[1:].max(), MAX_STIFF_ITERS
             )
         )
         analyze_status = False
 
-    hst = np.loadtxt("build/src/" + SOAK + ".out0.hst", ndmin=2)
+    hst = riot.history(SOAK)
+    divb, iters = hst["max_divB_dx"], hst["resistivity_iterations"]
     data = phdf("build/src/" + SOAK + ".out1.final.phdf")
-    if abs(data.Time - SOAK_TLIM) > 1.0e-6 or np.isnan(hst).any():
+    nan = any(np.isnan(c).any() for c in hst.values())
+    if abs(data.Time - SOAK_TLIM) > 1.0e-6 or nan:
         logger.warning(SOAK + ": NaN or did not reach the final time")
         return False
     b = data.Get("c.c.bulk.bfield", flatten=False)
@@ -210,22 +212,22 @@ def analyze():
         core = rc < A_CORE
         if not core.any():
             continue
-        exact = soak_field(rc[core], data.Time, ETA, nsteps=len(hst) - 1)
+        exact = soak_field(rc[core], data.Time, ETA, nsteps=len(divb) - 1)
         err = max(err, np.abs(b[blk, 1, 0][:, core] - exact).max() / B0)
     if not err <= MAX_SOAK_ERR:
         logger.warning("{0}: B_z error {1:g} > {2:g}".format(SOAK, err, MAX_SOAK_ERR))
         analyze_status = False
-    if np.abs(b[:, 2]).max() > 1.0e-12 * B0 or hst[:, 5].max() > 1.0e-12:
+    if np.abs(b[:, 2]).max() > 1.0e-12 * B0 or divb.max() > 1.0e-12:
         logger.warning(
             "{0}: max |B_phi| {1:g}, max div B dx {2:g}".format(
-                SOAK, np.abs(b[:, 2]).max(), hst[:, 5].max()
+                SOAK, np.abs(b[:, 2]).max(), divb.max()
             )
         )
         analyze_status = False
-    if hst[1:, 6].max() > MAX_SOAK_ITERS:
+    if iters[1:].max() > MAX_SOAK_ITERS:
         logger.warning(
             "{0}: {1:g} solver iterations > {2:d}".format(
-                SOAK, hst[1:, 6].max(), MAX_SOAK_ITERS
+                SOAK, iters[1:].max(), MAX_SOAK_ITERS
             )
         )
         analyze_status = False

@@ -21,7 +21,7 @@
 
 #include "ionization/ionization.hpp"
 
-namespace Resistivity {
+namespace GeneralizedOhm {
 using parthenon::Real;
 
 //! Magnetic diffusivity D_eta = eta0 (rho / rho0)^-alpha, clamped to [eta_min, eta_max].
@@ -67,6 +67,6 @@ struct Spitzer {
   }
 };
 
-} // namespace Resistivity
+} // namespace GeneralizedOhm
 
 #endif // RESISTIVITY_RESISTIVITY_MODEL_HPP_

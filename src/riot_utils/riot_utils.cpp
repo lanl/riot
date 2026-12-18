@@ -128,6 +128,15 @@ void AddMultigridSolverContainers(Mesh *pmesh, const int i, const std::string &l
   }
 }
 
+bool HasTwoGhostLayers(MeshData<Real> *md) {
+  for (const auto &ib :
+       {md->GetBoundsI(IndexDomain::interior), md->GetBoundsJ(IndexDomain::interior),
+        md->GetBoundsK(IndexDomain::interior)}) {
+    if (ib.e == ib.s && ib.s > 0) return false;
+  }
+  return true;
+}
+
 parthenon::TaskID
 AddOperatorSplitFinalizeTasks(parthenon::TaskList &tl, parthenon::TaskID dependency,
                               std::shared_ptr<MeshData<Real>> &md_derived,

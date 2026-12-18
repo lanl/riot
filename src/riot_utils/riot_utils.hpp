@@ -204,6 +204,13 @@ void AddMultigridSolverContainers(Mesh *pmesh, const int i, const std::string &l
                                   const std::vector<std::string> &fields);
 
 //----------------------------------------------------------------------------------------
+//! \fn  bool RiotUtils::HasTwoGhostLayers
+//! \brief Whether the blocks of md are more than one cell wide along every active
+//! direction, so their second layer of ghosts can be filled. The blocks of the coarsest
+//! multigrid levels can be a single cell wide.
+bool HasTwoGhostLayers(MeshData<Real> *md);
+
+//----------------------------------------------------------------------------------------
 //! \fn  parthenon::TaskID RiotUtils::AddOperatorSplitFinalizeTasks
 //! \brief Add the tasks that end an operator split step on md_derived:
 //! PreCommFillDerived, a boundary exchange of md_comm, then FillDerived

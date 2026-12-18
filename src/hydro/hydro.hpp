@@ -331,7 +331,7 @@ void CopyFaceBToAligned(MeshData<Real> *md);
 TaskStatus CalculateCornerEMF(MeshData<Real> *md, const Real dt);
 TaskStatus UpdateFaceFields(MeshData<Real> *mu0, MeshData<Real> *mu1, const Real gam0,
                             const Real gam1, const Real beta_dt);
-void FaceToCellB(MeshData<Real> *md, IndexDomain domain);
+TaskStatus FaceToCellB(MeshData<Real> *md, IndexDomain domain);
 void CalculateDivB(MeshData<Real> *md);
 void CalculateDivBMesh(Mesh *pm, ParameterInput *pin, parthenon::SimTime &tm);
 Real total_magnetic_energy(MeshData<Real> *md);
