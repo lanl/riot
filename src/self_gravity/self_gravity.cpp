@@ -51,9 +51,9 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
   // Units and constants
   Real four_pi_G = 4.0 * M_PI * pc::g_newt;
   if (pin->GetOrAddBoolean(block_name, "units_override", false,
-                           "Override the CGS gravitational constant with four_pi_G")) {
+                           "Override the CGS gravitational constant term (4 pi G)")) {
     four_pi_G = pin->GetOrAddReal(block_name, "four_pi_G", 1.0,
-                                  "4 pi G, only used if units_override is true");
+                                  "Value of 4 pi G, only used if units_override is true");
   }
   params.Add("four_pi_G", four_pi_G);
 
