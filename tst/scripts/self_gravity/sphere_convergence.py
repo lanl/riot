@@ -40,9 +40,7 @@ def analyze():
     logger.debug("Analyzing test " + __name__)
     errs = [sg.l2_errors(job_id(res)) for res in resolutions]
     for res, (ephi, egx) in zip(resolutions, errs):
-        logger.info(
-            "{:d}^3: phi L2 = {:.3e}, g_x L2 = {:.3e}".format(res, ephi, egx)
-        )
+        logger.info("{:d}^3: phi L2 = {:.3e}, g_x L2 = {:.3e}".format(res, ephi, egx))
 
     analyze_status = True
     for (res0, e0), (res1, e1) in zip(

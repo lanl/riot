@@ -56,7 +56,9 @@ def analyze():
     phi_err = np.abs(phi_mpi - phi).max() / np.abs(phi).max()
     logger.info("phi, 2 ranks vs serial: max rel. difference {:.3e}".format(phi_err))
     if not phi_err < phi_rtol:
-        logger.warning("phi differs between 2 ranks and serial above {:g}".format(phi_rtol))
+        logger.warning(
+            "phi differs between 2 ranks and serial above {:g}".format(phi_rtol)
+        )
         analyze_status = False
 
     # x momentum against -dt rho dphi/dx, by central differences inside each block

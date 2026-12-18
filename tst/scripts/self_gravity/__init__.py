@@ -57,9 +57,14 @@ def analytic_phi(r, grav_g=1.0):
     mtot = 32.0 * np.pi * rho0 * r0**3 / 105.0
     phi[~inside] = -grav_g * mtot / r[~inside]
     rin = r[inside]
-    phi[inside] = -2.0 / 3.0 * np.pi * grav_g * rho0 * r0**2 + 4.0 * np.pi * grav_g * (
-        rho0 * (rin**2 / 6.0 - rin**4 / (10.0 * r0**2) + rin**6 / (42.0 * r0**4))
+    phi[inside] = (
+        -2.0 / 3.0 * np.pi * grav_g * rho0 * r0**2
+        + 4.0
+        * np.pi
+        * grav_g
+        * (rho0 * (rin**2 / 6.0 - rin**4 / (10.0 * r0**2) + rin**6 / (42.0 * r0**4)))
     )
+
     return phi
 
 
