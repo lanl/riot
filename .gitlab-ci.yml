@@ -13,8 +13,8 @@ variables:
   # Regression gold standard, pre-fetched on the frontend. These MUST mirror
   # RIOT_REGRESSION_GOLD_VER / _HASH in CMakeLists.txt (a mismatch is caught by
   # the cmake hash check rather than silently using stale gold).
-  GOLD_VER: "20261117b"
-  GOLD_HASH: "SHA512=b623d0004263ec1d4ae73ce33573aadda818fa8a2782ff7ef70a81fae7efed481ba7f557eb909c1860ba630ad76ed4d433c156bac59eaaaf805de5d5b7163ebc"
+  GOLD_VER: "20261218"
+  GOLD_HASH: "SHA512=0c979ad88c44aa5505e11b889af3de62d0bdc741f1e538504b4785d1808fadf8a31fe0879d870a681afb6dd45f0eda0d6b1ac4854dec3806f3ec779d8232bd5a"
 
 default:
   hooks:
