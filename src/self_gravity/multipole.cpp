@@ -40,7 +40,10 @@ MultipoleSolver::MultipoleSolver(ParameterInput *pin, StateDescriptor *pkg) {
   const int nrbin_default = 4 * pin->GetInteger("parthenon/mesh", "nx1");
   nrbin_ =
       pin->GetOrAddInteger(block_name, "nrbin", nrbin_default, "Number of radial bins");
-  PARTHENON_REQUIRE((nrbin_ > 0), "nrbin > 0 required for mulitiple gravity.");
+  PARTHENON_REQUIRE((nrbin_ > 0), "nrbin > 0 required for multipole gravity.");
+  PARTHENON_REQUIRE(pin->GetInteger("parthenon/mesh", "nx2") > 1 &&
+                        pin->GetInteger("parthenon/mesh", "nx3") > 1,
+                    "Multipole gravity requires a 3D mesh");
 
   // Maximum binning radius (relative to center-of-mass)
   // Default: Distance to corner in all positive octant
@@ -48,7 +51,7 @@ MultipoleSolver::MultipoleSolver(ParameterInput *pin, StateDescriptor *pkg) {
   // If needed, it might make sense to add a more dynamic calculation of the bins.
   Real x1max = pin->GetReal("parthenon/mesh", "x1max");
   Real x2max = pin->GetReal("parthenon/mesh", "x2max");
-  Real x3max = pin->GetReal("parthenon/mesh", "x2max");
+  Real x3max = pin->GetReal("parthenon/mesh", "x3max");
   const Real rmax_default = std::sqrt(x1max * x1max + x2max * x2max + x3max * x3max);
   rmax_ = pin->GetOrAddReal(
       block_name, "rmax", rmax_default,
@@ -125,12 +128,24 @@ TaskID MultipoleSolver::AddPotentialTasks(TaskList &tl, TaskID dep, Mesh *pmesh,
 
   auto zero_bins = tl.AddTask(TQ::once_per_region, center,
                               &MultipoleSolver::ZeroRadialBins, this, md_base.get());
-  auto accum = tl.AddTask(zero_bins, &MultipoleSolver::AccumulateEnclosedMass, this,
-                          md_base.get());
-  auto tables =
-      tl.AddTask(accum, &MultipoleSolver::BuildRadialTables, this, md_base.get());
+  auto accum = tl.AddTask(TQ::local_sync, zero_bins,
+                          &MultipoleSolver::AccumulateEnclosedMass, this, md_base.get());
+  // Shell masses of this rank to the host, then summed over ranks
+  auto fill = tl.AddTask(TQ::once_per_region, accum, [this]() {
+    auto m_local = m_local_.GetHostMirrorAndCopy();
+    for (int i = 0; i < nrbin_; i++) {
+      reduce_mass_.val[i] = m_local(i);
+    }
+    return TaskStatus::complete;
+  });
+  auto start_mass = tl.AddTask(TQ::once_per_region, fill, &reduce_t::StartReduce,
+                               &reduce_mass_, MPI_SUM);
+  auto check_mass = tl.AddTask(TQ::once_per_region | TQ::local_sync, start_mass,
+                               &reduce_t::CheckReduce, &reduce_mass_);
+  auto tables = tl.AddTask(TQ::once_per_region | TQ::local_sync, check_mass,
+                           &MultipoleSolver::BuildRadialTables, this, md_base.get());
 
-  return tl.AddTask(accum, ZeroPotential, md_base.get());
+  return tl.AddTask(tables, ZeroPotential, md_base.get());
 }
 
 TaskStatus MultipoleSolver::ZeroRadialBins(MeshData<Real> *md) {
@@ -209,74 +224,40 @@ TaskStatus MultipoleSolver::AccumulateEnclosedMass(MeshData<Real> *md) {
   return TaskStatus::complete;
 }
 
+// Enclosed mass and potential tables from the shell masses reduced over all ranks, built
+// on the host once per rank. Each shell is taken as uniform, and phi is integrated inward
+// from -G M / rmax at the outer edge
 TaskStatus MultipoleSolver::BuildRadialTables(MeshData<Real> *md) {
-  namespace ccmat = cell_variables::cell_averaged::mat;
-  using parthenon::MakePackDescriptor;
   auto pm = md->GetParentPointer();
+  const Real gravity_g =
+      pm->packages.Get("self_gravity")->Param<Real>("four_pi_G") / (4.0 * M_PI);
 
-  auto gravity_g =
-      pm->packages.Get("self_gravity")->Param<Real>("four_pi_G") / 4.0 / M_PI;
-  const int ndim = pm->ndim;
+  auto m_enc = m_enc_.GetHostMirror();
+  auto phi_rad = phi_rad_.GetHostMirror();
 
-  static auto desc = MakePackDescriptor<ccmat::rho>(pm->resolved_packages.get());
-  auto v = desc.GetPack(md);
-  const auto ib = md->GetBoundsI(IndexDomain::interior);
-  const auto jb = md->GetBoundsJ(IndexDomain::interior);
-  const auto kb = md->GetBoundsK(IndexDomain::interior);
-
-  auto m_local = m_local_;
-  auto m_enc = m_enc_;
-  auto phi_rad = phi_rad_;
-  const int nrbin = nrbin_;
-  const Real rmax = rmax_;
-  const Real dr = dr_;
-
-  for (int bin = 0; bin < nrbin_; bin++) {
-    Kokkos::atomic_add(&m_enc(bin + 1), m_local(bin) + m_enc(bin));
+  m_enc(0) = 0.0;
+  for (int i = 0; i < nrbin_; i++) {
+    m_enc(i + 1) = m_enc(i) + reduce_mass_.val[i];
   }
 
-  const auto radial_gravity = [gravity_g, ndim](const Real m, const Real r) {
-    if (r <= 0.0) return 0.0;
-
-    if (ndim == 1) {
-      return -gravity_g * m;
-    } else if (ndim == 2) {
-      return -2.0 * gravity_g * m / r;
-    } else {
-      return -gravity_g * m / (r * r);
-    }
-  };
-
-  const Real mtot = m_enc(nrbin);
-  if (ndim == 1) {
-    phi_rad(nrbin) = -gravity_g * mtot;
-  } else if (ndim == 2) {
-    phi_rad(nrbin) = -2.0 * gravity_g * mtot / rmax;
-  } else {
-    phi_rad(nrbin) = gravity_g * mtot / (rmax * rmax);
-  }
+  const Real mtot = m_enc(nrbin_);
+  phi_rad(nrbin_) = -gravity_g * mtot / rmax_;
 
   for (int i = nrbin_ - 1; i >= 0; i--) {
-    const Real r_inner = i * dr;
-    const Real r_outer = (i + 1) * dr;
+    const Real r_inner = i * dr_;
+    const Real r_outer = (i + 1) * dr_;
+    const Real m_inner = m_enc(i);
+    const Real shell_mass = m_enc(i + 1) - m_inner;
     Real dphi = 0.0;
-    if (ndim == 3) {
-      const Real m_inner = m_enc(i);
-      const Real shell_mass = m_enc(i + 1) - m_inner;
-      if (r_inner == 0.0) {
-        dphi = -gravity_g * shell_mass / (2.0 * r_outer);
-      } else {
-        const Real denom = r_outer * r_outer * r_outer - r_inner * r_inner * r_inner;
-        dphi = -gravity_g *
-               (m_inner * (1.0 / r_inner - 1.0 / r_outer) +
-                shell_mass / denom *
-                    (0.5 * (r_outer * r_outer - r_inner * r_inner) +
-                     r_inner * r_inner * r_inner * (1.0 / r_outer - 1.0 / r_inner)));
-      }
+    if (i == 0) {
+      dphi = -gravity_g * shell_mass / (2.0 * r_outer);
     } else {
-      const Real r_mid = 0.5 * (r_inner + r_outer);
-      const Real m_mid = 0.5 * (m_enc(i) + m_enc(i + 1));
-      dphi = radial_gravity(m_mid, r_mid) * dr;
+      const Real denom = r_outer * r_outer * r_outer - r_inner * r_inner * r_inner;
+      dphi = -gravity_g *
+             (m_inner * (1.0 / r_inner - 1.0 / r_outer) +
+              shell_mass / denom *
+                  (0.5 * (r_outer * r_outer - r_inner * r_inner) +
+                   r_inner * r_inner * r_inner * (1.0 / r_outer - 1.0 / r_inner)));
     }
     phi_rad(i) = phi_rad(i + 1) + dphi;
   }
