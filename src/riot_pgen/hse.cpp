@@ -37,7 +37,7 @@ void ProblemGenerator(MeshBlock *pmb, ParameterInput *pin) {
   }
 
   auto v = riot::MakePack<ccmat::rho, ccmat::internal_energy,
-                          ccbulk::total_material_energy, ccbulk::momentum>(rc.get());
+                          ccmat::total_material_energy, ccbulk::momentum>(rc.get());
 
   // Adiabatic index (assuming single material)
   auto gravity_pkg = pmb->packages.Get("gravity");
@@ -76,7 +76,7 @@ void ProblemGenerator(MeshBlock *pmb, ParameterInput *pin) {
         const Real uu = pres / gm1;
 
         // total material energy
-        v(0, ccbulk::total_material_energy(), k, j, i) = uu;
+        v(0, ccmat::total_material_energy(0), k, j, i) = uu;
       });
 
   return;

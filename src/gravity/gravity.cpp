@@ -13,8 +13,6 @@
 // This file was made in part with generative AI.
 
 #include <memory>
-#include <string>
-#include <vector>
 
 #include <parthenon/package.hpp>
 
@@ -32,6 +30,7 @@ namespace Gravity {
 //! \brief Initializes the constant-acceleration gravity package
 std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
   namespace ccbulk = cell_variables::cell_averaged::bulk;
+  namespace ccmat = cell_variables::cell_averaged::mat;
   auto gravity = std::make_shared<StateDescriptor>("gravity");
   Params &params = gravity->AllParams();
 
@@ -45,10 +44,9 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
                         "Gravitational constant g, only relevant if gravity is enabled");
   params.Add("gravity_g", gravity_g);
 
-  // Source term dU/dt variables
   gravity->RegisterMeshDataSubset(
       "dudt", RiotUtils::MakePackageDudtRequirements(
-                  {ccbulk::momentum::name(), ccbulk::total_material_energy::name()}));
+                  {ccbulk::momentum::name(), ccmat::total_material_energy::name()}));
 
   return gravity;
 }
@@ -58,6 +56,7 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
 //! \brief Calculates source terms associated with uniform gravitational acceleration
 TaskStatus CalculateGravitySource(MeshData<Real> *state, MeshData<Real> *src) {
   namespace ccbulk = cell_variables::cell_averaged::bulk;
+  namespace ccmat = cell_variables::cell_averaged::mat;
 
   if (state->NumBlocks() == 0) return TaskStatus::complete;
   auto pm = state->GetParentPointer();
@@ -66,15 +65,8 @@ TaskStatus CalculateGravitySource(MeshData<Real> *state, MeshData<Real> *src) {
   auto gdim = grav_pkg->Param<int>("gravity_dim");
   auto gacc = grav_pkg->Param<Real>("gravity_g");
 
-  // Pack up material state fields
-  auto vstate = riot::MakePack<ccbulk::rho, ccbulk::velocity>(state);
-
-  // Pack up fields for which this package produces source terms
-  auto vsrc = riot::MakePack<ccbulk::momentum, ccbulk::total_material_energy>(src);
-  if ((vstate.GetNBlocks() != vsrc.GetNBlocks()) || (vstate.GetNBlocks() == 0))
-    return TaskStatus::complete;
-
-  // loop over block and compute source term
+  auto vstate = riot::MakePack<ccbulk::rho, ccbulk::velocity, ccmat::rho>(state);
+  auto vsrc = riot::MakePack<ccbulk::momentum, ccmat::total_material_energy>(src);
   using lt = RiotUtils::LoopType<>;
   auto idx_space = lt::GetIndexSpace(IndexDomain::interior, 0, vstate.GetNBlocks(), state,
                                      parthenon::TopologicalElement::CC);
@@ -82,11 +74,19 @@ TaskStatus CalculateGravitySource(MeshData<Real> *state, MeshData<Real> *src) {
       idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
         auto pv_state = RiotLoop::make_pack_view(idx_range, vstate);
         auto pv_src = RiotLoop::make_pack_view(idx_range, vsrc);
+        const int nmat = vsrc.GetSize(b, ccmat::total_material_energy());
         RiotLoop::inner(idx_range, [&](const auto kji) {
           pv_src(ccbulk::momentum(gdim), kji) = pv_state(ccbulk::rho(), kji) * gacc;
-          pv_src(ccbulk::total_material_energy(), kji) =
-              pv_state(ccbulk::rho(), kji) * pv_state(ccbulk::velocity(gdim), kji) * gacc;
         });
+        for (int m = 0; m < nmat; ++m) {
+          auto rho = RiotLoop::make_var_view(idx_range, vstate, ccmat::rho(m));
+          auto energy =
+              RiotLoop::make_var_view(idx_range, vsrc, ccmat::total_material_energy(m));
+          RiotLoop::inner(idx_range, [&](const auto kji) {
+            const Real vg = pv_state(ccbulk::velocity(gdim), kji) * gacc;
+            energy(kji) = rho(kji) * vg;
+          });
+        }
       });
 
   return TaskStatus::complete;

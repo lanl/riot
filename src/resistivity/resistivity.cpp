@@ -92,6 +92,10 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
       "Time integration of the resistive term: explicit EMF, or an operator split "
       "backward Euler step");
   const bool implicit = (mode == "implicit");
+  PARTHENON_REQUIRE_THROWS(
+      implicit || !pin->GetOrAddBoolean("physics", "fixed_fluid", false),
+      "Explicit resistivity is part of the hydro step, which physics/fixed_fluid skips; "
+      "use resistivity/mode = implicit");
   params.Add("implicit", implicit);
 
   // The power law diffusivity eta (rho / rho0)^-alpha (the constant model is alpha = 0),
@@ -185,6 +189,9 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
                                   resistivity_iterations, "resistivity_iterations");
     pkg->AddParam<>(parthenon::hist_param_key, scalar_histories, true);
   } else {
+    using cell_variables::cell_averaged::mat::total_material_energy;
+    pkg->RegisterMeshDataSubset(
+        "dudt", RiotUtils::MakePackageDudtRequirements({total_material_energy::name()}));
     pkg->EstimateTimestepMesh = EstimateTimestepMesh;
   }
 
@@ -259,7 +266,7 @@ parthenon::TaskCollection ResistiveStep(Mesh *pmesh, parthenon::SimTime &tm,
     auto &md_rhs = pmesh->mesh_data.Add("resistivity_rhs", md, {rbfield::name()});
     auto &md_flx = pmesh->mesh_data.AddShallow(
         "resistivity_fluxes", md_base,
-        {ffbulk::bfield::name(), ccbulk::total_material_energy::name()});
+        {ffbulk::bfield::name(), ccbulk::total_energy::name()});
     // The solver base container on the multigrid levels, which setup fills with the
     // restricted eta
     RiotUtils::AddMultigridSolverContainers(pmesh, i, "resistivity_base", base_fields);
@@ -288,6 +295,7 @@ parthenon::TaskCollection ResistiveStep(Mesh *pmesh, parthenon::SimTime &tm,
     auto update_b = tl.AddTask(set, Hydro::UpdateFaceFields, md_base.get(), md_base.get(),
                                1.0, 0.0, dt);
     auto update = tl.AddTask(update_b, UpdateResistiveEnergy, md_base.get(), dt);
+    update = tl.AddTask(update, AddImplicitMaterialHeating, md_base.get());
     RiotUtils::AddOperatorSplitFinalizeTasks(tl, update, md_base);
   }
   return tc;

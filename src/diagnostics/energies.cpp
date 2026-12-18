@@ -67,8 +67,7 @@ Real ReduceTotalEnergy(MeshData<Real> *md) {
   auto pm = md->GetParentPointer();
   auto &resolved_pkgs = pm->resolved_packages;
 
-  static auto desc =
-      MakePackDescriptor<ccbulk::total_material_energy>(resolved_pkgs.get());
+  static auto desc = MakePackDescriptor<ccbulk::total_energy>(resolved_pkgs.get());
   auto v = desc.GetPack(md);
   const auto ib = md->GetBoundsI(IndexDomain::interior);
   const auto jb = md->GetBoundsJ(IndexDomain::interior);
@@ -82,7 +81,7 @@ Real ReduceTotalEnergy(MeshData<Real> *md) {
       KOKKOS_LAMBDA(const int b, const int k, const int j, const int i, Real &lu) {
         auto &coords = v.GetCoordinates(b);
         const Real dV = coords.CellVolume(k, j, i);
-        lu += v(b, ccbulk::total_material_energy(), k, j, i) * dV;
+        lu += v(b, ccbulk::total_energy(), k, j, i) * dV;
       },
       Kokkos::Sum<Real>(E));
 
@@ -102,7 +101,7 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
 
   parthenon::HstVar_list hst_vars = {};
   hst_vars.emplace_back(
-      parthenon::HistoryOutputVar(HstSum, ReduceTotalEnergy, "total_material_energy"));
+      parthenon::HistoryOutputVar(HstSum, ReduceTotalEnergy, "total_energy"));
   pkg->AddParam<>(parthenon::hist_param_key, hst_vars);
 
   return pkg;

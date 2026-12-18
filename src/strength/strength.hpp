@@ -20,8 +20,7 @@
 using namespace parthenon::package::prelude;
 
 namespace Strength {
-std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin,
-                                            StateDescriptor *mat_pkg);
+std::shared_ptr<StateDescriptor> Initialize();
 TaskStatus CalculateStrengthSource(MeshData<Real> *state, MeshData<Real> *src);
 TaskStatus RadialReturn(MeshData<Real> *rc);
 void FillDerived(MeshData<Real> *md);

@@ -88,7 +88,7 @@ def make_input():
 
     riot.input("physics", hydro=True, sparse_physics=True)
 
-    riot.input("hydro", recon="plm", cfl=0.8, amr_interface=True)
+    riot.input("hydro", recon="plm", cfl=0.8, amr_interface=True, temp_floor=1.0e-10)
 
     riot.input(
         "regions",

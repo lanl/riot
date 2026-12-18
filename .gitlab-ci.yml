@@ -13,8 +13,8 @@ variables:
   # Regression gold standard, pre-fetched on the frontend. These MUST mirror
   # RIOT_REGRESSION_GOLD_VER / _HASH in CMakeLists.txt (a mismatch is caught by
   # the cmake hash check rather than silently using stale gold).
-  GOLD_VER: "20261117b"
-  GOLD_HASH: "SHA512=b623d0004263ec1d4ae73ce33573aadda818fa8a2782ff7ef70a81fae7efed481ba7f557eb909c1860ba630ad76ed4d433c156bac59eaaaf805de5d5b7163ebc"
+  GOLD_VER: "20261218"
+  GOLD_HASH: "SHA512=0c979ad88c44aa5505e11b889af3de62d0bdc741f1e538504b4785d1808fadf8a31fe0879d870a681afb6dd45f0eda0d6b1ac4854dec3806f3ec779d8232bd5a"
 
 default:
   hooks:
@@ -211,7 +211,7 @@ regression_darwin-v100:
     - cd ${CI_PROJECT_DIR}
     - python3.11 -m venv gpu_venv
     - source gpu_venv/bin/activate
-    - pip install h5py numpy
+    - pip install h5py numpy scipy
     - export INSTALL_PREFIX=$(python -c 'import sys; print(sys.prefix)')
     - cd $CI_PROJECT_DIR/tst
     - python3.11 run_tests.py
@@ -268,7 +268,7 @@ unit_darwin-v100:
     - cd ${CI_PROJECT_DIR}
     - python3.11 -m venv gpu_venv
     - source gpu_venv/bin/activate
-    - pip install h5py numpy
+    - pip install h5py numpy scipy
     - mkdir -p build && cd build
     - cmake -DRIOT_ENABLE_UNIT_TESTS=ON -DPLUGINS_DIR=${PLUGINS_REPO_DIR} -DRIOT_ENABLE_CUDA=ON -DKokkos_ARCH_VOLTA70=ON -DCMAKE_CXX_COMPILER=$CI_PROJECT_DIR/external/parthenon/external/Kokkos/bin/nvcc_wrapper -DCMAKE_CXX_COMPILER_LAUNCHER=$CCACHE_BIN -DCMAKE_C_COMPILER_LAUNCHER=$CCACHE_BIN ..
     - make -j32
@@ -285,7 +285,7 @@ unit_rocinante:
     - batch
   variables:
     CLUSTER: rocinante
-    SCHEDULER_PARAMETERS: "-N 1 -A asc-ci -p ci --reservation ci --qos ci --time=02:00:00"
+    SCHEDULER_PARAMETERS: "-N 1 -A asc-ci -p ci --reservation ci --qos ci --time=03:00:00"
     CCACHE_TAG: rocinante
   only:
     - main
@@ -313,7 +313,7 @@ regression_rocinante:
     - batch
   variables:
     CLUSTER: rocinante
-    SCHEDULER_PARAMETERS: "-N 1 -A asc-ci -p ci --reservation ci --qos ci --time=02:00:00"
+    SCHEDULER_PARAMETERS: "-N 1 -A asc-ci -p ci --reservation ci --qos ci --time=03:00:00"
     CCACHE_TAG: rocinante
     RIOT_MPI_COMMAND: srun
   only:

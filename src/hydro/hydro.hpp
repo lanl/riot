@@ -34,6 +34,7 @@ using parthenon::ScratchPad4D;
 
 #include "reconstruction/reconstruction.hpp"
 #include "riemann.hpp"
+#include "riot_utils/discrete_operators.hpp"
 #include "riot_utils/riot_loops.hpp"
 #include "riot_utils/riot_utils.hpp"
 #include "variables.hpp"
@@ -204,128 +205,68 @@ KOKKOS_INLINE_FUNCTION void ReconVar(const VarView_t &q, const IdxRange_t &halo_
 }
 
 //----------------------------------------------------------------------------------------
-//! \fn  Real Hydro::CalculateStrainRate
-//! \brief
-template <typename PACK>
-void CalculateStrainRate(MeshData<Real> *state, const PACK &vb) {
-  namespace ccbulk = cell_variables::cell_averaged::bulk;
-  namespace ccmat = cell_variables::cell_averaged::mat;
-  namespace cm = cell_variables::material_averaged;
-  auto pm = state->GetParentPointer();
-
-  const int ndim = pm->ndim;
-  const int dj = (ndim > 1);
-  const int dk = (ndim > 2);
-
-  using lt = RiotUtils::LoopType<>;
-  const int nhalo = 1;
-  auto idx_space = lt::GetIndexSpace(IndexDomain::interior, nhalo, vb.GetNBlocks(), state,
-                                     parthenon::TopologicalElement::CC);
-  RiotLoop::outer(
-      idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
-        auto &coords = vb.GetCoordinates(b);
-        // assume these are constants
-        const Real dx = coords.template Dx<X1DIR>();
-        const Real dy = coords.template Dx<X2DIR>();
-        const Real dz = coords.template Dx<X3DIR>();
-
-        auto pvb = RiotLoop::make_pack_view(idx_range, vb);
-
-        // first get the velocity gradient
-        RiotLoop::inner(idx_range, [&](const auto k, const auto j, const auto i) {
-          const Real ivol = 1.0 / coords.CellVolume(k, j, i);
-          const Real area1 = coords.template FaceArea<X1DIR>(k, j, i);
-          const Real area1p = coords.template FaceArea<X1DIR>(k, j, i + 1);
-          const Real area2_lo = coords.template FaceArea<X2DIR>(k, j, i);
-          const Real area2_hi = coords.template FaceArea<X2DIR>(k, j + dj, i);
-          const Real area3_lo = coords.template FaceArea<X3DIR>(k, j, i);
-          const Real area3_hi = coords.template FaceArea<X3DIR>(k + dk, j, i);
-          const Real vdiv = (1.0 / 3.0) *
-                            ((pvb(ccbulk::face_velocity(0), k, j, i + 1) * area1p -
-                              pvb(ccbulk::face_velocity(0), k, j, i) * area1) +
-                             (pvb(ccbulk::face_velocity(4), k, j + dj, i) * area2_hi -
-                              pvb(ccbulk::face_velocity(4), k, j, i) * area2_lo) +
-                             (pvb(ccbulk::face_velocity(8), k + dk, j, i) * area3_hi -
-                              pvb(ccbulk::face_velocity(8), k, j, i) * area3_lo)) *
-                            ivol;
-
-          // Velocity gradient
-          const Real dvxx = (pvb(ccbulk::face_velocity(0), k, j, i + 1) -
-                             pvb(ccbulk::face_velocity(0), k, j, i)) /
-                            dx;
-          const Real dvyx = (pvb(ccbulk::face_velocity(1), k, j, i + 1) -
-                             pvb(ccbulk::face_velocity(1), k, j, i)) /
-                            dx;
-          const Real dvzx = (pvb(ccbulk::face_velocity(2), k, j, i + 1) -
-                             pvb(ccbulk::face_velocity(2), k, j, i)) /
-                            dx;
-          const Real dvxy = (pvb(ccbulk::face_velocity(3), k, j + dj, i) -
-                             pvb(ccbulk::face_velocity(3), k, j, i)) /
-                            dy;
-          Real dvyy = (pvb(ccbulk::face_velocity(4), k, j + dj, i) -
-                       pvb(ccbulk::face_velocity(4), k, j, i)) /
-                      dy;
-          const Real dvzy = (pvb(ccbulk::face_velocity(5), k, j + dj, i) -
-                             pvb(ccbulk::face_velocity(5), k, j, i)) /
-                            dy;
-          const Real dvxz = (pvb(ccbulk::face_velocity(6), k + dk, j, i) -
-                             pvb(ccbulk::face_velocity(6), k, j, i)) /
-                            dz;
-          const Real dvyz = (pvb(ccbulk::face_velocity(7), k + dk, j, i) -
-                             pvb(ccbulk::face_velocity(7), k, j, i)) /
-                            dz;
-          Real dvzz = (pvb(ccbulk::face_velocity(8), k + dk, j, i) -
-                       pvb(ccbulk::face_velocity(8), k, j, i)) /
-                      dz;
-          if constexpr (parthenon::IsCoord<parthenon::UniformSpherical>() ||
-                        parthenon::IsCoord<parthenon::UniformCylindrical>()) {
-
-            const Real r0 = coords.template Xf<X1DIR>(i);
-            const Real r1 = coords.template Xf<X1DIR>(i + 1);
-
-            const Real avg_vr =
-                (2.0 * r0 * r1 *
-                     (pvb(ccbulk::face_velocity(0), k, j, i) +
-                      pvb(ccbulk::face_velocity(0), k, j, i + 1)) +
-                 SQR(r0) * (3.0 * pvb(ccbulk::face_velocity(0), k, j, i) +
-                            pvb(ccbulk::face_velocity(0), k, j, i + 1)) +
-                 SQR(r1) * (pvb(ccbulk::face_velocity(0), k, j, i) +
-                            3.0 * pvb(ccbulk::face_velocity(0), k, j, i + 1))) /
-                (4.0 * (SQR(r0) + r0 * r1 + SQR(r1)));
-
-            const Real vr_over_r = avg_vr / coords.template Xc<X1DIR>(i);
-
-            if constexpr (parthenon::IsCoord<parthenon::UniformSpherical>()) {
-              // theta-theta and phi-phi
-              dvyy = vr_over_r;
-              dvzz = vr_over_r;
-            } else {
-              // cylindrical phi-phi
-              dvzz = vr_over_r;
-            }
-          }
-
-          pvb(ccbulk::strain_rate(0), k, j, i) = dvxx - vdiv;
-          pvb(ccbulk::strain_rate(1), k, j, i) = 0.5 * (dvxy + dvyx);
-          pvb(ccbulk::strain_rate(2), k, j, i) = 0.5 * (dvxz + dvzx);
-          pvb(ccbulk::strain_rate(3), k, j, i) = dvyy - vdiv;
-          pvb(ccbulk::strain_rate(4), k, j, i) = 0.5 * (dvyz + dvzy);
-          pvb(ccbulk::strain_rate(5), k, j, i) = dvzz - vdiv;
-        });
-      });
-}
-
-//----------------------------------------------------------------------------------------
-std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin,
-                                            StateDescriptor *mat_pkg);
+std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin);
+TaskStatus CalculateStrainRate(MeshData<Real> *state, bool do_plasma_viscosity);
 TaskStatus CalculateGeometricSource(MeshData<Real> *state, MeshData<Real> *src);
 TaskStatus CalculateFluxes(MeshData<Real> *rc);
-TaskStatus GuessCellVolumeFractions(MeshData<Real> *rc);
 AmrTag CheckRefinement(MeshBlockData<Real> *rc);
 TaskStatus CalculateMaxSignalSpeed(MeshData<Real> *state);
 Real EstimateTimestepMesh(MeshData<Real> *rc);
 PrimFluxPack MakeAdvectionPack(MeshData<Real> *md);
 Real total_kinetic_energy(MeshData<Real> *md);
+
+//! \brief Linearly interpolate a face field to the cell centroid.
+template <int d, typename Coords, typename View>
+KOKKOS_FORCEINLINE_FUNCTION Real CellBComponent(const Coords &coords, const View &pv,
+                                                RiotLoop::Index3 c, RiotLoop::Index3 dd) {
+  using face_variables::face_averaged::bulk::bfield;
+  constexpr auto te = RiotUtils::DiscreteOperators::FaceTE(d);
+  const Real lo = pv(te, bfield(), c);
+  if (RiotUtils::IsZeroOffset(dd)) return lo;
+  const Real hi = pv(te, bfield(), c + dd);
+  if constexpr (parthenon::IsCoord<parthenon::UniformCartesian>()) {
+    return 0.5 * (lo + hi);
+  } else {
+    constexpr auto dir = RiotUtils::DiscreteOperators::Dir(d);
+    const int n = (d == 0) ? c.i : ((d == 1) ? c.j : c.k);
+    const Real xlo = coords.template Xf<dir>(n);
+    const Real xhi = coords.template Xf<dir>(n + 1);
+    const Real xc = coords.template Xc<dir>(n);
+    return ((xhi - xc) * lo + (xc - xlo) * hi) / (xhi - xlo);
+  }
+}
+
+//! \brief The stage's change in magnetic energy relative to the RK combination of the two
+//! input states, which advances e_B to the next stage. CT has advanced the faces, and the
+//! cell field still holds the incoming stage value. e_B differs from |B|^2/2 only after
+//! remesh; the change includes the difference, so that e_B follows the field.
+template <typename Coords, typename View, typename InitialView>
+KOKKOS_FORCEINLINE_FUNCTION Real StageMagneticEnergy(
+    const Coords &coords, const View &pv, const InitialView &pv0, RiotLoop::Index3 c,
+    RiotLoop::Index3 di, RiotLoop::Index3 dj, RiotLoop::Index3 dk, Real gam0, Real gam1) {
+  namespace ccbulk = cell_variables::cell_averaged::bulk;
+  Real next[3], initial[3];
+  auto change = [&](auto d_tag, RiotLoop::Index3 dd) {
+    constexpr int d = decltype(d_tag)::value;
+    next[d] = CellBComponent<d>(coords, pv, c, dd);
+    const Real stage = pv(ccbulk::bfield(d), c);
+    initial[d] = CellBComponent<d>(coords, pv0, c, dd);
+    return 0.5 * (gam0 * (next[d] - stage) * (next[d] + stage) +
+                  gam1 * (next[d] - initial[d]) * (next[d] + initial[d]));
+  };
+  Real dmag = change(std::integral_constant<int, 0>{}, di) +
+              change(std::integral_constant<int, 1>{}, dj) +
+              change(std::integral_constant<int, 2>{}, dk);
+  const Real stage =
+      0.5 * (SQR(pv(ccbulk::bfield(0), c)) + SQR(pv(ccbulk::bfield(1), c)) +
+             SQR(pv(ccbulk::bfield(2), c)));
+  dmag += gam0 * (stage - pv(ccbulk::magnetic_energy(), c));
+  dmag += gam1 * (0.5 * (SQR(initial[0]) + SQR(initial[1]) + SQR(initial[2])) -
+                  pv0(ccbulk::magnetic_energy(), c));
+  pv(ccbulk::magnetic_energy(), c) = 0.5 * (SQR(next[0]) + SQR(next[1]) + SQR(next[2]));
+  return dmag;
+}
+
 // Constrained transport (ct.cpp)
 void CopyFaceBToAligned(MeshData<Real> *md);
 TaskStatus CalculateCornerEMF(MeshData<Real> *md, const Real dt);
@@ -334,8 +275,8 @@ TaskStatus UpdateFaceFields(MeshData<Real> *mu0, MeshData<Real> *mu1, const Real
 void FaceToCellB(MeshData<Real> *md, IndexDomain domain);
 void CalculateDivB(MeshData<Real> *md);
 void CalculateDivBMesh(Mesh *pm, ParameterInput *pin, parthenon::SimTime &tm);
+void SeedMagneticEnergy(Mesh *pm, ParameterInput *pin, MeshData<Real> *md);
 Real total_magnetic_energy(MeshData<Real> *md);
 Real max_divb(MeshData<Real> *md);
-void CalculateStrainRate(MeshData<Real> *state);
 } // namespace Hydro
 #endif // HYDRO_HYDRO_HPP_

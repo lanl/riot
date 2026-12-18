@@ -21,6 +21,7 @@
 
 // Riot includes
 #include "hydro/hydro.hpp"
+#include "materials/materials.hpp"
 #include "microphysics/eos_riot.hpp"
 #include "microphysics/opacity_models.hpp"
 #include "multiphysics/fill_shared_derived.hpp"
@@ -245,6 +246,11 @@ MultiGroup<temperature>::Initialize(ParameterInput *pin, StateDescriptor *materi
                            "Update the temperature due to radiation energy exchange.");
   pkg->AddParam<>("update_temperature", update_temperature);
 
+  const std::string initialization =
+      pin->GetOrAddString("diffusion", "initialization", "thermal", {"thermal", "zero"},
+                          "Initial radiation: blackbody at the temperature, or none.");
+  pkg->AddParam<>("initialization", initialization);
+
   // Extract group structure
   const int ngroup = materials->Param<int>("ngroups");
   const auto group_bounds_hz = materials->Param<std::vector<Real>>("group_bounds");
@@ -442,6 +448,43 @@ MultiGroup<temperature>::Initialize(ParameterInput *pin, StateDescriptor *materi
       Metadata({Metadata::Cell, Metadata::Derived, Metadata::OneCopy, OperatorSplit});
   pkg->AddField<volume>(m_cell);
 
+  // For separate temperatures the Newton solve needs dT_m = rad_dT_m +
+  // sum_g rad_sigma_mg dE_g. Ionization always couples to one electron temperature.
+  constexpr bool electrons =
+      std::is_same_v<temperature,
+                     cell_variables::cell_averaged::bulk::electron_temperature>;
+  const bool material_temperatures =
+      !electrons && Materials::SeparateTemperatures(*materials);
+  pkg->AddParam<>("material_temperatures", material_temperatures);
+  if (material_temperatures) {
+    namespace ccmat = cell_variables::cell_averaged::mat;
+    using parthenon::SparsePool;
+    PARTHENON_REQUIRE_THROWS(local_nriter == 0, "diffusion: local_nriter > 0 is not "
+                                                "supported with separate material "
+                                                "temperatures");
+    Metadata m({Metadata::Cell, Metadata::Derived, Metadata::OneCopy, Metadata::Sparse,
+                OperatorSplit});
+    const auto &matids = materials->Param<std::vector<int>>("matids");
+    auto material_temperature =
+        SparsePool::Make<MultiGroupVars::material_temperature>(m, ccmat::rho::name());
+    for (const int matid : matids)
+      material_temperature.Add(matid);
+    pkg->AddSparsePool(material_temperature);
+    if (update_temperature) {
+      auto rad_dT = SparsePool::Make<MultiGroupVars::rad_dT>(m, ccmat::rho::name());
+      m = Metadata({Metadata::Cell, Metadata::Derived, Metadata::OneCopy,
+                    Metadata::Sparse, OperatorSplit},
+                   sol_shape);
+      auto rad_sigma = SparsePool::Make<MultiGroupVars::rad_sigma>(m, ccmat::rho::name());
+      for (const int matid : matids) {
+        rad_dT.Add(matid);
+        rad_sigma.Add(matid, sol_shape);
+      }
+      pkg->AddSparsePool(rad_dT);
+      pkg->AddSparsePool(rad_sigma);
+    }
+  }
+
   return pkg;
 }
 
@@ -605,9 +648,11 @@ void MultiGroup<temperature>::MeshPostInitialization(parthenon::Mesh *mesh,
 
   if (pack.GetNBlocks() == 0) return;
 
-  Multiphysics::FillInteriorDerived(md);
+  Multiphysics::FillInteriorDerived<false>(md);
 
   BlackBodyHelper bb_helper(md->GetMeshPointer());
+  const bool zero = mesh->packages.Get("multigroup_diffusion_package")
+                        ->Param<std::string>("initialization") == "zero";
   const int ngroup = pack.GetSizeHost(0, Egroup());
   using lt = RiotUtils::LoopType<>;
   auto idx_space = lt::GetIndexSpace(IndexDomain::interior, 0, pack.GetNBlocks(), md,
@@ -617,7 +662,7 @@ void MultiGroup<temperature>::MeshPostInitialization(parthenon::Mesh *mesh,
         RiotLoop::inner(idx_range, [&](const int k, const int j, const int i) {
           for (int g = 0; g < ngroup; ++g) {
             const auto [B, dBdT] = bb_helper.GetBB(g, pack(b, temperature(), k, j, i));
-            pack(b, Egroup(g), k, j, i) = B;
+            pack(b, Egroup(g), k, j, i) = zero ? 0.0 : B;
           }
         });
       });

@@ -28,10 +28,13 @@
 #include <singularity-eos/eos/eos.hpp>
 
 // Riot headers
+#include "closure/closure.hpp"
+#include "closure/deposit.hpp"
+#include "closure/pte_closure.hpp"
 #include "hydro/hydro.hpp"
+#include "materials/materials.hpp"
 #include "microphysics/eos_riot.hpp"
 #include "microphysics/opacity_models.hpp"
-#include "microphysics/pte_closure.hpp"
 #include "radiation_transport/algorithms/explicit.hpp"
 #include "radiation_transport/algorithms/radiation_bcs.hpp"
 #include "radiation_transport/algorithms/radiation_init.hpp"
@@ -133,6 +136,9 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin,
   explicit_pkg->AddField<ccrad::s1>(m);
   explicit_pkg->AddField<ccrad::s2>(m);
   explicit_pkg->AddField<ccrad::s3>(m);
+
+  if constexpr (!CoupledFields<temperature>::electrons)
+    RadiationShared::AddMaterialFields(materials, explicit_pkg.get(), ngroups);
 
   // Explicit Timestep
   explicit_pkg->EstimateTimestepMesh = EstimateTimestepMesh;
@@ -293,7 +299,6 @@ TaskCollection ExplicitTasks(Mesh *pm, parthenon::SimTime &tm, const Real dt) {
 template <class temperature>
 TaskCollection ExplicitTransport(Mesh *pmesh, const int nsteps, const Real time,
                                  const Real dt) {
-  using namespace ::parthenon::Update;
 
   TaskCollection tc;
   namespace mdname = container_names;
@@ -342,32 +347,8 @@ TaskCollection ExplicitTransport(Mesh *pmesh, const int nsteps, const Real time,
     auto subcycle = CreateExplicitTaskList<temperature>(
         none, i, pmesh, cycler, cycler_id, integrator.get(), base, r0, r1, nsteps, dt);
 
-    // Update fluid state if radiation affects fluid.  With ionization the feedback went
-    // to the electron energy, so rederive the ion energy from the total
-    // before the closure.
-    if (affect_fluid) {
-      TaskID pte;
-      if constexpr (CoupledFields<temperature>::electrons) {
-        pte = tl.AddTask(cycler_id, PreCommFillDerived<MeshData<Real>>, a0.get());
-      } else {
-        pte = tl.AddTask(
-            cycler_id,
-            [](MeshData<Real> *md) {
-              const bool use_general_pte = md->GetParentPointer()
-                                               ->packages.Get("materials")
-                                               ->Param<bool>("use_general_pte");
-              if (use_general_pte) {
-                Closure::ApplyMixedCellClosure(md, IndexDomain::interior);
-              } else {
-                Closure::ApplyIdealGasClosure(md, IndexDomain::interior);
-              }
-              return TaskStatus::complete;
-            },
-            a0.get());
-      }
-      auto u_bc = parthenon::AddBoundaryExchangeTasks(pte, tl, a0, pmesh->multilevel);
-      auto derive = tl.AddTask(u_bc, FillDerived<MeshData<Real>>, a0.get());
-    }
+    if (affect_fluid)
+      RadiationShared::AddFluidFeedbackTasks<temperature>(tl, cycler_id, a0);
   }
 
   return tc;
@@ -452,8 +433,12 @@ TaskStatus UpdateOpacities(MeshData<Real> *md) {
   namespace ccrad = cell_variables::cell_averaged::rad;
   static auto desc =
       MakePackDescriptor<cm::rho, ccmat::rho, ccmat::volume_fraction, temperature,
-                         ccrad::aa, ccrad::ss>(resolved_pkgs.get());
+                         ccrad::aa, ccrad::ss, cm::temperature, ccrad::aam,
+                         ccrad::material_temperature>(resolved_pkgs.get());
   auto pack = desc.GetPack(md);
+
+  const bool material_temperatures =
+      !CoupledFields<temperature>::electrons && Materials::SeparateTemperatures(pm);
 
   // Set bulk opacities
   auto idx_space =
@@ -467,6 +452,10 @@ TaskStatus UpdateOpacities(MeshData<Real> *md) {
         const Real temp =
             std::clamp(pack(b, temperature(), k, j, i), opac_temp_min, opac_temp_max);
         for (int m = 0; m < pack.GetSize(b, cm::rho()); ++m) {
+          if (material_temperatures && gg == 0) {
+            pack(b, ccrad::material_temperature(m), k, j, i) =
+                pack(b, cm::temperature(m), k, j, i);
+          }
           const Real &rhom = pack(b, cm::rho(m), k, j, i);
           const Real &rhobarm = pack(b, ccmat::rho(m), k, j, i);
           const Real &vfracm = pack(b, ccmat::volume_fraction(m), k, j, i);
@@ -477,10 +466,19 @@ TaskStatus UpdateOpacities(MeshData<Real> *md) {
           const auto &osm = opac_s(opac_id);
           const Real rm = std::clamp(rhom, opac_rho_min, opac_rho_max);
           const Real rbarm = std::clamp(rhobarm, opac_rho_min, opac_rho_max);
-          aa += (rhobarm > 0.0) ? MMOpacity(oam, rm, rbarm, vfracm, temp, gg, mix_frac)
-                                : 0.0;
-          ss += (rhobarm > 0.0) ? MMOpacity(osm, rm, rbarm, vfracm, temp, gg, mix_frac)
-                                : 0.0;
+          const Real tm = (material_temperatures)
+                              ? std::clamp(pack(b, cm::temperature(m), k, j, i),
+                                           opac_temp_min, opac_temp_max)
+                              : temp;
+          const Real sigam =
+              (rhobarm > 0.0) ? MMOpacity(oam, rm, rbarm, vfracm, tm, gg, mix_frac) : 0.0;
+          const Real sigsm =
+              (rhobarm > 0.0) ? MMOpacity(osm, rm, rbarm, vfracm, tm, gg, mix_frac) : 0.0;
+          aa += sigam;
+          ss += sigsm;
+          if (material_temperatures) {
+            pack(b, ccrad::aam(ngroups * m + gg), k, j, i) = sigam;
+          }
         }
       });
 
@@ -509,11 +507,18 @@ TaskStatus SetSource(MeshData<Real> *md) {
   const auto &wght = agrid.weights;
 
   // Packing
+  namespace ccbulk = cell_variables::cell_averaged::bulk;
+  namespace ccmat = cell_variables::cell_averaged::mat;
+  namespace cm = cell_variables::material_averaged;
   namespace ccrad = cell_variables::cell_averaged::rad;
   static auto desc =
       MakePackDescriptor<temperature, ccrad::aa, ccrad::ss, ccrad::intensity,
-                         ccrad::source>(resolved_pkgs.get());
+                         ccrad::source, ccmat::rho, ccrad::aam,
+                         ccrad::material_temperature>(resolved_pkgs.get());
   auto pack = desc.GetPack(md);
+
+  const bool material_temperatures =
+      !CoupledFields<temperature>::electrons && Materials::SeparateTemperatures(pm);
 
   auto idx_space =
       RiotFlatLoop::GetIndexSpace(IndexDomain::interior, pack.GetNBlocks(), md);
@@ -522,8 +527,12 @@ TaskStatus SetSource(MeshData<Real> *md) {
       KOKKOS_LAMBDA(const int &b, const int &k, const int &j, const int &i) {
         EmissivitySweep emissivity(pack(b, temperature(), k, j, i), fbnd, ngroups,
                                    unit_utils);
+        const int nmat1 = pack.GetSize(b, ccmat::rho()) - 1;
         for (int gg = 0; gg < ngroups; ++gg) {
-          const Real ee = emissivity.Next();
+          const Real ee = (material_temperatures)
+                              ? MaterialEmissivity(gg, fbnd, ngroups, unit_utils, pack,
+                                                   nmat1, pack, b, k, j, i)
+                              : emissivity.Next();
           Real jj = 0.0;
           for (int aa = 0; aa < nangles; ++aa) {
             jj += wght(aa) * pack(b, ccrad::intensity(GAI(nangles, gg, aa)), k, j, i);
@@ -779,18 +788,23 @@ TaskStatus ApplyRHS(MeshData<Real> *md, const Real dt) {
   const auto &eos =
       mat_pkg->Param<parthenon::ParArray1D<RiotEOS::EOS>>(coupled::eos_name);
   const auto &eos_map = mat_pkg->Param<parthenon::ParArray1D<int>>("d.EOS_from_matid");
+  const auto &nphase = mat_pkg->Param<parthenon::ParArray1D<int>>("d.nphase");
 
   // Packing
   namespace ccbulk = cell_variables::cell_averaged::bulk;
   namespace ccmat = cell_variables::cell_averaged::mat;
   namespace cm = cell_variables::material_averaged;
   namespace ccrad = cell_variables::cell_averaged::rad;
-  static auto desc =
-      MakePackDescriptor<ccmat::rho, cm::rho, temperature, internal_energy,
-                         ccbulk::total_material_energy, cm::ionization_zbar, cm::lr_cache,
-                         cm::lT_cache, ccrad::aa, ccrad::ss, ccrad::s1, ccrad::s2,
-                         ccrad::s3, ccrad::intensity, ccrad::source>(resolved_pkgs.get());
+  static auto desc = MakePackDescriptor<
+      ccmat::rho, cm::rho, temperature, internal_energy, ccbulk::velocity,
+      cm::ionization_zbar, cm::lr_cache, cm::lT_cache, ccrad::aa, ccrad::ss, ccrad::s1,
+      ccrad::s2, ccrad::s3, ccrad::intensity, ccrad::source, ccrad::material_temperature,
+      ccrad::aam, cm::specific_heat, ccmat::total_material_energy, cm::temperature>(
+      resolved_pkgs.get());
   auto pack = desc.GetPack(md);
+
+  const bool material_temperatures =
+      !CoupledFields<temperature>::electrons && Materials::SeparateTemperatures(pm);
 
   // Apply explicit source term
   auto idx_space =
@@ -824,12 +838,42 @@ TaskStatus ApplyRHS(MeshData<Real> *md, const Real dt) {
           aa1 *= cdtsiga;
         }
 
-        // Compute new gas temperature
-        const bool success =
-            (fixed_temp_rhs ||
-             AdvancedTemperature<internal_energy>(tadv, tbase, verbose, tflr, root_utils,
-                                                  unit_utils, cdt, ngroups, fbnd, pack,
-                                                  nmat1, eos, eos_map, pack, b, k, j, i));
+        // Compute new gas temperature, from the temperatures and the matter energy of
+        // this substep
+        std::array<Real, RiotLimits::MAX_MATERIALS> tmat;
+        const bool restore_temperatures =
+            material_temperatures && !affect_fluid && !fixed_temp_rhs;
+        if (material_temperatures) {
+          for (int m = 0; m <= nmat1; ++m) {
+            tmat[m] = pack(b, ccrad::material_temperature(m), k, j, i);
+          }
+        }
+        Real ubase;
+        if constexpr (coupled::electrons) {
+          ubase = pack(b, internal_energy(), k, j, i);
+        } else {
+          // As the derived fill finds it from E_m
+          Real rho = 0.0, E = 0.0;
+          for (int m = 0; m <= nmat1; ++m) {
+            rho += std::max(pack(b, ccmat::rho(m), k, j, i), 0.0);
+            E += pack(b, ccmat::total_material_energy(m), k, j, i);
+          }
+          Real velocity_sq = 0.0;
+          for (int d = 0; d < 3; ++d)
+            velocity_sq += Kokkos::fma(pack(b, ccbulk::velocity(d), k, j, i),
+                                       pack(b, ccbulk::velocity(d), k, j, i), Real(0.0));
+          ubase = E - 0.5 * rho * velocity_sq;
+        }
+        bool success = fixed_temp_rhs;
+        if (material_temperatures) {
+          success = success || AdvancedMaterialTemperatures<false>(
+                                   verbose, tflr, root_utils, unit_utils, cdt, ngroups,
+                                   fbnd, pack, nmat1, eos, eos_map, pack, b, k, j, i);
+        } else {
+          success = success || AdvancedTemperature(tadv, ubase, verbose, tflr, root_utils,
+                                                   unit_utils, cdt, ngroups, fbnd, pack,
+                                                   nmat1, eos, eos_map, pack, b, k, j, i);
+        }
         tadv = (success) ? tadv : tbase;
 
         // Update the specific intensity
@@ -850,7 +894,10 @@ TaskStatus ApplyRHS(MeshData<Real> *md, const Real dt) {
             // Set advanced stage specific intensity
             Real er_old = 0.0;
             Real er_new = 0.0;
-            const Real ee = emissivity.Next();
+            const Real ee = (material_temperatures)
+                                ? MaterialEmissivity(gg, fbnd, ngroups, unit_utils, pack,
+                                                     nmat1, pack, b, k, j, i)
+                                : emissivity.Next();
             const Real jj = (aa1 * ee + aa2) * aa3;
             pack(b, ccrad::source(gg), k, j, i) =
                 (cdtsigt > 0.0) ? (cdtsigs * jj + cdtsiga * ee) / cdtsigt : 0.0;
@@ -868,11 +915,38 @@ TaskStatus ApplyRHS(MeshData<Real> *md, const Real dt) {
             delta_er += er_old - er_new;
           }
 
-          // Feedback to the internal and total energy
+          // Feedback to the matter
           if (affect_fluid) {
             tbase = tadv; // overwritten upon PTE
-            pack(b, internal_energy(), k, j, i) += delta_er;
-            pack(b, ccbulk::total_material_energy(), k, j, i) += delta_er;
+            [[maybe_unused]] auto &nphase_ = nphase;
+            if constexpr (coupled::electrons) {
+              pack(b, internal_energy(), k, j, i) += delta_er;
+            } else {
+              // Into E_m, from the temperatures of this substep to the advanced ones.
+              // The first starts from the material temperatures, the next from the
+              // common temperature of the substep before.
+              std::array<int, RiotLimits::MAX_MATERIALS> map;
+              RiotEOS::FillEosMap<ccmat::rho>(pack, b, nmat1 + 1, eos_map, nphase_, map);
+              Closure::DepositEnergy(
+                  delta_er, eos, map.data(), pack, b, k, j, i,
+                  [&](const int m) {
+                    return material_temperatures ? tmat[m]
+                                                 : pack(b, cm::temperature(m), k, j, i);
+                  },
+                  [&](const int m) {
+                    return material_temperatures
+                               ? pack(b, ccrad::material_temperature(m), k, j, i)
+                               : tadv;
+                  });
+              if (!material_temperatures) {
+                for (int m = 0; m <= nmat1; ++m)
+                  pack(b, cm::temperature(m), k, j, i) = tadv;
+              }
+            }
+          } else if (restore_temperatures) {
+            for (int m = 0; m <= nmat1; ++m) {
+              pack(b, ccrad::material_temperature(m), k, j, i) = tmat[m];
+            }
           }
         } else {
           // No absorption, emission or scattering this stage (root failed), so only the

@@ -33,16 +33,14 @@ of the material receives
 
 .. math::
 
-     \Delta\!\left(\text{bulk energy density}\right)
+     \Delta\!\left(\text{energy density of material }m\right)
        = \bar\rho_m\,\frac{\Delta E_m}{M_m}.
 
-The increment therefore adds the same specific energy :math:`\Delta
-E_m/M_m` everywhere the material is present, so the source heats the
-material uniformly per unit mass rather than per unit volume. The
-energy is added to the bulk total energy
-(``ccbulk::total_material_energy``); the per-material internal
-energies, temperature, and pressure are then recovered through the
-equation-of-state and PTE closure of Chapter :ref:`chap:materials`.
+The package adds this energy density to ``ccmat::total_material_energy``.
+Each cell containing the selected material receives the same specific
+energy increment :math:`\Delta E_m/M_m`.
+The closure of Chapter :ref:`chap:materials` recovers the thermodynamic
+state and enforces any instantaneous constraints.
 
 .. warning::
 
@@ -64,10 +62,11 @@ Numerical Method
 ----------------
 
 The package runs as an operator-split step after the hydrodynamic
-update. On each step it adds the energy increment to the bulk total
-energy, then recomputes the derived material state (internal energies
-and a PTE solve), exchanges boundary data, and fills derived
-quantities again. The domain-summed per-material masses :math:`M_m`
+update. After depositing energy in the selected materials, RIOT
+restores instantaneous pressure and temperature equilibrium as requested,
+exchanges boundary data, and fills derived quantities. Finite-rate
+relaxation advances only during the hydrodynamic step.
+The domain-summed per-material masses :math:`M_m`
 needed to convert total to specific energy are reduced before each
 step (and once before the main loop, so they are present in the first
 output).

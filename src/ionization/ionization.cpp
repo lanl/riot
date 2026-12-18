@@ -23,6 +23,7 @@
 
 #include <singularity-eos/eos/eos.hpp>
 
+#include "closure/closure.hpp"
 #include "hydro/hydro.hpp"
 #include "ionization.hpp"
 #include "ionization_base.hpp"
@@ -263,9 +264,10 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
   physics->EstimateTimestepMesh = EstimateTimestepMesh;
 
   // Source term dU/dt variables
-  physics->RegisterMeshDataSubset(
-      "dudt",
-      RiotUtils::MakePackageDudtRequirements({ccbulk::electron_internal_energy::name()}));
+  std::vector<std::string> dudt_fields{ccbulk::electron_internal_energy::name()};
+  if (advect_electron_entropy) dudt_fields.push_back(ccbulk::electron_entropy::name());
+  physics->RegisterMeshDataSubset("dudt",
+                                  RiotUtils::MakePackageDudtRequirements(dudt_fields));
 
   return physics;
 }
@@ -301,21 +303,19 @@ parthenon::TaskCollection ElectronIonCouplingStep(Mesh *pm, parthenon::SimTime &
 }
 
 //----------------------------------------------------------------------------------------
-//! \fn  TaskStatus Ionization::ElectronIonEquilibration
-//! \brief
-TaskStatus ElectronIonEquilibration(MeshData<Real> *md, Real dt) {
-  using unit_system = parthenon::constants::PhysicalConstants<parthenon::constants::CGS>;
+template <typename Ions>
+static TaskStatus EquilibrateElectronIons(MeshData<Real> *md, Real dt) {
   namespace ccbulk = cell_variables::cell_averaged::bulk;
   namespace ccmat = cell_variables::cell_averaged::mat;
   namespace cm = cell_variables::material_averaged;
 
   auto pm = md->GetParentPointer();
   auto &options = pm->packages.Get("ionization");
-  const bool do_electron_ion_coupling = options->Param<bool>("electron_ion_coupling");
   const std::string electron_ion_coupling_model =
       options->Param<std::string>("electron_ion_coupling_model");
   const Real tau_ei_const = options->Param<Real>("tau_ei");
   const std::string coulomb_logarithm = options->Param<std::string>("coulomb_logarithm");
+  const Real Te_root_tol = options->Param<Real>("Te_root_tol");
 
   // pull out material eos
   auto &materials = pm->packages.Get("materials");
@@ -330,7 +330,8 @@ TaskStatus ElectronIonEquilibration(MeshData<Real> *md, Real dt) {
                           ccbulk::electron_temperature, ccbulk::temperature,
                           ccbulk::electron_number_density, cm::ionization_zbar,
                           ccbulk::electron_internal_energy, ccmat::internal_energy,
-                          ccbulk::internal_energy, ccmat::volume_fraction>(md);
+                          ccbulk::internal_energy, ccmat::volume_fraction,
+                          ccmat::total_material_energy, cm::temperature>(md);
 
   const int nblocks = v.GetNBlocks();
   if (nblocks == 0) return TaskStatus::complete;
@@ -346,17 +347,26 @@ TaskStatus ElectronIonEquilibration(MeshData<Real> *md, Real dt) {
         const int nmat = v.GetSize(b, ccmat::rho());
         std::array<int, MAX_MATERIALS> eos_map;
         RiotEOS::FillEosMap<ccmat::rho>(v, b, nmat, eos_from_matid, nphase, eos_map);
+        ComputeElectronTemperature(idx_range, v, electron_eos, eos_from_matid,
+                                   Te_root_tol, b, nmat);
+        idx_range.TeamBarrier();
 
         RiotLoop::inner(idx_range, [&](const int k, const int j, const int i) {
           RiotEOS::LambdaIndexerMulti<decltype(v)> lambda(v, b, k, j, i);
-          ElectronIonEquilibrationOne(ion_eos, electron_eos, eos_map, lambda, dt,
-                                      is_constant, tau_ei_const, logKind, v, b, k, j, i);
+          EquilibrateElectronIons(Ions{}, ion_eos, electron_eos, eos_map, lambda, dt,
+                                  is_constant, tau_ei_const, logKind, v, b, k, j, i);
         });
       });
 
   return TaskStatus::complete;
+}
 
-} // ElectronIonCouplingStep
+TaskStatus ElectronIonEquilibration(MeshData<Real> *md, Real dt) {
+  if (Closure::MaterialStates(md->GetParentPointer())) {
+    return EquilibrateElectronIons<MaterialIons>(md, dt);
+  }
+  return EquilibrateElectronIons<BulkIons>(md, dt);
+}
 
 void FillDerivedIonization(MeshData<Real> *md) {
   auto pm = md->GetParentPointer();
@@ -473,11 +483,23 @@ TaskStatus CalculateElectronPDVWork(MeshData<Real> *u0, MeshData<Real> *dudt) {
 
   auto &options = pm->packages.Get("ionization");
   const bool advect_electron_entropy = options->Param<bool>("advect_electron_entropy");
-  if (advect_electron_entropy) return TaskStatus::complete;
 
   using lt = RiotUtils::LoopType<>;
   auto idx_space = lt::GetIndexSpace(IndexDomain::interior, 0, nblocks, u0,
                                      parthenon::TopologicalElement::CC);
+  if (advect_electron_entropy) {
+    auto dz =
+        riot::MakePack<ccbulk::electron_internal_energy, ccbulk::electron_entropy>(dudt);
+    RiotLoop::outer(
+        idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
+          auto pdz = RiotLoop::make_pack_view(idx_range, dz);
+          RiotLoop::inner(idx_range, [&](const auto kji) {
+            pdz(ccbulk::electron_internal_energy(), kji) = 0.0;
+            pdz(ccbulk::electron_entropy(), kji) = 0.0;
+          });
+        });
+    return TaskStatus::complete;
+  }
   // Memory offsets to the "plus" face neighbor in each direction (zero for collapsed
   // dimensions), used to reach the i+1/j+1/k+1 face velocity via flat pack-view indexing.
   auto di = idx_space.GetDelta(X1DIR);
@@ -540,11 +562,15 @@ void ConvertElectronEnergyEntropyWork(MeshData<Real> *md, const EntropyDirection
   // if ((!advect_electron_entropy) && (dir == EntropyDirection::ToEnergy)) return;
   if (!advect_electron_entropy) return;
 
+  // The materials give up the electron energy that the entropy sets beyond the flux
+  // update of u_e, by mass share as the exchange source does with the pdV work of the
+  // energy equation
   auto v =
       riot::MakePack<ccbulk::electron_pressure, ccbulk::rho, ccbulk::electron_entropy,
                      ccbulk::electron_internal_energy, ccmat::rho,
-                     ccbulk::electron_temperature, ccbulk::electron_bulk_modulus,
-                     ccbulk::electron_gruneisen_parameter>(md);
+                     ccmat::total_material_energy, ccbulk::electron_temperature,
+                     ccbulk::electron_bulk_modulus, ccbulk::electron_gruneisen_parameter>(
+          md);
   const int nblocks = v.GetNBlocks();
 
   using lt = RiotUtils::LoopType<>;
@@ -585,7 +611,14 @@ void ConvertElectronEnergyEntropyWork(MeshData<Real> *md, const EntropyDirection
           RiotLoop::inner(idx_range, [&](const auto kji) {
             const Real gam = bmod_e(kji) / (p_e(kji) + 1e-16);
             s_e(kji) /= rho(kji); // convert to specific
-            uu_e(kji) = s_e(kji) * std::pow(rho(kji), gam) / Gamma_e(kji);
+            const Real u_e = s_e(kji) * std::pow(rho(kji), gam) / Gamma_e(kji);
+            const Real de_share = (u_e - uu_e(kji)) / rho(kji);
+            const auto [k, j, i] = idx_range.GetKJI(kji);
+            for (int m = 0; m < nmat; m++) {
+              v(b, ccmat::total_material_energy(m), k, j, i) -=
+                  v(b, ccmat::rho(m), k, j, i) * de_share;
+            }
+            uu_e(kji) = u_e;
           });
         }
       });
@@ -975,9 +1008,11 @@ TaskStatus SetLocal(MeshData<Real> *md, MeshData<Real> *md_out) {
       materials->Param<parthenon::ParArray1D<int>>("d.EOS_from_matid");
   const auto &nphase = materials->Param<parthenon::ParArray1D<int>>("d.nphase");
 
+  // Each material's ion heat capacity is taken at its own temperature, as in the bulk
+  // temperature of the derived fill
   auto v = riot::MakePack<cm::lT_cache, cm::lr_cache, cm::rho, ccmat::rho, ccbulk::rho,
                           ccbulk::electron_temperature, ccbulk::temperature,
-                          cm::ionization_zbar, ccmat::volume_fraction,
+                          cm::temperature, cm::ionization_zbar, ccmat::volume_fraction,
                           Ionization::temperature_old>(md);
   auto v_out = riot::MakePack<Ionization::diag_loc>(md_out);
   const int nblocks = v.GetNBlocks();
@@ -1016,15 +1051,14 @@ TaskStatus SetLocal(MeshData<Real> *md, MeshData<Real> *md_out) {
           RiotEOS::FillEosMap<ccmat::rho>(v, b, nmat, eos_from_matid, nphase, eos_map);
 
           RiotLoop::inner(idx_range, [&](const int k, const int j, const int i) {
-            const Real tion = v(b, ccbulk::temperature(), k, j, i);
             Real rhocvi_sum = 0.0;
             RiotEOS::LambdaIndexerMulti<decltype(v)> lambda(v, b, k, j, i);
             for (int m = 0; m < nmat; ++m) {
               auto &eosi = ion_eos(eos_map[m]);
               const Real rhom = v(b, cm::rho(m), k, j, i);
               const Real fvm = v(b, ccmat::volume_fraction(m), k, j, i);
-              const Real cvim =
-                  eosi.SpecificHeatFromDensityTemperature(rhom, tion, lambda[m]);
+              const Real cvim = eosi.SpecificHeatFromDensityTemperature(
+                  rhom, v(b, cm::temperature(m), k, j, i), lambda[m]);
 
               rhocvi_sum += rhom * cvim * fvm;
             }
@@ -1096,9 +1130,9 @@ TaskStatus UpdateStateFromConduction(MeshData<Real> *md_base, MeshData<Real> *md
       riot::MakePack<cm::lT_cache, cm::lr_cache, cm::rho, ccmat::rho, ccbulk::rho,
                      ccbulk::electron_temperature, ccbulk::temperature,
                      cm::ionization_zbar, ccmat::volume_fraction,
-                     ccbulk::total_material_energy, ccbulk::electron_internal_energy,
-                     Ionization::delta, Ionization::temperature_old,
-                     Ionization::temp_tstep_criterion>(md_base);
+                     ccbulk::electron_internal_energy, Ionization::delta,
+                     Ionization::temperature_old, Ionization::temp_tstep_criterion,
+                     ccmat::total_material_energy, cm::temperature>(md_base);
   const int nblocks = v.GetNBlocks();
 
   using lt = RiotUtils::LoopType<>;
@@ -1132,7 +1166,6 @@ TaskStatus UpdateStateFromConduction(MeshData<Real> *md_base, MeshData<Real> *md
             const Real dE = -rhocve_sum * delta;
             v_base(b, ccbulk::electron_temperature(), k, j, i) = tele;
             v_base(b, ccbulk::electron_internal_energy(), k, j, i) += dE;
-            v_base(b, ccbulk::total_material_energy(), k, j, i) += dE;
             // Store the ~logarithmic derivative in del for timestep control
             const Real Tscale = std::max(tele, tele_old);
             Real del = Tscale > T_scale_floor
@@ -1155,22 +1188,22 @@ TaskStatus UpdateStateFromConduction(MeshData<Real> *md_base, MeshData<Real> *md
           RiotLoop::inner(idx_range, [&](const int k, const int j, const int i) {
             const Real delta = v(b, Ionization::delta(), k, j, i);
             Real tion = v_base(b, ccbulk::temperature(), k, j, i);
-            Real rhocvi_sum = 0.0;
             RiotEOS::LambdaIndexerMulti<decltype(v_base)> lambda(v_base, b, k, j, i);
             for (int m = 0; m < nmat; m++) {
               auto &eosi = ion_eos(eos_map[m]);
               const Real rhom =
                   v_base(b, cm::rho(m), k, j, i); // physical density (not cell averaged)
               const Real fvm = v_base(b, ccmat::volume_fraction(m), k, j, i);
-              const Real cvim =
-                  eosi.SpecificHeatFromDensityTemperature(rhom, tion, lambda[m]);
+              // The ion heat capacities of SetLocal
+              const Real cvim = eosi.SpecificHeatFromDensityTemperature(
+                  rhom, v_base(b, cm::temperature(m), k, j, i), lambda[m]);
 
-              rhocvi_sum += fvm * rhom * cvim;
+              // Each material's ion temperature moves by delta.
+              v_base(b, ccmat::total_material_energy(m), k, j, i) -=
+                  fvm * rhom * cvim * delta;
             }
             tion -= delta;
-            const Real dE = -rhocvi_sum * delta;
             v_base(b, ccbulk::temperature(), k, j, i) = tion;
-            v_base(b, ccbulk::total_material_energy(), k, j, i) += dE;
           });
         });
   }
@@ -1427,18 +1460,15 @@ TaskStatus ComputePlasmaViscousFluxes(MeshData<Real> *md) {
 
   // Pack up fields
   std::set<parthenon::PDOpt> opts = {parthenon::PDOpt::WithFluxes};
-  auto vb = riot::MakePack<ccbulk::momentum, ccbulk::total_material_energy,
-                           ccbulk::face_velocity, ccbulk::strain_rate,
-                           ccbulk::ion_shear_viscosity>(md, std::vector<int>{}, opts);
+  auto vb = riot::MakePack<ccbulk::momentum, ccbulk::total_energy, ccbulk::face_velocity,
+                           ccbulk::strain_rate, ccbulk::ion_shear_viscosity>(
+      md, std::vector<int>{}, opts);
 
   // don't launch kernel if there are no blocks
   const int nblocks = vb.GetNBlocks();
   if (nblocks == 0) return TaskStatus::complete;
 
   const Real bulk_viscosity = ionization_params.Get<Real>("ion_bulk_viscosity");
-
-  // Calculate the strain rate tensor.
-  Hydro::CalculateStrainRate(md, vb);
 
   const int ndim = pm->ndim;
 
@@ -1476,7 +1506,7 @@ TaskStatus ComputePlasmaViscousFluxes(MeshData<Real> *md) {
           Real &fmomxx = vb.flux(b, X1DIR, ccbulk::momentum(0), k, j, i);
           Real &fmomyx = vb.flux(b, X1DIR, ccbulk::momentum(1), k, j, i);
           Real &fmomzx = vb.flux(b, X1DIR, ccbulk::momentum(2), k, j, i);
-          Real &fEx = vb.flux(b, X1DIR, ccbulk::total_material_energy(), k, j, i);
+          Real &fEx = vb.flux(b, X1DIR, ccbulk::total_energy(), k, j, i);
 
           // stress tensor components (assuming no bulk viscosity)
           const Real sxx = 2.0 * eta * exx;
@@ -1526,7 +1556,7 @@ TaskStatus ComputePlasmaViscousFluxes(MeshData<Real> *md) {
             Real &fmomxy = vb.flux(b, X2DIR, ccbulk::momentum(0), k, j, i);
             Real &fmomyy = vb.flux(b, X2DIR, ccbulk::momentum(1), k, j, i);
             Real &fmomzy = vb.flux(b, X2DIR, ccbulk::momentum(2), k, j, i);
-            Real &fEy = vb.flux(b, X2DIR, ccbulk::total_material_energy(), k, j, i);
+            Real &fEy = vb.flux(b, X2DIR, ccbulk::total_energy(), k, j, i);
 
             // stress tensor components (assuming no bulk viscosity)
             const Real syy = 2.0 * eta * eyy;
@@ -1577,7 +1607,7 @@ TaskStatus ComputePlasmaViscousFluxes(MeshData<Real> *md) {
             Real &fmomxz = vb.flux(b, X3DIR, ccbulk::momentum(0), k, j, i);
             Real &fmomyz = vb.flux(b, X3DIR, ccbulk::momentum(1), k, j, i);
             Real &fmomzz = vb.flux(b, X3DIR, ccbulk::momentum(2), k, j, i);
-            Real &fEz = vb.flux(b, X3DIR, ccbulk::total_material_energy(), k, j, i);
+            Real &fEz = vb.flux(b, X3DIR, ccbulk::total_energy(), k, j, i);
 
             // stress tensor components (assuming no bulk viscosity)
             const Real szz = 2.0 * eta * ezz;

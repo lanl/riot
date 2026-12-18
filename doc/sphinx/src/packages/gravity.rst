@@ -3,7 +3,7 @@
 Gravity
 =======
 
-The ``gravity`` package adds a gravitational body force to the hydrodynamics of Chapter :ref:`chap:hydro`. It sources the bulk momentum and total energy without introducing any transported field of its own, and requires hydrodynamics to be enabled.
+The ``gravity`` package adds a uniform gravitational acceleration to the hydrodynamics of Chapter :ref:`chap:hydro`.
 
 Governing Equations
 -------------------
@@ -19,9 +19,13 @@ Gravity enters through a gravitational potential :math:`\Phi`, which exerts an a
        + \nabla\!\cdot\!\left[\left(E + p\right)\vec{v}- \mathsf{s}\!\cdot\!\vec{v}\right]
        &= -\,\rho\,\vec{v}\!\cdot\!\nabla\Phi,
 
-where :math:`\rho` is the bulk density and :math:`\vec{v}` the common cell velocity. The momentum source is the body force per unit volume, :math:`-\rho\nabla\Phi`, and the energy source is the rate at which that force does work on the fluid, :math:`-\rho\,\vec{v}\!\cdot\!\nabla\Phi`. The gravitational force acts on the bulk fluid as a whole; it does not distinguish between the materials in a mixed cell.
+where :math:`\rho` is the bulk density and :math:`\vec{v}` the common cell velocity. The momentum source is the body force per unit volume, :math:`-\rho\nabla\Phi`, and the energy source is the rate at which that force does work on the fluid, :math:`-\rho\,\vec{v}\!\cdot\!\nabla\Phi`. RIOT assigns each material its share of this work using its partial density :math:`\bar\rho_m`,
 
-RIOT currently supports a spatially uniform acceleration directed along a single mesh axis. Writing :math:`g` for the (signed) acceleration and :math:`\hat{\vec{e}}_d` for the chosen axis, the potential is :math:`\Phi = -g\,x_d` so that
+.. math::
+
+     S_{E_m} = -\bar\rho_m\,\vec{v}\!\cdot\!\nabla\Phi.
+
+For a signed acceleration :math:`g` along the mesh axis :math:`\hat{\vec{e}}_d`, the potential is :math:`\Phi = -g\,x_d` so that
 
 .. math::
 

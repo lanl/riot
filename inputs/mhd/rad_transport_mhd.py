@@ -122,7 +122,7 @@ def make_input():
     else:
         riot.input(
             "radiation_transport/jacobi",
-            err_thr=1.0e-4,
+            err_thr_global=1.0e-4,
             niter_limit=200,
             dt_ratio_hyperbolic=1.0e4,
         )

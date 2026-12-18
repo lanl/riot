@@ -24,10 +24,11 @@
 #include <pack/sparse_pack/sparse_pack.hpp>
 #include <parthenon/package.hpp>
 
+#include "closure/pte_closure.hpp"
 #include "hydro.hpp"
+#include "material_fluxes.hpp"
 #include "materials/materials.hpp"
 #include "microphysics/eos_riot.hpp"
-#include "microphysics/pte_closure.hpp"
 #include "microphysics/strength_models.hpp"
 #include "reconstruction/reconstruction.hpp"
 #include "riemann.hpp"
@@ -154,7 +155,7 @@ BulkRiemannFluxes(const Pack_t &v, const IdxRange &idx_range, Delta delta,
     fv(ccbulk::momentum(0), kji) = f_v1;
     fv(ccbulk::momentum(1), kji) = f_v2;
     fv(ccbulk::momentum(2), kji) = f_v3;
-    fv(ccbulk::total_material_energy(), kji) = f_eng;
+    fv(ccbulk::total_energy(), kji) = f_eng;
     face_vel(kji) = (DIR == X1DIR) ? v1face : ((DIR == X2DIR) ? v2face : v3face);
     pv(te, ccbulk::face_signal(), kji) = signal_speed;
     StoreFaceVelocity<DIR>(pv, kji, store_vf, v1face, v2face, v3face);
@@ -213,7 +214,7 @@ BulkRiemannFluxesMHD(const Pack_t &v, const IdxRange &idx_range, Delta delta,
     fv(ccbulk::momentum(0), kji) = f_v1;
     fv(ccbulk::momentum(1), kji) = f_v2;
     fv(ccbulk::momentum(2), kji) = f_v3;
-    fv(ccbulk::total_material_energy(), kji) = f_eng;
+    fv(ccbulk::total_energy(), kji) = f_eng;
     face_vel(kji) = (DIR == X1DIR) ? v1face : ((DIR == X2DIR) ? v2face : v3face);
     pv(te, ccbulk::face_signal(), kji) = signal_speed;
     pv(te, ffbulk::emf(0), kji) = emf0;
@@ -268,7 +269,7 @@ BulkRiemannFluxesLM(const Pack_t &v, const IdxRange &idx_range, Delta delta,
     fv(ccbulk::momentum(0), kji) = f_v1;
     fv(ccbulk::momentum(1), kji) = f_v2;
     fv(ccbulk::momentum(2), kji) = f_v3;
-    fv(ccbulk::total_material_energy(), kji) = f_eng;
+    fv(ccbulk::total_energy(), kji) = f_eng;
     face_vel(kji) = (DIR == X1DIR) ? v1face : ((DIR == X2DIR) ? v2face : v3face);
     pv(te, ccbulk::face_signal(), kji) = signal_speed;
     StoreFaceVelocity<DIR>(pv, kji, store_vf, v1face, v2face, v3face);
@@ -424,7 +425,7 @@ StrengthFluxes(const Pack_t &v, const StrPack_t &vstr, const IdxRange &idx_range
     fv(ccbulk::momentum(0), kji) = f_v1;
     fv(ccbulk::momentum(1), kji) = f_v2;
     fv(ccbulk::momentum(2), kji) = f_v3;
-    fv(ccbulk::total_material_energy(), kji) = f_eng;
+    fv(ccbulk::total_energy(), kji) = f_eng;
     face_vel(kji) = (DIR == X1DIR) ? v1face : ((DIR == X2DIR) ? v2face : v3face);
     pv(te, ccbulk::face_signal(), kji) = signal_speed;
     // Strength implies store_vf, so always persist the face velocity for the strain-rate
@@ -433,8 +434,8 @@ StrengthFluxes(const Pack_t &v, const StrPack_t &vstr, const IdxRange &idx_range
   });
 
   // Per-strong-material stress fluxes: advect each of the 5 components with the
-  // material's rho flux (frho), upwinded on face_vel. (frho is trivially recomputed here
-  // to keep the strength path self-contained.)
+  // material's rho flux (frho), upwinded on riemann_vel. (frho is trivially recomputed
+  // here to keep the strength path self-contained.)
   for (int s = 0; s < nstrong; ++s) {
     const int m = strong_of[s];
     // stress flux uses the compact strong index s into vstr; rho uses material m in v.
@@ -442,14 +443,13 @@ StrengthFluxes(const Pack_t &v, const StrPack_t &vstr, const IdxRange &idx_range
     RiotLoop::inner(idx_range, [&](auto kji) {
       const auto kji_L = kji - delta;
       const auto kji_R = kji;
-      const Real frho =
-          riemann_vel(kji) * ((face_vel(kji) >= 0.0) * mat_plus(cm::rho(), m, kji_L) +
-                              (face_vel(kji) < 0.0) * mat_minus(cm::rho(), m, kji_R));
+      const bool left = riemann_vel(kji) >= 0.0;
+      const Real frho = riemann_vel(kji) * (left ? mat_plus(cm::rho(), m, kji_L)
+                                                 : mat_minus(cm::rho(), m, kji_R));
       for (int c = 0; c < 5; ++c) {
         fmat(ccmat::deviatoric_stress(c), kji) =
-            frho *
-            ((face_vel(kji) >= 0.0) * smat_plus(cm::deviatoric_stress(c), s, kji_L) +
-             (face_vel(kji) < 0.0) * smat_minus(cm::deviatoric_stress(c), s, kji_R));
+            frho * (left ? smat_plus(cm::deviatoric_stress(c), s, kji_L)
+                         : smat_minus(cm::deviatoric_stress(c), s, kji_R));
       }
     });
   }
@@ -787,10 +787,12 @@ void CalculateFluxesImpl(MeshData<Real> *md, const Pack_t &v, const StrPack_t &v
             sum_bulk_minus(ccbulk::bulk_modulus(), kji) +=
                 vf_m * msum_minus(cm::bulk_modulus(), kji);
             if (do_electrons) {
-              sum_bulk_plus(ccbulk::electron_internal_energy(), kji) +=
-                  vf_p * msum_plus(cm::electron_internal_energy(), kji);
-              sum_bulk_minus(ccbulk::electron_internal_energy(), kji) +=
-                  vf_m * msum_minus(cm::electron_internal_energy(), kji);
+              const Real ue_p = vf_p * msum_plus(cm::electron_internal_energy(), kji);
+              const Real ue_m = vf_m * msum_minus(cm::electron_internal_energy(), kji);
+              sum_bulk_plus(ccbulk::electron_internal_energy(), kji) += ue_p;
+              sum_bulk_minus(ccbulk::electron_internal_energy(), kji) += ue_m;
+              mat_plus(cm::internal_energy(), m, kji) -= ue_p;
+              mat_minus(cm::internal_energy(), m, kji) -= ue_m;
             }
           });
           halo_range.TeamBarrier();
@@ -871,18 +873,21 @@ void CalculateFluxesImpl(MeshData<Real> *md, const Pack_t &v, const StrPack_t &v
           break;
         }
 
-        // Material density fluxes
+        // Material density fluxes, upwinded on the mass flux so that they stay positive
         for (int m = 0; m < nmat; ++m) {
           auto fmat = RiotLoop::make_sparse_flux_pack_view(idx_range, v, DIR, m);
           RiotLoop::inner(idx_range, [&](auto kji) {
             const auto kji_L = kji - delta;
             const auto kji_R = kji;
             fmat(ccmat::rho(), kji) =
-                riemann_vel(kji) *
-                ((face_vel(kji) >= 0.0) * mat_plus(cm::rho(), m, kji_L) +
-                 (face_vel(kji) < 0.0) * mat_minus(cm::rho(), m, kji_R));
+                riemann_vel(kji) * ((riemann_vel(kji) >= 0.0)
+                                        ? mat_plus(cm::rho(), m, kji_L)
+                                        : mat_minus(cm::rho(), m, kji_R));
           });
         }
+
+        SetMaterialFluxes<DIR>(v, idx_range, delta, nmat, mat_minus, mat_plus,
+                               set_bulk_minus, set_bulk_plus, riemann_vel);
 
         // Electron internal energy flux, carried by the bulk Riemann velocity
         if (do_electrons) {
@@ -962,11 +967,11 @@ TaskStatus CalculateFluxes(MeshData<Real> *md) {
   // addresses them uniformly.
   auto v =
       riot::MakePack<ccbulk::pressure, ccbulk::velocity, ccbulk::momentum,
-                     ccbulk::total_material_energy, ccbulk::electron_internal_energy,
+                     ccbulk::total_energy, ccbulk::electron_internal_energy,
                      ccbulk::face_signal, ccbulk::face_velocity, ccbulk::bfield,
                      ffbulk::bnormal, ffbulk::emf, ffbulk::vrho, ccmat::volume_fraction,
-                     ccmat::rho, cm::rho, cm::internal_energy, cm::bulk_modulus,
-                     cm::electron_internal_energy>(
+                     ccmat::rho, ccmat::total_material_energy, cm::rho,
+                     cm::internal_energy, cm::bulk_modulus, cm::electron_internal_energy>(
           md, std::vector<int>{},
           std::set<parthenon::PDOpt>{parthenon::PDOpt::WithFluxes});
   const int nblocks = v.GetNBlocks();

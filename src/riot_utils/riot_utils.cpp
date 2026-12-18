@@ -21,10 +21,14 @@
 
 #include <spiner/databox.hpp>
 
+#include <bvals/comms/bvals_in_one.hpp>
 #include <interface/metadata.hpp>
+#include <interface/update.hpp>
 #include <parthenon/driver.hpp>
 #include <parthenon/package.hpp>
 
+#include "closure/closure.hpp"
+#include "multiphysics/fill_shared_derived.hpp"
 #include "riot_utils.hpp"
 #include "variables.hpp"
 
@@ -33,6 +37,20 @@ using parthenon::MakeVarLabel;
 using parthenon::MetadataFlag;
 
 namespace RiotUtils {
+
+namespace {
+parthenon::TaskID AddDerivedTasks(parthenon::TaskList &tl, parthenon::TaskID dependency,
+                                  std::shared_ptr<MeshData<Real>> &md_derived,
+                                  std::shared_ptr<MeshData<Real>> &md_comm) {
+  using parthenon::Update::FillDerived;
+  auto *pmesh = md_derived->GetMeshPointer();
+  auto int_derived =
+      tl.AddTask(dependency, Multiphysics::FillInteriorDerived<false>, md_derived.get());
+  auto set_bc = parthenon::AddBoundaryExchangeTasks<parthenon::BoundaryType::any>(
+      int_derived, tl, md_comm, pmesh->multilevel);
+  return tl.AddTask(set_bc, FillDerived<MeshData<Real>>, md_derived.get());
+}
+} // namespace
 
 //----------------------------------------------------------------------------------------
 //! \fn  void RiotUtils::ToUpper
@@ -131,15 +149,10 @@ void AddMultigridSolverContainers(Mesh *pmesh, const int i, const std::string &l
 parthenon::TaskID
 AddOperatorSplitFinalizeTasks(parthenon::TaskList &tl, parthenon::TaskID dependency,
                               std::shared_ptr<MeshData<Real>> &md_derived,
-                              std::shared_ptr<MeshData<Real>> &md_comm) {
-  using parthenon::Update::FillDerived;
-  using parthenon::Update::PreCommFillDerived;
-  auto *pmesh = md_derived->GetMeshPointer();
-  auto int_derived =
-      tl.AddTask(dependency, PreCommFillDerived<MeshData<Real>>, md_derived.get());
-  auto set_bc = parthenon::AddBoundaryExchangeTasks<parthenon::BoundaryType::any>(
-      int_derived, tl, md_comm, pmesh->multilevel);
-  return tl.AddTask(set_bc, FillDerived<MeshData<Real>>, md_derived.get());
+                              std::shared_ptr<MeshData<Real>> &md_comm,
+                              Real relaxation_dt) {
+  auto ready = Closure::AddPostSplitTask(tl, dependency, md_derived.get(), relaxation_dt);
+  return AddDerivedTasks(tl, ready, md_derived, md_comm);
 }
 
 parthenon::TaskID

@@ -26,10 +26,10 @@
 #include <pack/sparse_pack/sparse_pack.hpp>
 #include <parthenon/package.hpp>
 
+#include "closure/pte_closure.hpp"
 #include "hydro.hpp"
 #include "materials/materials.hpp"
 #include "microphysics/eos_riot.hpp"
-#include "microphysics/pte_closure.hpp"
 #include "microphysics/strength_models.hpp"
 #include "reconstruction/reconstruction.hpp"
 #include "riemann.hpp"
@@ -48,8 +48,7 @@ namespace Hydro {
 //----------------------------------------------------------------------------------------
 //! \fn  void Hydro::Initialize
 //! \brief Initializes the hydrodynamics package
-std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin,
-                                            StateDescriptor *mat_pkg) {
+std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
   namespace ccbulk = cell_variables::cell_averaged::bulk;
   namespace ffbulk = face_variables::face_averaged::bulk;
   namespace ccmat = cell_variables::cell_averaged::mat;
@@ -188,11 +187,12 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin,
                          Metadata::Derived, Metadata::OneCopy});
   hydro->AddField<ccbulk::rho>(m);
 
-  // Bulk total material energy
-  m = Metadata({Metadata::Cell, Metadata::Independent, Metadata::Intensive,
+  // Derived as the sum of E_m (and B^2/2), so the stage update skips it. Its flux, with
+  // the Poynting flux in MHD, gives the work in the closure exchange source.
+  m = Metadata({Metadata::Cell, Metadata::Derived, Metadata::Intensive,
                 Metadata::Conserved, Metadata::WithFluxes});
   m.Associate(ccbulk::internal_energy::name());
-  hydro->AddField<ccbulk::total_material_energy>(m);
+  hydro->AddField<ccbulk::total_energy>(m);
 
   // Bulk Momentum
   std::vector<int> vel_arr_size(1, 3);
@@ -208,14 +208,15 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin,
                vel_arr_size);
   hydro->AddField<ccbulk::velocity>(m);
 
-  // Bulk Temperature
+  // Bulk Temperature, the heat capacity weighted material temperature. Remesh and restart
+  // carry it as the guess of the temperature solves.
   m = Metadata({Metadata::Cell, Metadata::Intensive, Metadata::Derived, Metadata::OneCopy,
-                Metadata::FillGhost, Metadata::ForceRemeshComm, Metadata::Restart});
+                Metadata::ForceRemeshComm, Metadata::Restart});
   hydro->AddField<ccbulk::temperature>(m);
 
   // Bulk Pressure
-  m = Metadata({Metadata::Cell, Metadata::Intensive, Metadata::Derived, Metadata::OneCopy,
-                Metadata::FillGhost});
+  m = Metadata(
+      {Metadata::Cell, Metadata::Intensive, Metadata::Derived, Metadata::OneCopy});
   hydro->AddField<ccbulk::pressure>(m);
 
   // Bulk Volumetric Internal Energy and Bulk Modulus
@@ -290,6 +291,16 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin,
                  vel_arr_size);
     hydro->AddField<ccbulk::bfield>(m);
 
+    // Magnetic energy of the energy budget, so that the total sum E_m + e_B is remeshed
+    // conservatively. Hydro::StageMagneticEnergy (each stage) and the implicit
+    // resistivity set it to 1/2 |B|^2, without a flux, and give E_m the change. Only its
+    // conservation matters on remesh.
+    m = Metadata({Metadata::Cell, Metadata::Independent, Metadata::Intensive,
+                  Metadata::Conserved, Metadata::Restart});
+    m.RegisterRefinementOps<parthenon::refinement_ops::ProlongatePiecewiseConstant,
+                            parthenon::refinement_ops::RestrictAverage>();
+    hydro->AddField<ccbulk::magnetic_energy>(m);
+
     // Divergence of B (diagnostic)
     m = Metadata({Metadata::Cell, Metadata::Derived, Metadata::OneCopy});
     hydro->AddField<ccbulk::divb>(m);
@@ -305,6 +316,9 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin,
         std::vector<int>{2});
     hydro->AddField<ffbulk::emf>(m);
   }
+
+  // Seed the magnetic energy after initialization
+  if (do_mhd) hydro->PostInitializationMesh = SeedMagneticEnergy;
 
   // Hydro Timestep
   hydro->EstimateTimestepMesh = EstimateTimestepMesh;
@@ -322,9 +336,8 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin,
                                "Below this mass fraction, materials are excluded from "
                                "PTE in a cell and deleted."));
 
-  // Temperature floor used in general PTE
   params.Add("temp_floor", pin->GetOrAddReal("hydro", "temp_floor", 1.0,
-                                             "The minimum temperature alllowed."));
+                                             "The minimum allowed temperature."));
 
   // History for total kinetic energy
   bool history_tot_ke =
@@ -501,109 +514,120 @@ AmrTag CheckRefinement(MeshBlockData<Real> *md) {
 }
 
 //----------------------------------------------------------------------------------------
-//! \fn  TaskStatus Hydro::GuessCellVolumeFractions
-//! \brief Construct Volume Fraction Guesses for PTE Solver
-TaskStatus GuessCellVolumeFractions(MeshData<Real> *md) {
+//! \fn  TaskStatus Hydro::CalculateStrainRate
+//! \brief
+TaskStatus CalculateStrainRate(MeshData<Real> *state, const bool do_plasma_viscosity) {
   namespace ccbulk = cell_variables::cell_averaged::bulk;
   namespace ccmat = cell_variables::cell_averaged::mat;
-  namespace cm = cell_variables::material_averaged;
 
-  auto pm = md->GetParentPointer();
-  auto &riot = pm->packages.Get("riot");
-  const int ndim = pm->ndim;
-
-  auto &hydro = pm->packages.Get("hydro");
-  auto &materials = pm->packages.Get("materials");
-  const auto &eos = materials->Param<parthenon::ParArray1D<RiotEOS::EOS>>("d.d.EOS");
-  const auto &eos_from_matid =
-      materials->Param<parthenon::ParArray1D<int>>("d.EOS_from_matid");
-  const bool do_ionization = riot->Param<bool>("do_ionization");
-
-  auto v = riot::MakePack<ccmat::rho, ccmat::volume_fraction, cm::rho, ccbulk::pressure,
-                          ccbulk::electron_pressure, ccbulk::temperature, cm::lr_cache,
-                          cm::lT_cache, cm::ionization_zbar>(md);
-  const int nblocks = v.GetNBlocks();
+  if (state->NumBlocks() == 0) return TaskStatus::complete;
+  if (!do_plasma_viscosity) {
+    auto stress = riot::MakePack<ccmat::deviatoric_stress>(state);
+    if (stress.GetMaxNumberOfVars() == 0) return TaskStatus::complete;
+  }
+  auto vb = riot::MakePack<ccbulk::face_velocity, ccbulk::strain_rate>(state);
+  const int nblocks = vb.GetNBlocks();
   if (nblocks == 0) return TaskStatus::complete;
 
-  using lt = RiotUtils::LoopType<LoopConstraint::NoGhost>;
-  using TE = parthenon::TopologicalElement;
-  auto idx_space = lt::GetIndexSpace(IndexDomain::interior, 0, nblocks, md, TE::CC);
-  idx_space.template AddPerPointScratch<Real>(1);
+  const int ndim = state->GetParentPointer()->ndim;
+  const int dj = (ndim > 1);
+  const int dk = (ndim > 2);
 
-  // Neighbor-cell offsets (zero in collapsed dimensions) for the flat-indexed max-density
-  // stencil.
-  auto di = idx_space.GetDelta(X1DIR);
-  auto dj = idx_space.GetDelta(X2DIR);
-  auto dk = idx_space.GetDelta(X3DIR);
+  using lt = RiotUtils::LoopType<>;
+  const int nhalo = do_plasma_viscosity ? 1 : 0;
+  auto idx_space = lt::GetIndexSpace(IndexDomain::interior, nhalo, nblocks, state,
+                                     parthenon::TopologicalElement::CC);
   RiotLoop::outer(
       idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
-        const int nmat = v.GetSize(b, ccmat::rho());
-        auto rho_max = RiotLoop::GetPerPointScratch<Real>(idx_range);
-        auto pv = RiotLoop::make_pack_view(idx_range, v);
+        auto &coords = vb.GetCoordinates(b);
+        // assume these are constants
+        const Real dx = coords.template Dx<X1DIR>();
+        const Real dy = coords.template Dx<X2DIR>();
+        const Real dz = coords.template Dx<X3DIR>();
 
-        for (int m = 0; m < nmat; m++) {
-          const int mat_id = v(b, ccmat::rho(m)).sparse_id;
-          const int phase_id = v(b, ccmat::rho(m)).v;
-          auto &eosm = eos(eos_from_matid(mat_id) + phase_id);
-          auto pvm = RiotLoop::make_sparse_pack_view(idx_range, v, m);
+        auto pvb = RiotLoop::make_pack_view(idx_range, vb);
 
-          // Seed rho_max with this material's density; where a cell is present but has no
-          // density, borrow the larger of the two X1 neighbors.
-          RiotLoop::inner(idx_range, [&](const auto kji) {
-            rho_max(kji) = pvm(cm::rho(), kji);
-            if (pvm(ccmat::rho(), kji) > 0.0 && rho_max(kji) <= 0.0) {
-              rho_max(kji) = std::max(pvm(cm::rho(), kji - di), pvm(cm::rho(), kji + di));
-            }
-          });
-          idx_range.TeamBarrier();
+        // first get the velocity gradient
+        RiotLoop::inner(idx_range, [&](const auto k, const auto j, const auto i) {
+          const Real ivol = 1.0 / coords.CellVolume(k, j, i);
+          const Real area1 = coords.template FaceArea<X1DIR>(k, j, i);
+          const Real area1p = coords.template FaceArea<X1DIR>(k, j, i + 1);
+          const Real area2_lo = coords.template FaceArea<X2DIR>(k, j, i);
+          const Real area2_hi = coords.template FaceArea<X2DIR>(k, j + dj, i);
+          const Real area3_lo = coords.template FaceArea<X3DIR>(k, j, i);
+          const Real area3_hi = coords.template FaceArea<X3DIR>(k + dk, j, i);
+          const Real vdiv = (1.0 / 3.0) *
+                            ((pvb(ccbulk::face_velocity(0), k, j, i + 1) * area1p -
+                              pvb(ccbulk::face_velocity(0), k, j, i) * area1) +
+                             (pvb(ccbulk::face_velocity(4), k, j + dj, i) * area2_hi -
+                              pvb(ccbulk::face_velocity(4), k, j, i) * area2_lo) +
+                             (pvb(ccbulk::face_velocity(8), k + dk, j, i) * area3_hi -
+                              pvb(ccbulk::face_velocity(8), k, j, i) * area3_lo)) *
+                            ivol;
 
-          if (ndim > 1) {
-            RiotLoop::inner(idx_range, [&](const auto kji) {
-              if (pvm(ccmat::rho(), kji) > 0.0 && rho_max(kji) <= 0.0) {
-                rho_max(kji) =
-                    std::max(pvm(cm::rho(), kji - dj), pvm(cm::rho(), kji + dj));
-              }
-            });
-            idx_range.TeamBarrier();
-          }
-          if (ndim > 2) {
-            RiotLoop::inner(idx_range, [&](const auto kji) {
-              if (pvm(ccmat::rho(), kji) > 0.0 && rho_max(kji) <= 0.0) {
-                rho_max(kji) =
-                    std::max(pvm(cm::rho(), kji - dk), pvm(cm::rho(), kji + dk));
-              }
-            });
-            idx_range.TeamBarrier();
-          }
+          // Velocity gradient
+          const Real dvxx = (pvb(ccbulk::face_velocity(0), k, j, i + 1) -
+                             pvb(ccbulk::face_velocity(0), k, j, i)) /
+                            dx;
+          const Real dvyx = (pvb(ccbulk::face_velocity(1), k, j, i + 1) -
+                             pvb(ccbulk::face_velocity(1), k, j, i)) /
+                            dx;
+          const Real dvzx = (pvb(ccbulk::face_velocity(2), k, j, i + 1) -
+                             pvb(ccbulk::face_velocity(2), k, j, i)) /
+                            dx;
+          const Real dvxy = (pvb(ccbulk::face_velocity(3), k, j + dj, i) -
+                             pvb(ccbulk::face_velocity(3), k, j, i)) /
+                            dy;
+          Real dvyy = (pvb(ccbulk::face_velocity(4), k, j + dj, i) -
+                       pvb(ccbulk::face_velocity(4), k, j, i)) /
+                      dy;
+          const Real dvzy = (pvb(ccbulk::face_velocity(5), k, j + dj, i) -
+                             pvb(ccbulk::face_velocity(5), k, j, i)) /
+                            dy;
+          const Real dvxz = (pvb(ccbulk::face_velocity(6), k + dk, j, i) -
+                             pvb(ccbulk::face_velocity(6), k, j, i)) /
+                            dz;
+          const Real dvyz = (pvb(ccbulk::face_velocity(7), k + dk, j, i) -
+                             pvb(ccbulk::face_velocity(7), k, j, i)) /
+                            dz;
+          Real dvzz = (pvb(ccbulk::face_velocity(8), k + dk, j, i) -
+                       pvb(ccbulk::face_velocity(8), k, j, i)) /
+                      dz;
+          if constexpr (parthenon::IsCoord<parthenon::UniformSpherical>() ||
+                        parthenon::IsCoord<parthenon::UniformCylindrical>()) {
 
-          RiotLoop::inner(idx_range, [&](const auto kji) {
-            if (pvm(ccmat::rho(), kji) > 0.0) {
-              if (rho_max(kji) > 0.0) {
-                pvm(ccmat::volume_fraction(), kji) =
-                    pvm(ccmat::rho(), kji) / (rho_max(kji) + 1.e-30);
-              } else {
-                Real P = pv(ccbulk::pressure(), kji);
-                // NOTE(JMM): ccbulk_pressure is TOTAL pressure, but only ions
-                // participate in PTE.
-                if (do_ionization) {
-                  P -= pv(ccbulk::electron_pressure(), kji);
-                }
-                RiotEOS::LambdaIndexerSingle lambda(pvm, kji);
-                pvm(cm::rho(), kji) = RiotEOS::rho_from_P_T(
-                    eosm, P, pv(ccbulk::temperature(), kji), 20.0, lambda);
-                pvm(cm::rho(), kji) = (pvm(cm::rho(), kji) > 0.0) * pvm(cm::rho(), kji) +
-                                      (pvm(cm::rho(), kji) < 0.0) * 20.0;
-                pvm(ccmat::volume_fraction(), kji) =
-                    pvm(ccmat::rho(), kji) / pvm(cm::rho(), kji);
-              }
+            const Real r0 = coords.template Xf<X1DIR>(i);
+            const Real r1 = coords.template Xf<X1DIR>(i + 1);
+
+            const Real avg_vr =
+                (2.0 * r0 * r1 *
+                     (pvb(ccbulk::face_velocity(0), k, j, i) +
+                      pvb(ccbulk::face_velocity(0), k, j, i + 1)) +
+                 SQR(r0) * (3.0 * pvb(ccbulk::face_velocity(0), k, j, i) +
+                            pvb(ccbulk::face_velocity(0), k, j, i + 1)) +
+                 SQR(r1) * (pvb(ccbulk::face_velocity(0), k, j, i) +
+                            3.0 * pvb(ccbulk::face_velocity(0), k, j, i + 1))) /
+                (4.0 * (SQR(r0) + r0 * r1 + SQR(r1)));
+
+            const Real vr_over_r = avg_vr / coords.template Xc<X1DIR>(i);
+
+            if constexpr (parthenon::IsCoord<parthenon::UniformSpherical>()) {
+              // theta-theta and phi-phi
+              dvyy = vr_over_r;
+              dvzz = vr_over_r;
             } else {
-              pvm(ccmat::volume_fraction(), kji) = 0.0;
+              // cylindrical phi-phi
+              dvzz = vr_over_r;
             }
-          });
-          // rho_max scratch is reused by the next material; fence the read above before
-          // it is overwritten.
-          idx_range.TeamBarrier();
-        }
+          }
+
+          pvb(ccbulk::strain_rate(0), k, j, i) = dvxx - vdiv;
+          pvb(ccbulk::strain_rate(1), k, j, i) = 0.5 * (dvxy + dvyx);
+          pvb(ccbulk::strain_rate(2), k, j, i) = 0.5 * (dvxz + dvzx);
+          pvb(ccbulk::strain_rate(3), k, j, i) = dvyy - vdiv;
+          pvb(ccbulk::strain_rate(4), k, j, i) = 0.5 * (dvyz + dvzy);
+          pvb(ccbulk::strain_rate(5), k, j, i) = dvzz - vdiv;
+        });
       });
   return TaskStatus::complete;
 }

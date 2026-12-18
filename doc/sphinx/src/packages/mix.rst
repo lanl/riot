@@ -14,7 +14,7 @@ the mean flow, and diffuses mass and energy across the mixing layer.
 
 .. warning:: 
 
-   **Cartesian only:** The BHR source terms and fluxes assume Cartesian gradients and divergences (no metric or curvature  terms); the package aborts at initialization under cylindrical or spherical coordinates. It requires hydrodynamics.
+   **Cartesian only:** The BHR source terms and fluxes assume Cartesian gradients and divergences (no metric or curvature  terms); the package aborts at initialization under cylindrical or spherical coordinates. It requires hydrodynamics and does not yet support MHD or ionization.
 
 Governing Equations
 -------------------

@@ -11,7 +11,8 @@ inverse-bremsstrahlung absorption; the absorbed energy is deposited
 into the electron internal energy. Because the absorption and
 refraction depend on the electron density, temperature, and mean
 ionization, the package *requires the ionization package*
-(Chapter :ref:`chap:ionization`) to be active.
+(Chapter :ref:`chap:ionization`) to be active. It does not yet support
+``ionization/advect_electron_entropy``.
 
 .. note::
 
@@ -88,14 +89,9 @@ loses the fraction
 
 of its energy (linearized to :math:`\mathcal{E}\,\tau` for small
 :math:`\tau`). That energy is deposited into the cell: it is
-accumulated as a deposition *rate* (``ccbulk::laser_deposition``) and,
-at the end of the step, integrated into the electron internal energy
-:math:`u_e` and the bulk total energy :math:`E`,
-
-.. math::
-
-     u_e \mathrel{+}= \Delta t\,\dot{q}_{\text{laser}}, \qquad
-     E   \mathrel{+}= \Delta t\,\dot{q}_{\text{laser}} .
+accumulated as a deposition *rate* (``ccbulk::laser_deposition``) that
+heats the electrons. Energy deposited at the critical density heats the
+ions.
 
 Setting ``enable_deposition`` ``= false`` traces the rays but
 suppresses the energy deposition (useful for visualizing beam paths).
@@ -264,7 +260,7 @@ The package registers the diagnostic and coupling fields in the table
 below (all single-copy), plus the node-centered electron density used
 by the ray push and a swarm of ray particles. The deposited energy is
 carried by ``ccbulk::laser_deposition`` (a rate), integrated into the
-electron and total energy each step.
+electron energy each step.
 
 .. list-table:: Fields registered by the laser package.
    :class: wraptable

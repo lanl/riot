@@ -10,8 +10,8 @@
 // license in this material to reproduce, prepare derivative works, distribute copies to
 // the public, perform publicly and display publicly, and to permit others to do so.
 //========================================================================================
-#ifndef MICROPHYSICS_PTE_CLOSURE_HPP_
-#define MICROPHYSICS_PTE_CLOSURE_HPP_
+#ifndef CLOSURE_PTE_CLOSURE_HPP_
+#define CLOSURE_PTE_CLOSURE_HPP_
 // This file was made in part with generative AI.
 
 // singularity includes
@@ -30,11 +30,26 @@ using namespace parthenon::package::prelude;
 
 namespace Closure {
 
-void ApplyMixedCellClosure(MeshData<Real> *md, IndexDomain domain);
-void ApplyIdealGasClosure(MeshData<Real> *md, IndexDomain domain);
+// The PTE closure over the interior, before communication
+void ApplyMixedCellClosure(MeshData<Real> *md);
+void ApplyIdealGasClosure(MeshData<Real> *md);
 
 namespace closure_impl {
 using parthenon::ParArray1D;
+
+struct IdealGasCoefficients {
+  Real cv, gm1_cv;
+};
+
+template <typename EOS, typename Lambda>
+KOKKOS_INLINE_FUNCTION IdealGasCoefficients GetIdealGasCoefficients(const EOS &eos,
+                                                                    Lambda &&lambda) {
+  constexpr Real rho = 1.0, T = 300.0;
+  const Real cv = eos.SpecificHeatFromDensityTemperature(rho, T, lambda);
+  const Real K = eos.BulkModulusFromDensityTemperature(rho, T, lambda);
+  const Real p = eos.PressureFromDensityTemperature(rho, T, lambda);
+  return {cv, (K / p - 1.0) * cv};
+}
 
 // EOS indexer for the per-cell PTE solve, driven by raw index arrays living on the stack
 // (the local pte2slice/eos_map arrays). PTE slice index m maps through pte2slice to a
@@ -54,4 +69,4 @@ struct LocalEosIndexer {
 } // namespace closure_impl
 } // namespace Closure
 
-#endif // MICROPHYSICS_PTE_CLOSURE_HPP_
+#endif // CLOSURE_PTE_CLOSURE_HPP_

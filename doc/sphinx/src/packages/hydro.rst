@@ -52,16 +52,13 @@ internal-energy densities,
 
 where :math:`e_m` is the specific internal energy of material
 :math:`m`. The bulk velocity is :math:`\vec{v}= (\rho\vec{v})/\rho`,
-and the bulk pressure is set by the equilibrium closure of
-Section :ref:`sec:hydro-pte`.
+and the closure determines the bulk pressure from the material states.
 
 Conservation Laws
 ~~~~~~~~~~~~~~~~~
 
-The quantities that are actually integrated in time (advected with the
-interface fluxes) are the per-material cell-volume-averaged densities
-:math:`\bar\rho_m` and the *bulk* momentum and total energy. These
-obey
+For a common velocity, the conservation laws for material mass, bulk
+momentum and total energy are
 
 .. math::
 
@@ -88,27 +85,28 @@ stress is present only when the material strength package is active
 per-material deviatoric stresses, :math:`\mathsf{s}=\sum_m
 f_m\mathsf{s}_m`, and for pure hydrodynamics
 :math:`\mathsf{s}=\vec{0}`, reducing the momentum/energy equations to
-the standard compressible Euler form. Note that there is *no*
-independent per-material energy equation: only the bulk total energy
-is transported, and the individual material energies are recovered
-each step from the equilibrium closure below.
+the standard compressible Euler form. RIOT advects the volume fractions with the
+interface velocity. The general PTE solver uses
+these fractions as initial guesses and normalizes them over the active
+materials.
 
 The bulk quantities appearing above (:math:`\rho`, :math:`\vec{v}`,
 :math:`p`, :math:`u`, :math:`\mathsf{s}`) are aggregated from the
 per-material states after each update according to the rules in
 Section :ref:`sec:permat-bulk`: :math:`\rho` and the volumetric
 internal energy :math:`u` are cell-averaged sums over materials,
-:math:`\mathsf{s}` is a volume-fraction-weighted sum, and :math:`p`
-(with :math:`T`) is the common equilibrium value from the PTE closure
-below.
+and :math:`\mathsf{s}` is a volume-fraction-weighted sum. At full
+equilibrium the PTE closure determines the common pressure and
+temperature. With ionization these are ion quantities, and the bulk
+pressure also includes the electron contribution.
 
 .. _`sec:hydro-pte`:
 
 Pressure–Temperature Equilibrium (PTE)
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-The closure that determines the volume fractions :math:`f_m` and the
-material states is pressure–temperature equilibrium. Given the
+When both pressure and thermal relaxation are instantaneous, RIOT
+applies pressure–temperature equilibrium directly. Given the
 per-material cell-volume-averaged densities :math:`\bar\rho_m` and the
 bulk volumetric internal energy :math:`u`, RIOT solves for a common
 equilibrium pressure :math:`p` and temperature :math:`T` together with
@@ -138,6 +136,143 @@ admits a closed-form solution and is evaluated analytically.
 Materials whose volume or mass fraction falls below a threshold are
 removed from the cell (see ``vol_frac_thresh`` and
 ``mass_frac_thresh``).
+
+Coupled material relaxation
+~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+RIOT evolves a total energy for each material and advects its volume
+fraction. The bulk Riemann solver supplies one momentum flux and one
+conservative total energy flux per face. The material update distributes
+the work so the material energy changes sum to the conservative update.
+
+All materials in a cell share one velocity. RIOT evolves the bulk
+momentum and derives the velocity from the bulk density. When a material
+falls below a threshold, it takes its share of momentum with it so the
+remaining material keeps the same velocity.
+
+The settings ``closure/pressure`` and ``closure/thermal`` each accept
+``equilibrium`` (default), ``rate`` or ``frozen``.
+
+* If both settings are at equilibrium, the closure sums the
+  material energies, solves PTE directly and assigns the equilibrium
+  energies to the surviving materials. Other combinations use the
+  coupled relaxation solver, which also handles multiphase materials.
+* With instantaneous thermal equilibrium and the ``stage`` schedule,
+  radiation uses a single temperature for the implicit solve; otherwise it
+  couples to each material's temperature. With ionization it couples to
+  the electron temperature.
+
+After each operator-split fluid update, and after initialization,
+restart and mesh refinement, RIOT applies a zero-duration relaxation
+before exchanging boundary data. It enforces the closures set to
+equilibrium. Pressure equilibrium alone allows pressure work without
+additional heat exchange. Thermal equilibrium alone redistributes energy
+at fixed material volumes. When neither is in equilibrium, RIOT skips the
+coupled solve and checks the state for any needed repairs. Finite-rate
+exchange advances only during the integration stages, so finite-rate
+components of an initial state start as given. Full PTE instead applies
+the direct closure in every derived fill.
+
+``closure/schedule`` is ``stage`` (default) for the behavior above, or
+``cycle``. With ``cycle`` the closure acts once a cycle, after the fluid
+update, the operator-split physics and mesh refinement, and before the
+outputs and the timestep estimate: relaxation over the step, or direct
+PTE. Between closures each derived fill takes every material's state
+from its own volume fraction, density and energy, so the physics uses
+separate material temperatures and, with ionization, the per-material
+electron–ion coupling. Kinematic advection requires ``stage``.
+
+With ionization, the electrons belong to the cell rather than to the
+materials in both modes: each material energy holds its ion and kinetic
+energy, and the bulk energy adds the electron internal energy density.
+The all-equilibrium PTE closure uses the ion energies and the ion EOS to
+enforce common ion pressure and temperature. In relaxation mode,
+``closure/thermal`` must be ``frozen`` because electrons mediate heat
+exchange, and pressure relaxation acts on the ions alone. The bulk
+electron internal energy density stays fixed during the closure, also
+when a material is removed from the cell. Equal ion pressures can leave different total material
+pressures when electron pressures differ. In the integration stages each
+material receives its mass share of the bulk work less the electron
+work, and the ion pressure work of its volume change. With electron
+entropy advection, the electron work is the change of the electron
+energy that the entropy sets. Split electron
+heating, such as conduction, radiation, burn products and the laser,
+changes the electron energy alone. The face states limit each material's
+ion and electron energy together, and the material fluxes then take the ions.
+
+For material mass per cell volume :math:`b_m`, volume fraction :math:`a_m`,
+specific energy :math:`e_m` and bulk modulus :math:`K_m`, the local
+equations use stage weights :math:`w_p,w_T` between zero and one.
+
+.. math::
+
+   (1-w_p) K_m \frac{a_m-a_m^0}{a_m} + w_p(\pi-p_m) = 0,
+
+.. math::
+
+   (1-w_T) \left[e_m-e_m^0 + \pi \frac{a_m-a_m^0}{b_m}\right]
+       + w_T c_{v,m}^0(T_m-\bar T) = 0.
+
+Superscript zero denotes the state entering pressure and thermal relaxation.
+The solve conserves total internal energy and unit volume. The mean
+:math:`\bar T` uses weights :math:`b_m c_{v,m}^0`. At frozen pressure
+the volumes are fixed and the pressure work vanishes. Frozen heat leaves
+pressure work active. At unit weight the associated pressure or
+temperature is common to all materials. When both weights vanish the
+driver skips the solve. Single materials also bypass it.
+
+The coupled solve first tries the requested pressure and heat weights.
+If this fails, it searches smaller pressure weights at fixed heat weight
+and retries the original target from converged states. Each attempt
+starts from the same conserved input. If the full target remains
+unresolved, RIOT keeps a verified solution at reduced pressure weight.
+If no candidate passes, the driver enters the fallback ladder.
+
+#. Restore the normalized advected volumes and the incoming material energies.
+#. Repair cold materials at fixed density using energy above the floor.
+   A lone remaining material may use the ordinary temperature floor.
+#. Remove the lightest material and retry with the survivors.
+#. Abort with cell diagnostics if no usable state remains.
+
+The ladder has no PTE projection. A coarse pressure-work estimate on
+linearly heated materials may initialize Newton for difficult tables.
+The driver can only commit a solution of the coupled equations.
+
+The solver rejects inputs and solutions above the maximum temperature
+of a Spiner density-temperature table.
+Density-energy tables always enforce their native energy limits.
+
+For mixtures of density-temperature tables, a failed solve can restart
+from a common temperature estimated by balancing the total energy at
+fixed volumes. A second estimate searches the stable isotherms over the
+native density range. Both estimates are initial guesses. The coupled
+equations still use the original masses, energies and heat capacities.
+For fixed volumes the same equations can also be retried directly in
+specific energy. This avoids losing a small energy increment to the
+round trip through a cold temperature table.
+
+The solver orders materials by increasing partial density, breaking
+ties by incoming volume fraction and energy, to limit sensitivity to
+summation order. Temperature and heat capacity must be positive and
+finite. Pressure and specific internal energy may have either sign.
+
+Near a cold curve, rounding the internal energy can significantly alter
+the temperature recovered by the EOS. After Newton converges, the solver
+inverts the stored energies and reconstructs the common pressure and
+capacity-weighted temperature. It checks conservation again and requires
+the dimensionless heat residual to be below the larger of ``1.e-9``
+and 32 machine epsilons. The pressure check uses half this limit to
+allow for roundoff when reconstructing the mean pressure. This additional
+check applies to reduced updates at the applied pressure weight as
+well as full ones. A reduced pressure weight below machine epsilon is
+retained only if at least one material's relative volume change exceeds
+eight machine epsilons.
+
+The driver stages total energies with kinetic and electron contributions
+and recovers the specific energies using the same arithmetic as the
+derived fields. If storage or volume normalization changes the candidate,
+the driver rechecks the recovered state before committing. A failed
+check restores the incoming state.
 
 Geometric Source Terms
 ~~~~~~~~~~~~~~~~~~~~~~
@@ -258,7 +393,7 @@ All parameters below reside in the ``<hydro>`` block unless otherwise noted.
    * - temp_floor
      - Real
      - ``1.0``
-     - Minimum allowed temperature (K).
+     - Minimum allowed temperature.
    * - track_total_kinetic_energy
      - bool
      - ``false``
@@ -276,11 +411,10 @@ equation-of-state closure.
 Registered Fields
 -----------------
 
-The hydro packqage registers the bulk fields listed in the table
-below. The two independent, conserved fields (``momentum`` and
-``total_material_energy``) are transported with fluxes; the remaining
-bulk fields are derived and single-copy. Per-material fields are
-registered by the materials package (Chapter :ref:`chap:materials`).
+The hydro package registers the bulk fields listed below. Bulk momentum
+and total energy carry conservative fluxes. RIOT derives bulk total energy
+from the material energies and, in MHD, the magnetic field. The materials
+package registers the sparse fields for each material (Chapter :ref:`chap:materials`).
 
 .. list-table:: Fields registered by the hydro package.
    :class: wraptable
@@ -300,10 +434,10 @@ registered by the materials package (Chapter :ref:`chap:materials`).
      - :math:`\rho\vec{v}`
      - 3
      - Cell, Independent, Intensive, Conserved, Vector, WithFluxes; bulk momentum.
-   * - ccbulk::total_material_energy
+   * - ccbulk::total_energy
      - :math:`E`
      - 1
-     - Cell, Independent, Intensive, Conserved, WithFluxes; bulk total energy density :math:`E=u+\tfrac{1}{2}\rho|\vec{v}|^2`.
+     - Cell, Derived, Intensive, Conserved, WithFluxes. The MHD total includes magnetic energy.
    * - ccbulk::velocity
      - :math:`\vec{v}`
      - 3
@@ -311,11 +445,11 @@ registered by the materials package (Chapter :ref:`chap:materials`).
    * - ccbulk::pressure
      - :math:`p`
      - 1
-     - Cell, Intensive, Derived, OneCopy, FillGhost; bulk pressure.
+     - Cell, Intensive, Derived, OneCopy; bulk pressure.
    * - ccbulk::temperature
      - :math:`T`
      - 1
-     - Cell, Intensive, Derived, OneCopy, FillGhost, ForceRemeshComm, Restart; temperature.
+     - Cell, Intensive, Derived, OneCopy, ForceRemeshComm, Restart; temperature.
    * - ccbulk::internal_energy
      - :math:`u`
      - 1

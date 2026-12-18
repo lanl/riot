@@ -92,7 +92,14 @@ def make_input():
 
     riot.input("physics", hydro=True)
 
-    riot.input("hydro", riemann="hllc", recon="plm", cfl=0.5, amr_interface=False)
+    riot.input(
+        "hydro",
+        riemann="hllc",
+        recon="plm",
+        cfl=0.5,
+        amr_interface=False,
+        temp_floor=1.0e-10,
+    )
 
 
 class noh:

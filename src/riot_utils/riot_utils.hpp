@@ -205,12 +205,16 @@ void AddMultigridSolverContainers(Mesh *pmesh, const int i, const std::string &l
 
 //----------------------------------------------------------------------------------------
 //! \fn  parthenon::TaskID RiotUtils::AddOperatorSplitFinalizeTasks
-//! \brief Add the tasks that end an operator split step on md_derived:
-//! PreCommFillDerived, a boundary exchange of md_comm, then FillDerived
+//! \brief Apply closure, exchange boundary data and refresh derived fields
+//! after an operator-split fluid update. relaxation_dt is the time to relax the materials
+//! over in this finalize. Leave it zero when the RK integrator already relaxes over the
+//! step, which is every operator-split step taken alongside hydro. Pass the step's dt
+//! only when no RK stage does (today, the fixed-fluid step).
 parthenon::TaskID
 AddOperatorSplitFinalizeTasks(parthenon::TaskList &tl, parthenon::TaskID dependency,
                               std::shared_ptr<MeshData<Real>> &md_derived,
-                              std::shared_ptr<MeshData<Real>> &md_comm);
+                              std::shared_ptr<MeshData<Real>> &md_comm,
+                              Real relaxation_dt = 0.0);
 // As above, exchanging the u0 fields of md_base
 parthenon::TaskID AddOperatorSplitFinalizeTasks(parthenon::TaskList &tl,
                                                 parthenon::TaskID dependency,

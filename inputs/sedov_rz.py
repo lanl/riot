@@ -38,7 +38,7 @@ def make_input():
             "c.c.mat.volume_fraction",
             "c.c.cell_delta",
             "c.c.bulk.internal_energy",
-            "c.c.bulk.total_material_energy",
+            "c.c.bulk.total_energy",
         ],
         file_type="hdf5",  # Tabular data dump
         dt=5.0e-4,  # time increment between outputs
@@ -137,6 +137,7 @@ def make_input():
 
     riot.input(
         "hydro",
+        temp_floor=1.0e-10,
         recon="plm",
         cfl=0.5,
         riemann="lhllc",

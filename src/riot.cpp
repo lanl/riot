@@ -13,6 +13,7 @@
 // This file was made in part with generative AI.
 
 // Local Includes
+#include "closure/closure.hpp"
 #include "diagnostics/diagnostics.hpp"
 #include "gravity/gravity.hpp"
 #include "hydro/hydro.hpp"
@@ -133,6 +134,17 @@ Packages_t RiotDriver::ProcessPackages(std::unique_ptr<ParameterInput> &pin) {
   if (do_gravity) PARTHENON_REQUIRE(do_hydro, "Gravity config. requires hydro.")
   if (do_ionization) PARTHENON_REQUIRE(do_hydro, "Ionization requires hydro.");
   if (do_lasers) PARTHENON_REQUIRE(do_ionization, "Lasers requires ionization.");
+  if (do_lasers)
+    PARTHENON_REQUIRE(
+        !pin->GetOrAddBoolean("ionization", "advect_electron_entropy", false),
+        "Lasers with ionization/advect_electron_entropy are not yet supported.");
+  if (do_tn && do_ionization)
+    PARTHENON_REQUIRE(
+        !pin->GetOrAddBoolean("ionization", "advect_electron_entropy", false),
+        "TN with ionization/advect_electron_entropy is not yet supported.");
+  if (do_mix)
+    PARTHENON_REQUIRE(!do_ionization,
+                      "Ionization with the BHR mix model is not yet supported.");
   if (do_prescribed_sources)
     PARTHENON_REQUIRE(do_hydro, "Prescribed sources requires hydro.");
   const bool do_mhd =
@@ -143,6 +155,15 @@ Packages_t RiotDriver::ProcessPackages(std::unique_ptr<ParameterInput> &pin) {
     PARTHENON_REQUIRE(!do_mix, "MHD with the BHR mix model is not yet supported.");
   }
   if (do_resistivity) PARTHENON_REQUIRE(do_mhd, "Resistivity requires MHD.");
+
+  // Select RK fields once. Derived fields, such as the bulk energy, are not integrated.
+  // Kinematic tests transport tracers without stage sources.
+  Metadata::FlagCollection fluxes(Metadata::Cell, Metadata::WithFluxes,
+                                  Metadata::Independent);
+  fluxes.Exclude(Metadata::Flux);
+  if (kinematic_advection) fluxes.TakeIntersection(MetadataKinematicAdvected);
+  riot->AddParam("stage_fluxes", fluxes);
+  riot->AddParam("stage_sources", !kinematic_advection);
 
   // add options to params
   riot->AddParam("do_hydro", do_hydro);
@@ -157,7 +178,6 @@ Packages_t RiotDriver::ProcessPackages(std::unique_ptr<ParameterInput> &pin) {
   riot->AddParam("curvilinear", parthenon::IsCoord<parthenon::UniformSpherical>() ||
                                     parthenon::IsCoord<parthenon::UniformCylindrical>());
   riot->AddParam("fixed_fluid", fixed_fluid);
-  riot->AddParam("kinematic_advection", kinematic_advection);
   riot->AddParam("do_multigroup_diffusion", do_multigroup_diffusion);
   riot->AddParam("do_radiation_transport", do_radiation_transport);
   riot->AddParam("do_ionization", do_ionization);
@@ -199,11 +219,18 @@ Packages_t RiotDriver::ProcessPackages(std::unique_ptr<ParameterInput> &pin) {
 
   // call package initializers here and enroll operator split tasks
   if (do_hydro) {
-    auto mat_pkg = Materials::Initialize(pin.get());
+    const Closure::Model model(pin.get());
+    auto mat_pkg = Materials::Initialize(pin.get(), model.SeparateTemperatures());
     packages.Add(mat_pkg);
+    auto closure = Closure::Initialize(pin.get(), *mat_pkg, model);
+    const auto mode = closure->Param<Closure::Mode>("mode");
+    PARTHENON_REQUIRE_THROWS(
+        !kinematic_advection ||
+            (mode == Closure::Mode::pte && model.schedule == Closure::Schedule::stage),
+        "Kinematic advection requires the PTE closure.");
+    packages.Add(closure);
     if (do_thinc) packages.Add(THINC::Initialize(pin.get()));
-    auto hydro_pkg = Hydro::Initialize(pin.get(), mat_pkg.get());
-    packages.Add(hydro_pkg);
+    packages.Add(Hydro::Initialize(pin.get()));
   }
   if (do_resistivity) {
     auto resistivity_pkg = Resistivity::Initialize(pin.get());
@@ -212,8 +239,7 @@ Packages_t RiotDriver::ProcessPackages(std::unique_ptr<ParameterInput> &pin) {
       OperatorSplitTasks.push_back(Resistivity::ResistiveStep);
     }
   }
-  if (do_strength)
-    packages.Add(Strength::Initialize(pin.get(), packages.Get("materials").get()));
+  if (do_strength) packages.Add(Strength::Initialize());
   if (do_mix) packages.Add(Mix::Initialize(pin.get()));
   if (do_tn) {
     auto isozaids =
@@ -299,7 +325,7 @@ Packages_t RiotDriver::ProcessPackages(std::unique_ptr<ParameterInput> &pin) {
 
   // set FillDerived functions where necessary
   if (do_hydro) {
-    riot->PreCommFillDerivedMesh = Multiphysics::FillInteriorDerived;
+    riot->PreCommFillDerivedMesh = Multiphysics::FillInteriorDerived<true>;
     riot->PreFillDerivedMesh = Multiphysics::PostCommsFillDerived;
   }
 
