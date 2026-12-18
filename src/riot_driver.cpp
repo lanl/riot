@@ -211,7 +211,7 @@ TaskCollection RiotDriver::RiotStepTasks() {
 
     // solve for the gravitational potential at the start of each stage
     if (do_self_gravity) {
-      SelfGravity::ComputePotential(tc, pmesh, stage_time);
+      SelfGravity::ComputePotential(tc, pmesh);
     }
 
     TaskRegion &tr = tc.AddRegion(num_partitions);
@@ -330,6 +330,18 @@ TaskCollection RiotDriver::RiotStepTasks() {
           tl.AddTask(recv_flx | hydro_flx | plasma_viscosity_flx | mix_flx | ct_emf,
                      parthenon::SetFluxCorrections, mu0);
 
+      // compute self-gravity sources, if enabled. The energy source uses the (corrected)
+      // material mass fluxes, so this must follow all mass flux contributions and the
+      // whole flux correction (send, receive, and set).
+      auto self_gravity_source = none;
+      if (do_self_gravity) {
+        auto &mbase = pmesh->mesh_data.GetOrAdd("base", i);
+        self_gravity_source = tl.AddTask(
+            hydro_flx | mix_flx | plasma_viscosity_flx | send_flx | recv_flx | set_flx,
+            SelfGravity::CalculateSelfGravitySource, mu0.get(), mbase.get(),
+            self_gravity_pkg->GetOrAddMeshDataSubset(pmesh, "dudt", i).get());
+      }
+
       // one giant update kernel to rule them all
       // JMM: UpdateToNextStage sums every source term in dudt_args into the state
       // (weighted by beta*dt) as part of the update, so we hand it all the individual
@@ -344,11 +356,12 @@ TaskCollection RiotDriver::RiotStepTasks() {
         const auto &uids = pkg->GetAllMeshDataSubsets().at("dudt").GetUids();
         dudt_args.emplace_back(smd, uids);
       }
-      auto update = tl.AddTask(hydro_flx | mix_flx | set_flx | geom_source |
-                                   strength_source | gravity_source | plugin_sources |
-                                   mix_source | tn_shared_source | ionization_source,
-                               sparse_update::UpdateToNextStage, mu0.get(), mu1.get(),
-                               gam0, gam1, beta * dt, dudt_args);
+      auto update =
+          tl.AddTask(hydro_flx | mix_flx | set_flx | geom_source | strength_source |
+                         gravity_source | plugin_sources | mix_source | tn_shared_source |
+                         ionization_source | self_gravity_source,
+                     sparse_update::UpdateToNextStage, mu0.get(), mu1.get(), gam0, gam1,
+                     beta * dt, dudt_args);
 
       // constrained-transport update of the face magnetic field
       auto update_b = none;

@@ -27,8 +27,8 @@ class GravitySolver {
  public:
   virtual ~GravitySolver() = default;
 
-  virtual TaskID AddPotentialTasks(TaskList &tl, TaskID dep, Mesh *pmesh, int partition,
-                                   Real stage_time) = 0;
+  virtual TaskID AddPotentialTasks(TaskList &tl, TaskID dep, Mesh *pmesh,
+                                   int partition) = 0;
 };
 
 std::shared_ptr<GravitySolver> MakeSolver(const std::string &type, ParameterInput *pin,

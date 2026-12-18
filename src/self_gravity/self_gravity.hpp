@@ -23,7 +23,7 @@ namespace SelfGravity {
 using namespace parthenon::driver::prelude;
 
 std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin);
-void ComputePotential(TaskCollection &tc, Mesh *pmesh, Real stage_time);
+void ComputePotential(TaskCollection &tc, Mesh *pmesh);
 TaskStatus CalculateSelfGravitySource(MeshData<Real> *state, MeshData<Real> *base,
                                       MeshData<Real> *src);
 

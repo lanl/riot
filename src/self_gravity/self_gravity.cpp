@@ -85,7 +85,7 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
 //----------------------------------------------------------------------------------------
 //! \fn void SelfGravity::ComputePotential
 //! \brief Adds tasks of the selected gravity solver to the task list
-void ComputePotential(TaskCollection &tc, Mesh *pmesh, Real stage_time) {
+void ComputePotential(TaskCollection &tc, Mesh *pmesh) {
   auto gsolver = pmesh->packages.Get("self_gravity")
                      ->Param<std::shared_ptr<GravitySolver>>("gsolver");
   const int num_partitions = pmesh->DefaultNumPartitions();
@@ -94,7 +94,7 @@ void ComputePotential(TaskCollection &tc, Mesh *pmesh, Real stage_time) {
   auto &region = tc.AddRegion(num_partitions);
   for (int i = 0; i < num_partitions; i++) {
     auto &tl = region[i];
-    gsolver->AddPotentialTasks(tl, none, pmesh, i, stage_time);
+    gsolver->AddPotentialTasks(tl, none, pmesh, i);
   }
 }
 

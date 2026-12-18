@@ -32,23 +32,22 @@ class MultipoleSolver : public GravitySolver {
  public:
   explicit MultipoleSolver(ParameterInput *pin, StateDescriptor *pkg);
 
-  TaskID AddPotentialTasks(TaskList &tl, TaskID dep, Mesh *pmesh, int partition,
-                           Real stage_time) override;
+  TaskID AddPotentialTasks(TaskList &tl, TaskID dep, Mesh *pmesh, int partition) override;
 
-  TaskStatus ZeroRadialBins(MeshData<Real> *md);
+  TaskStatus ZeroRadialBins();
   TaskStatus AccumulateMassMoments(MeshData<Real> *md);
   TaskStatus CalculateCenterOfMass();
   TaskStatus AccumulateEnclosedMass(MeshData<Real> *md);
-  TaskStatus BuildRadialTables(MeshData<Real> *md);
+  TaskStatus BuildRadialTables();
   TaskStatus FillPotential(MeshData<Real> *md);
 
  protected:
   int nrbin_;       // Number of radial bins in the table
   Real rmax_;       // Maximum radius up to which to calculate the potential
   Real dr_;         // Bin width
+  Real gravity_g_;  // Gravitational constant G
   int inert_matid_; // Material excluded from gravity and center of mass calcuation
   parthenon::ParArray1D<Real> m_local_; // Per-rank binned mass
-  parthenon::ParArray1D<Real> m_enc_;   // Per-rank enclosed mass
   parthenon::ParArray1D<Real> phi_rad_; // Per-rank radial potential
 
   bool com_update_;            // If true, center of mass is updated before binning mass

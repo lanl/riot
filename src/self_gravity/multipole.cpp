@@ -12,6 +12,8 @@
 //========================================================================================
 // This file was made in part with generative AI.
 
+#include <algorithm>
+#include <cmath>
 #include <string>
 
 #include "diagnostics/masses.hpp"
@@ -45,19 +47,6 @@ MultipoleSolver::MultipoleSolver(ParameterInput *pin, StateDescriptor *pkg) {
                         pin->GetInteger("parthenon/mesh", "nx3") > 1,
                     "Multipole gravity requires a 3D mesh");
 
-  // Maximum binning radius (relative to center-of-mass)
-  // Default: Distance to corner in all positive octant
-  // NOTE(AH): This default choice assumes a square box centered around (0, 0, 0)
-  // If needed, it might make sense to add a more dynamic calculation of the bins.
-  Real x1max = pin->GetReal("parthenon/mesh", "x1max");
-  Real x2max = pin->GetReal("parthenon/mesh", "x2max");
-  Real x3max = pin->GetReal("parthenon/mesh", "x3max");
-  const Real rmax_default = std::sqrt(x1max * x1max + x2max * x2max + x3max * x3max);
-  rmax_ = pin->GetOrAddReal(
-      block_name, "rmax", rmax_default,
-      "Maximum radius relative to center of mass for which to bin mass");
-  dr_ = rmax_ / nrbin_;
-
   // Where to apply center-of-mass correction
   std::string center =
       pin->GetOrAddString(block_name, "center", "com", {"origin", "com", "fixed"},
@@ -69,25 +58,41 @@ MultipoleSolver::MultipoleSolver(ParameterInput *pin, StateDescriptor *pkg) {
     center_[1] = pin->GetReal(block_name, "center_x2");
     center_[2] = pin->GetReal(block_name, "center_x3");
   }
+
+  // Maximum binning radius, by default the distance from the initial center to the
+  // farthest domain corner. A center of mass that drifts can still leave cells outside.
+  Real rmax2 = 0.0;
+  for (int d = 0; d < 3; d++) {
+    const std::string dir = std::to_string(d + 1);
+    const Real lo = pin->GetReal("parthenon/mesh", "x" + dir + "min") - center_[d];
+    const Real hi = pin->GetReal("parthenon/mesh", "x" + dir + "max") - center_[d];
+    rmax2 += std::max(lo * lo, hi * hi);
+  }
+  rmax_ = pin->GetOrAddReal(
+      block_name, "rmax", std::sqrt(rmax2),
+      "Maximum radius relative to the expansion center for which to bin mass");
+  PARTHENON_REQUIRE(rmax_ > 0.0, "rmax > 0 required for multipole gravity.");
+  dr_ = rmax_ / nrbin_;
+  gravity_g_ = pkg->Param<Real>("four_pi_G") / (4.0 * M_PI);
+
   inert_matid_ = pkg->Param<int>("inert_matid");
   reduce_com_.val.resize(4, 0.0); // (M, sum m x1, sum m x2, sum m x3)
 
   // Per-rank bin buffers, shared by all partitions on the rank
   m_local_ = parthenon::ParArray1D<Real>("m_local", nrbin_);
-  m_enc_ = parthenon::ParArray1D<Real>("m_enc", nrbin_ + 1);
   phi_rad_ = parthenon::ParArray1D<Real>("phi_rad", nrbin_ + 1);
   reduce_mass_.val.resize(nrbin_, 0.0);
 }
 
 TaskID MultipoleSolver::AddPotentialTasks(TaskList &tl, TaskID dep, Mesh *pmesh,
-                                          int partition, Real stage_time) {
+                                          int partition) {
   using TQ = parthenon::TaskQualifier;
   using reduce_t = AllReduce<std::vector<Real>>;
   auto &md_base = pmesh->mesh_data.GetOrAdd("base", partition);
 
   // Center of mass: each partition adds its moments, then one reduction over ranks
   // NOTE(AH): Since the mass moments are calculated via a diagnostic functions,
-  // this involves more global reductions than necessary, making this potentially
+  // this involves more loops than necessary, making this potentially
   // rather expensive. However, I assume that if the center of mass moves significantly
   // one would use a Poisson based solver anyway in a production setup.
   auto center = dep;
@@ -106,8 +111,8 @@ TaskID MultipoleSolver::AddPotentialTasks(TaskList &tl, TaskID dep, Mesh *pmesh,
                         &MultipoleSolver::CalculateCenterOfMass, this);
   }
 
-  auto zero_bins = tl.AddTask(TQ::once_per_region, center,
-                              &MultipoleSolver::ZeroRadialBins, this, md_base.get());
+  auto zero_bins =
+      tl.AddTask(TQ::once_per_region, center, &MultipoleSolver::ZeroRadialBins, this);
   auto accum = tl.AddTask(TQ::local_sync, zero_bins,
                           &MultipoleSolver::AccumulateEnclosedMass, this, md_base.get());
   // Shell masses of this rank to the host, then summed over ranks
@@ -123,17 +128,14 @@ TaskID MultipoleSolver::AddPotentialTasks(TaskList &tl, TaskID dep, Mesh *pmesh,
   auto check_mass = tl.AddTask(TQ::once_per_region | TQ::local_sync, start_mass,
                                &reduce_t::CheckReduce, &reduce_mass_);
   auto tables = tl.AddTask(TQ::once_per_region | TQ::local_sync, check_mass,
-                           &MultipoleSolver::BuildRadialTables, this, md_base.get());
+                           &MultipoleSolver::BuildRadialTables, this);
 
   // Every partition fills its own blocks once the tables are ready
   return tl.AddTask(tables, &MultipoleSolver::FillPotential, this, md_base.get());
 }
 
-TaskStatus MultipoleSolver::ZeroRadialBins(MeshData<Real> *md) {
+TaskStatus MultipoleSolver::ZeroRadialBins() {
   Kokkos::deep_copy(m_local_, 0.0);
-  Kokkos::deep_copy(m_enc_, 0.0);
-  Kokkos::deep_copy(phi_rad_, 0.0);
-
   return TaskStatus::complete;
 }
 
@@ -208,27 +210,23 @@ TaskStatus MultipoleSolver::AccumulateEnclosedMass(MeshData<Real> *md) {
 // Enclosed mass and potential tables from the shell masses reduced over all ranks, built
 // on the host once per rank. Each shell is taken as uniform, and phi is integrated inward
 // from -G M / rmax at the outer edge
-TaskStatus MultipoleSolver::BuildRadialTables(MeshData<Real> *md) {
-  auto pm = md->GetParentPointer();
-  const Real gravity_g =
-      pm->packages.Get("self_gravity")->Param<Real>("four_pi_G") / (4.0 * M_PI);
-
-  auto m_enc = m_enc_.GetHostMirror();
+TaskStatus MultipoleSolver::BuildRadialTables() {
+  const Real gravity_g = gravity_g_;
   auto phi_rad = phi_rad_.GetHostMirror();
 
-  m_enc(0) = 0.0;
+  std::vector<Real> m_enc(nrbin_ + 1, 0.0);
   for (int i = 0; i < nrbin_; i++) {
-    m_enc(i + 1) = m_enc(i) + reduce_mass_.val[i];
+    m_enc[i + 1] = m_enc[i] + reduce_mass_.val[i];
   }
 
-  const Real mtot = m_enc(nrbin_);
+  const Real mtot = m_enc[nrbin_];
   phi_rad(nrbin_) = -gravity_g * mtot / rmax_;
 
   for (int i = nrbin_ - 1; i >= 0; i--) {
     const Real r_inner = i * dr_;
     const Real r_outer = (i + 1) * dr_;
-    const Real m_inner = m_enc(i);
-    const Real shell_mass = m_enc(i + 1) - m_inner;
+    const Real m_inner = m_enc[i];
+    const Real shell_mass = m_enc[i + 1] - m_inner;
     Real dphi = 0.0;
     if (i == 0) {
       dphi = -gravity_g * shell_mass / (2.0 * r_outer);
@@ -243,7 +241,6 @@ TaskStatus MultipoleSolver::BuildRadialTables(MeshData<Real> *md) {
     phi_rad(i) = phi_rad(i + 1) + dphi;
   }
 
-  Kokkos::deep_copy(m_enc_, m_enc);
   Kokkos::deep_copy(phi_rad_, phi_rad);
   return TaskStatus::complete;
 }
