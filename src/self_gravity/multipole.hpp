@@ -14,6 +14,10 @@
 #define SELF_GRAVITY_MULTIPOLE_HPP_
 // This file was made in part with generative AI.
 
+#include <array>
+#include <vector>
+
+#include <Kokkos_Core.hpp>
 #include <parthenon/driver.hpp>
 #include <parthenon/package.hpp>
 
@@ -23,25 +27,25 @@
 namespace SelfGravity {
 using namespace parthenon::driver::prelude;
 
-// Abstract interface for gravity solver
+// Multipole expansion of the potential about a center; lmax = 0 is the monopole
 class MultipoleSolver : public GravitySolver {
  public:
   explicit MultipoleSolver(ParameterInput *pin, StateDescriptor *pkg);
 
   TaskID AddPotentialTasks(TaskList &tl, TaskID dep, Mesh *pmesh, int partition,
-                           Real stage_time);
+                           Real stage_time) override;
 
   TaskStatus ZeroRadialBins();
   TaskStatus CalculateCenterOfMass();
-  TaskStatus BuildRadialRables();
+  TaskStatus BuildRadialTables();
 
  protected:
   int nrbin_;                    // Number of radial bins in the table
-  Kokkos::View<Real *> m_local_; // Thread-local binned mass
-  Kokkos::View<Real *> m_enc_;   // Thread-local enclosed mass
+  Kokkos::View<Real *> m_local_; // Per-rank binned mass
+  Kokkos::View<Real *> m_enc_;   // Per-rank enclosed mass
 
-  bool com_update_; // If true, center of mass is updated before binning mass
-  std::array<Real, 3> com_coords_; // Center of mass coordinates
+  bool com_update_;            // If true, center of mass is updated before binning mass
+  std::array<Real, 3> center_; // Expansion center
 
   AllReduce<std::vector<Real>> reduce_mass_; // Reduced mass
 };

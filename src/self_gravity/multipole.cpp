@@ -42,14 +42,19 @@ MultipoleSolver::MultipoleSolver(ParameterInput *pin, StateDescriptor *pkg) {
   // Where to apply center-of-mass correction
   std::string center =
       pin->GetOrAddString(block_name, "center", "com", {"origin", "com", "fixed"},
-                          "Location of the center of mass");
-  this->com_coords_ = {0.0, 0.0, 0.0};
-  this->com_update_ = (center == "com"); // Only com mode needs update
+                          "Expansion center: origin, center of mass, or fixed point");
+  center_ = {0.0, 0.0, 0.0};
+  com_update_ = (center == "com"); // Only com mode needs update
   if (center == "fixed") {
-    this->com_coords_[0] = pin->GetReal(block_name, "com_x1");
-    this->com_coords_[1] = pin->GetReal(block_name, "com_x2");
-    this->com_coords_[2] = pin->GetReal(block_name, "com_x3");
+    center_[0] = pin->GetReal(block_name, "center_x1");
+    center_[1] = pin->GetReal(block_name, "center_x2");
+    center_[2] = pin->GetReal(block_name, "center_x3");
   }
+
+  // Per-rank bin buffers, shared by all partitions on the rank
+  m_local_ = Kokkos::View<Real *>("m_local", nrbin_);
+  m_enc_ = Kokkos::View<Real *>("m_enc", nrbin_ + 1);
+  reduce_mass_.val.resize(nrbin_, 0.0);
 }
 
 namespace {
