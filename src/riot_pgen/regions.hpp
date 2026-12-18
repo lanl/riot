@@ -494,8 +494,7 @@ struct TreeCell {
         c.fill_leaf_corners(new_corners, all_corners, flatten);
       }
     }
-    // integrate() needs the root volume even when nlev_min pre-refined the cell.
-    if ((level == 0 || child.empty()) && corner.empty()) {
+    if (child.size() == 0 && corner.size() == 0) {
       auto [k, j, i] = cell;
       corner.push_back(flatten(k, j, i));
       auto isnew = all_corners.insert(corner.back());

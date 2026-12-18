@@ -204,7 +204,7 @@ def analyze():
     ti_ana = CubicSpline(t_ana_raw, ti_ana_raw)
 
     # Load dumps
-    dumps = sorted(glob("build/src/ei_relax*.phdf"))
+    dumps = sorted(glob("build/src/ei_relax.out*.phdf"))
     err = 0.0
     for dump in dumps:
         d = phdf.phdf(dump)
