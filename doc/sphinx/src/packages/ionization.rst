@@ -54,7 +54,7 @@ Alternatively the package can instead advance a conserved electron *entropy* den
 
      \frac{\partial s_e}{\partial t} + \nabla\!\cdot\!\left(s_e\vec{v}\right) = 0 ,
 
-converting between :math:`s_e` and :math:`u_e` as needed. The choice is controlled by ``advect_electron_entropy``. The material energies exclude the electrons, so the materials give up the change of :math:`u_e` that the entropy sets beyond its flux update, in proportion to their mass, so that the total energy is conserved.
+converting between :math:`s_e` and :math:`u_e` as needed. The choice is controlled by ``advect_electron_entropy``. The material energies exclude the electrons, so the materials give up the change of :math:`u_e` that the entropy sets beyond its flux update, in proportion to their mass, so that the total energy is conserved. Joule heating adds the matching entropy :math:`\Gamma_e\rho^{1-\gamma_e}\,\delta u_e` at fixed density. The laser and thermonuclear burn do not yet support entropy advection.
 
 Electron–Ion Energy Exchange
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~

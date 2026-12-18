@@ -319,7 +319,7 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
   laser->EstimateTimestepMesh = EstimateTimestepMesh;
 
   // The absorbed energy heats the electrons, and the energy deposited at the critical
-  // density heats the ions. Both are shared among the E_m from the step-start state.
+  // density heats the ions, shared among the E_m by ion heat capacity.
   laser->RegisterMeshDataSubset(
       "dudt", RiotUtils::MakePackageDudtRequirements(
                   {cell_variables::cell_averaged::mat::total_material_energy::name(),

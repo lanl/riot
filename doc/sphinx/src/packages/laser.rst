@@ -11,7 +11,8 @@ inverse-bremsstrahlung absorption; the absorbed energy is deposited
 into the electron internal energy. Because the absorption and
 refraction depend on the electron density, temperature, and mean
 ionization, the package *requires the ionization package*
-(Chapter :ref:`chap:ionization`) to be active.
+(Chapter :ref:`chap:ionization`) to be active. It does not yet support
+``ionization/advect_electron_entropy``.
 
 .. note::
 

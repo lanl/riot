@@ -134,6 +134,17 @@ Packages_t RiotDriver::ProcessPackages(std::unique_ptr<ParameterInput> &pin) {
   if (do_gravity) PARTHENON_REQUIRE(do_hydro, "Gravity config. requires hydro.")
   if (do_ionization) PARTHENON_REQUIRE(do_hydro, "Ionization requires hydro.");
   if (do_lasers) PARTHENON_REQUIRE(do_ionization, "Lasers requires ionization.");
+  if (do_lasers)
+    PARTHENON_REQUIRE(
+        !pin->GetOrAddBoolean("ionization", "advect_electron_entropy", false),
+        "Lasers with ionization/advect_electron_entropy are not yet supported.");
+  if (do_tn && do_ionization)
+    PARTHENON_REQUIRE(
+        !pin->GetOrAddBoolean("ionization", "advect_electron_entropy", false),
+        "TN with ionization/advect_electron_entropy is not yet supported.");
+  if (do_mix)
+    PARTHENON_REQUIRE(!do_ionization,
+                      "Ionization with the BHR mix model is not yet supported.");
   if (do_prescribed_sources)
     PARTHENON_REQUIRE(do_hydro, "Prescribed sources requires hydro.");
   const bool do_mhd =

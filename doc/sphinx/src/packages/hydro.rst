@@ -156,9 +156,10 @@ The settings ``closure/pressure`` and ``closure/thermal`` each accept
 * If both settings are at equilibrium, the closure sums the
   material energies, solves PTE directly and assigns the equilibrium
   energies to the surviving materials. Other combinations use the
-  coupled relaxation solver and require single-phase materials.
-* With instantaneous thermal equilibrium, radiation uses a single
-  temperature for the implicit solve. With ionization it couples to
+  coupled relaxation solver, which also handles multiphase materials.
+* With instantaneous thermal equilibrium and the ``stage`` schedule,
+  radiation uses a single temperature for the implicit solve; otherwise it
+  couples to each material's temperature. With ionization it couples to
   the electron temperature.
 
 After each operator-split fluid update, and after initialization,
