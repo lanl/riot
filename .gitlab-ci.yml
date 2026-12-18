@@ -211,7 +211,7 @@ regression_darwin-v100:
     - cd ${CI_PROJECT_DIR}
     - python3.11 -m venv gpu_venv
     - source gpu_venv/bin/activate
-    - pip install h5py numpy
+    - pip install h5py numpy scipy
     - export INSTALL_PREFIX=$(python -c 'import sys; print(sys.prefix)')
     - cd $CI_PROJECT_DIR/tst
     - python3.11 run_tests.py
@@ -268,7 +268,7 @@ unit_darwin-v100:
     - cd ${CI_PROJECT_DIR}
     - python3.11 -m venv gpu_venv
     - source gpu_venv/bin/activate
-    - pip install h5py numpy
+    - pip install h5py numpy scipy
     - mkdir -p build && cd build
     - cmake -DRIOT_ENABLE_UNIT_TESTS=ON -DPLUGINS_DIR=${PLUGINS_REPO_DIR} -DRIOT_ENABLE_CUDA=ON -DKokkos_ARCH_VOLTA70=ON -DCMAKE_CXX_COMPILER=$CI_PROJECT_DIR/external/parthenon/external/Kokkos/bin/nvcc_wrapper -DCMAKE_CXX_COMPILER_LAUNCHER=$CCACHE_BIN -DCMAKE_C_COMPILER_LAUNCHER=$CCACHE_BIN ..
     - make -j32
