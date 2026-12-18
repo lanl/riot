@@ -1,0 +1,641 @@
+
+
+<!DOCTYPE html>
+<html class="writer-html5" lang="en" data-content_root="../">
+<head>
+  <meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" />
+
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Rshow PHDF plot viewer &mdash; riot  documentation</title>
+      <link rel="stylesheet" type="text/css" href="../_static/pygments.css?v=b86133f3" />
+      <link rel="stylesheet" type="text/css" href="../_static/css/theme.css?v=9edc463e" />
+      <link rel="stylesheet" type="text/css" href="../_static/table-wrap.css?v=9e914635" />
+
+  
+      <script src="../_static/jquery.js?v=5d32c60e"></script>
+      <script src="../_static/_sphinx_javascript_frameworks_compat.js?v=2cd50e6c"></script>
+      <script src="../_static/documentation_options.js?v=5929fcd5"></script>
+      <script src="../_static/doctools.js?v=9bcbadda"></script>
+      <script src="../_static/sphinx_highlight.js?v=dc90522c"></script>
+    <script src="../_static/js/theme.js"></script>
+    <link rel="index" title="Index" href="../genindex.html" />
+    <link rel="search" title="Search" href="../search.html" />
+    <link rel="prev" title="Contributing" href="contributing.html" /> 
+</head>
+
+<body class="wy-body-for-nav"> 
+  <div class="wy-grid-for-nav">
+    <nav data-toggle="wy-nav-shift" class="wy-nav-side">
+      <div class="wy-side-scroll">
+        <div class="wy-side-nav-search" >
+
+          
+          
+          <a href="../index.html" class="icon icon-home">
+            riot
+          </a>
+<div role="search">
+  <form id="rtd-search-form" class="wy-form" action="../search.html" method="get">
+    <input type="text" name="q" placeholder="Search docs" aria-label="Search docs" />
+    <input type="hidden" name="check_keywords" value="yes" />
+    <input type="hidden" name="area" value="default" />
+  </form>
+</div>
+        </div><div class="wy-menu wy-menu-vertical" data-spy="affix" role="navigation" aria-label="Navigation menu">
+              <p class="caption" role="heading"><span class="caption-text">Contents:</span></p>
+<ul class="current">
+<li class="toctree-l1"><a class="reference internal" href="building.html">Building <code class="docutils literal notranslate"><span class="pre">riot</span></code></a></li>
+<li class="toctree-l1"><a class="reference internal" href="packages/materials.html">Materials and Equations of State</a></li>
+<li class="toctree-l1"><a class="reference internal" href="packages/hydro.html">Hydrodynamics</a></li>
+<li class="toctree-l1"><a class="reference internal" href="packages/mhd.html">Magnetohydrodynamics</a></li>
+<li class="toctree-l1"><a class="reference internal" href="packages/strength.html">Material Strength</a></li>
+<li class="toctree-l1"><a class="reference internal" href="packages/ionization.html">Ionization</a></li>
+<li class="toctree-l1"><a class="reference internal" href="packages/laser.html">Laser Ray Tracing</a></li>
+<li class="toctree-l1"><a class="reference internal" href="packages/levelsets.html">Level Sets</a></li>
+<li class="toctree-l1"><a class="reference internal" href="packages/scalars.html">Passive Scalars</a></li>
+<li class="toctree-l1"><a class="reference internal" href="packages/gravity.html">Gravity</a></li>
+<li class="toctree-l1"><a class="reference internal" href="packages/prescribed_sources.html">Prescribed Sources</a></li>
+<li class="toctree-l1"><a class="reference internal" href="packages/tracers.html">Tracer Particles</a></li>
+<li class="toctree-l1"><a class="reference internal" href="packages/mix.html">Turbulent Mixing (BHR)</a></li>
+<li class="toctree-l1"><a class="reference internal" href="packages/radiation_transport.html">Radiation Transport</a></li>
+<li class="toctree-l1"><a class="reference internal" href="packages/radiation_diffusion.html">Radiation Diffusion (P1)</a></li>
+<li class="toctree-l1"><a class="reference internal" href="packages/tnburn.html">Thermonuclear Burn</a></li>
+<li class="toctree-l1"><a class="reference internal" href="packages/sparse_physics.html">Sparse Physics</a></li>
+<li class="toctree-l1"><a class="reference internal" href="packages/regions.html">Regions</a></li>
+<li class="toctree-l1"><a class="reference internal" href="packages/python_interface.html">The Python Interface</a></li>
+<li class="toctree-l1"><a class="reference internal" href="packages/diagnostics.html">Diagnostics</a></li>
+<li class="toctree-l1"><a class="reference internal" href="packages/visualization.html">Visualization</a></li>
+<li class="toctree-l1"><a class="reference internal" href="programmer_guide.html">Developer’s guide</a></li>
+<li class="toctree-l1"><a class="reference internal" href="contributing.html">Contributing</a></li>
+<li class="toctree-l1 current"><a class="current reference internal" href="#">Rshow PHDF plot viewer</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="#requirements">Requirements</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#front-ends">Front ends</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#running-the-viewer">Running the viewer</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#basic-plotting">Basic plotting</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#three-dimensional-slices">Three-dimensional slices</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#two-dimensional-lineouts">Two-dimensional lineouts</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#reflection-across-domain-boundaries">Reflection across domain boundaries</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#run-comparison">Run comparison</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#plot-controls">Plot controls</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#multiple-panels">Multiple panels</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#playback-and-movie-export">Playback and movie export</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#preferences">Preferences</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#embedding-in-another-application">Embedding in another application</a></li>
+</ul>
+</li>
+</ul>
+
+        </div>
+      </div>
+    </nav>
+
+    <section data-toggle="wy-nav-shift" class="wy-nav-content-wrap"><nav class="wy-nav-top" aria-label="Mobile navigation menu" >
+          <i data-toggle="wy-nav-top" class="fa fa-bars"></i>
+          <a href="../index.html">riot</a>
+      </nav>
+
+      <div class="wy-nav-content">
+        <div class="rst-content">
+          <div role="navigation" aria-label="Page navigation">
+  <ul class="wy-breadcrumbs">
+      <li><a href="../index.html" class="icon icon-home" aria-label="Home"></a></li>
+      <li class="breadcrumb-item active">Rshow PHDF plot viewer</li>
+      <li class="wy-breadcrumbs-aside">
+            <a href="../_sources/src/rshow.rst.txt" rel="nofollow"> View page source</a>
+      </li>
+  </ul>
+  <hr/>
+</div>
+          <div role="main" class="document" itemscope="itemscope" itemtype="http://schema.org/Article">
+           <div itemprop="articleBody">
+             
+  <section id="rshow-phdf-plot-viewer">
+<h1>Rshow PHDF plot viewer<a class="headerlink" href="#rshow-phdf-plot-viewer" title="Link to this heading"></a></h1>
+<p><code class="docutils literal notranslate"><span class="pre">rshow.py</span></code> is an interactive viewer for one-, two-, and three-dimensional
+Parthenon PHDF output. It supports multiple plot panels, dump playback,
+side-by-side run comparison, publication-quality figure output, and MP4 or GIF
+movie export. Three-dimensional output can be viewed as a selected planar
+slice or as one or more physical slices in an interactive three-dimensional
+scene.</p>
+<section id="requirements">
+<h2>Requirements<a class="headerlink" href="#requirements" title="Link to this heading"></a></h2>
+<p>The viewer requires Python, NumPy, Matplotlib, h5py, and the Parthenon <code class="docutils literal notranslate"><span class="pre">phdf</span></code>
+reader. The reader must be importable as either <code class="docutils literal notranslate"><span class="pre">phdf</span></code> or
+<code class="docutils literal notranslate"><span class="pre">parthenon_tools.phdf</span></code>. In addition, one GUI toolkit is needed:</p>
+<ul class="simple">
+<li><p><strong>Qt front end</strong> (preferred): PySide6, installed with
+<code class="docutils literal notranslate"><span class="pre">python</span> <span class="pre">-m</span> <span class="pre">pip</span> <span class="pre">install</span> <span class="pre">PySide6</span></code>.</p></li>
+<li><p><strong>Tk front end</strong>: Python built with Tkinter support.</p></li>
+</ul>
+<p>MP4 export additionally requires <code class="docutils literal notranslate"><span class="pre">ffmpeg</span></code>. On macOS it can be installed
+with:</p>
+<div class="highlight-default notranslate"><div class="highlight"><pre><span></span><span class="n">brew</span> <span class="n">install</span> <span class="n">ffmpeg</span>
+</pre></div>
+</div>
+<p>GIF export requires Pillow:</p>
+<div class="highlight-default notranslate"><div class="highlight"><pre><span></span><span class="n">python</span> <span class="o">-</span><span class="n">m</span> <span class="n">pip</span> <span class="n">install</span> <span class="n">pillow</span>
+</pre></div>
+</div>
+</section>
+<section id="front-ends">
+<h2>Front ends<a class="headerlink" href="#front-ends" title="Link to this heading"></a></h2>
+<p>rshow has two front ends over the same toolkit-independent <code class="docutils literal notranslate"><span class="pre">rshowlib</span></code> core:
+a Qt front end (<code class="docutils literal notranslate"><span class="pre">rshowlib.qt_app</span></code>) and a Tk front end (<code class="docutils literal notranslate"><span class="pre">rshowlib.tk_app</span></code>).
+Both provide the same features, described below, with the same control names.
+The two front ends also share one preferences file (see
+<a class="reference internal" href="#rshow-preferences"><span class="std std-ref">Preferences</span></a>), so a theme or colormap chosen in one is used by the
+other.</p>
+<p>By default (<code class="docutils literal notranslate"><span class="pre">auto</span></code>) <code class="docutils literal notranslate"><span class="pre">rshow.py</span></code> uses Qt when PySide6 can be imported and
+otherwise Tk. Select one explicitly with:</p>
+<div class="highlight-default notranslate"><div class="highlight"><pre><span></span><span class="n">python</span> <span class="n">path</span><span class="o">/</span><span class="n">to</span><span class="o">/</span><span class="n">rshow</span><span class="o">.</span><span class="n">py</span> <span class="o">--</span><span class="n">gui</span> <span class="n">qt</span> <span class="n">problem</span><span class="o">.</span><span class="n">out0</span><span class="mf">.00000</span><span class="o">.</span><span class="n">phdf</span>
+<span class="n">python</span> <span class="n">path</span><span class="o">/</span><span class="n">to</span><span class="o">/</span><span class="n">rshow</span><span class="o">.</span><span class="n">py</span> <span class="o">--</span><span class="n">gui</span> <span class="n">tk</span> <span class="n">problem</span><span class="o">.</span><span class="n">out0</span><span class="mf">.00000</span><span class="o">.</span><span class="n">phdf</span>
+</pre></div>
+</div>
+<p><code class="docutils literal notranslate"><span class="pre">--qt</span></code> and <code class="docutils literal notranslate"><span class="pre">--tk</span></code> are shorthand for <code class="docutils literal notranslate"><span class="pre">--gui</span> <span class="pre">qt</span></code> and <code class="docutils literal notranslate"><span class="pre">--gui</span> <span class="pre">tk</span></code>. The
+<code class="docutils literal notranslate"><span class="pre">RSHOW_GUI</span></code> environment variable (<code class="docutils literal notranslate"><span class="pre">qt</span></code>, <code class="docutils literal notranslate"><span class="pre">tk</span></code>, or <code class="docutils literal notranslate"><span class="pre">auto</span></code>) sets the
+default. If the requested front end cannot be imported because PySide6 or
+Tkinter is missing, rshow falls back to the other one and prints a note to
+standard error; it exits with an error only when neither is available. The
+fallback applies to import failures only. A front end that imports but then
+fails at run time is not replaced.</p>
+<p><code class="docutils literal notranslate"><span class="pre">rshow.py</span></code> runs with the Python interpreter that you use to start it. To use
+a different interpreter, run that interpreter on <code class="docutils literal notranslate"><span class="pre">rshow.py</span></code> directly. A
+common cause of an unexpected Tk fallback is that this interpreter does not
+have PySide6.</p>
+</section>
+<section id="running-the-viewer">
+<h2>Running the viewer<a class="headerlink" href="#running-the-viewer" title="Link to this heading"></a></h2>
+<p>Start with an empty viewer:</p>
+<div class="highlight-default notranslate"><div class="highlight"><pre><span></span><span class="n">python</span> <span class="n">path</span><span class="o">/</span><span class="n">to</span><span class="o">/</span><span class="n">rshow</span><span class="o">.</span><span class="n">py</span>
+</pre></div>
+</div>
+<p>or open a particular dump immediately:</p>
+<div class="highlight-default notranslate"><div class="highlight"><pre><span></span><span class="n">python</span> <span class="n">path</span><span class="o">/</span><span class="n">to</span><span class="o">/</span><span class="n">rshow</span><span class="o">.</span><span class="n">py</span> <span class="n">path</span><span class="o">/</span><span class="n">to</span><span class="o">/</span><span class="n">problem</span><span class="o">.</span><span class="n">out0</span><span class="mf">.00000</span><span class="o">.</span><span class="n">phdf</span>
+</pre></div>
+</div>
+<p>Pass a second dump to start with two runs in comparison mode:</p>
+<div class="highlight-default notranslate"><div class="highlight"><pre><span></span><span class="n">python</span> <span class="n">path</span><span class="o">/</span><span class="n">to</span><span class="o">/</span><span class="n">rshow</span><span class="o">.</span><span class="n">py</span> <span class="n">path</span><span class="o">/</span><span class="n">to</span><span class="o">/</span><span class="n">runA</span><span class="o">.</span><span class="n">out0</span><span class="mf">.00000</span><span class="o">.</span><span class="n">phdf</span> <span class="n">path</span><span class="o">/</span><span class="n">to</span><span class="o">/</span><span class="n">runB</span><span class="o">.</span><span class="n">out0</span><span class="mf">.00000</span><span class="o">.</span><span class="n">phdf</span>
+</pre></div>
+</div>
+<p>Both front ends open an empty window when no dump is given; load one with
+<strong>Open dump…</strong>.</p>
+<p>Opening a dump also discovers frames from the same Parthenon output series in
+the directory. They become available in the <strong>Dump</strong> selector, through <strong>Previous</strong>
+and <strong>Next</strong>, and for playback and movie export. Other output streams in the
+same directory are excluded.</p>
+</section>
+<section id="basic-plotting">
+<h2>Basic plotting<a class="headerlink" href="#basic-plotting" title="Link to this heading"></a></h2>
+<ol class="arabic simple">
+<li><p>Select <strong>Open dump…</strong> and choose a PHDF file.</p></li>
+<li><p>Choose a field from <strong>Variable</strong>.</p></li>
+<li><p>If the field has non-spatial dimensions, enter one comma-separated integer
+per dimension in <strong>Selector indices</strong>. For example, an indexed vector or
+material field may require a component or material index. Spatial slicing
+of a three-dimensional mesh is controlled separately with <strong>Plane</strong> and the
+physical slice position. The field shape and number of selectable axes are
+displayed above the entry.</p></li>
+<li><p>Adjust the limits or plotting options, then select <strong>Plot</strong>.</p></li>
+</ol>
+<p>The viewer detects the mesh dimensionality. A one-dimensional mesh is drawn
+as a line plot, a two-dimensional mesh is drawn as a pseudocolor image, and a
+three-dimensional mesh is reduced to an <code class="docutils literal notranslate"><span class="pre">xy</span></code>, <code class="docutils literal notranslate"><span class="pre">xz</span></code>, or <code class="docutils literal notranslate"><span class="pre">yz</span></code> slice.
+Selecting a different dump or variable recalculates the ranges automatically.</p>
+</section>
+<section id="three-dimensional-slices">
+<h2>Three-dimensional slices<a class="headerlink" href="#three-dimensional-slices" title="Link to this heading"></a></h2>
+<p>For a three-dimensional dump, use <strong>Plane</strong> to select <code class="docutils literal notranslate"><span class="pre">xy</span></code>, <code class="docutils literal notranslate"><span class="pre">xz</span></code>, or
+<code class="docutils literal notranslate"><span class="pre">yz</span></code>. Move the slider, enter a physical coordinate, or use <strong>- cell</strong> and
+<strong>+ cell</strong> to move through the normal direction. <strong>Swap displayed axes</strong>
+reverses the horizontal and vertical axes without changing the slice plane.</p>
+<p>Only blocks intersected by the selected plane are read from a cell-centered
+PHDF field. Slices on AMR block boundaries select one side consistently, so
+cells are not duplicated. Slice and domain bounds are derived from coordinate
+edges, so the displayed extent includes the full cells rather than stopping at
+their centers.</p>
+<p>Every opened three-dimensional dump starts with its current slice stored in
+the slice list. <strong>Add</strong>, <strong>Update</strong>, and <strong>Remove</strong> manage this collection
+whether or not three-dimensional rendering is enabled. Changing the plane,
+position, or displayed-axis order updates the selected list entry. In normal
+two-dimensional slice mode, click any stored slice to make it the active slice
+and redraw the plot.</p>
+<p>Enable <strong>Render slices in interactive 3-D</strong> to place every stored slice at its
+physical position inside one three-dimensional axes. The scene uses simple
+two-sided lighting to distinguish differently oriented planes. <strong>Block
+outlines</strong> draws antialiased block boundaries with depth ordering, so opaque
+slices hide boundaries behind them.</p>
+<p>The three-dimensional mouse and toolbar controls are:</p>
+<ul class="simple">
+<li><p>Drag with the left mouse button to rotate.</p></li>
+<li><p>Drag with the middle mouse button to pan.</p></li>
+<li><p>Drag with the right mouse button, or use the mouse wheel or trackpad, to
+zoom.</p></li>
+<li><p>Use the toolbar’s rectangle tool to zoom to a screen-space region. Because a
+two-dimensional rectangle has no depth information, rshow preserves the
+depths required to keep the stored slice planes visible.</p></li>
+<li><p>Use <strong>Home</strong> to restore the original view; <strong>Back</strong> and <strong>Forward</strong> traverse
+the interaction history.</p></li>
+</ul>
+<p>Each stored slice has an <strong>Opacity</strong> from 0 to 1, applied by <strong>Add</strong> and
+<strong>Update</strong>. <strong>Reset 3-D view</strong> restores the default camera for the scene.</p>
+<p>Camera orientation and limits are retained while stepping through the same
+output series. A genuinely new result resets automatic camera limits.</p>
+</section>
+<section id="two-dimensional-lineouts">
+<h2>Two-dimensional lineouts<a class="headerlink" href="#two-dimensional-lineouts" title="Link to this heading"></a></h2>
+<p>For a two-dimensional dump, enable <strong>Plot 1-D lineout instead of image</strong> in the
+<strong>2-D lineout</strong> group to plot a one-dimensional cut through the data for the
+selected panel (other panels can stay images, so one figure can mix both), in the
+same way a plane is chosen from a three-dimensional dump. <strong>Direction</strong> selects
+the axis the line runs along (<strong>Along x</strong> holds <code class="docutils literal notranslate"><span class="pre">y</span></code> fixed; <strong>Along y</strong> holds
+<code class="docutils literal notranslate"><span class="pre">x</span></code> fixed). Move the slider, enter a physical coordinate, or use <strong>- cell</strong>
+and <strong>+ cell</strong> to position the line. A position on the shared edge of two mesh
+blocks selects one side consistently, so cells are not duplicated.</p>
+<p>The lineout is drawn with the one-dimensional plot machinery, so log scale,
+<strong>Fast AMR rendering</strong>, block outlines, multiple panels, run comparison, still
+images, and movie export all work. The plotted position appears in the title.
+The panel’s <strong>Plot limits</strong> apply to the line (<code class="docutils literal notranslate"><span class="pre">x</span> <span class="pre">min</span></code>/<code class="docutils literal notranslate"><span class="pre">x</span> <span class="pre">max</span></code> to the coordinate and
+<code class="docutils literal notranslate"><span class="pre">y</span> <span class="pre">min</span></code>/<code class="docutils literal notranslate"><span class="pre">y</span> <span class="pre">max</span></code> to the plotted value). Playback keeps the lineout position
+and direction while stepping through a series.</p>
+</section>
+<section id="reflection-across-domain-boundaries">
+<h2>Reflection across domain boundaries<a class="headerlink" href="#reflection-across-domain-boundaries" title="Link to this heading"></a></h2>
+<p>The <strong>Reflect across domain boundary</strong> group mirrors a two-dimensional plot
+across the <code class="docutils literal notranslate"><span class="pre">x</span> <span class="pre">min</span></code>, <code class="docutils literal notranslate"><span class="pre">x</span> <span class="pre">max</span></code>, <code class="docutils literal notranslate"><span class="pre">y</span> <span class="pre">min</span></code>, or <code class="docutils literal notranslate"><span class="pre">y</span> <span class="pre">max</span></code> boundary of the
+domain, for example to show both sides of the <code class="docutils literal notranslate"><span class="pre">r</span> <span class="pre">=</span> <span class="pre">0</span></code> axis of an <code class="docutils literal notranslate"><span class="pre">(r,</span> <span class="pre">z)</span></code>
+cylindrical run. Select more than one boundary to build up a larger picture;
+reflecting across one x and one y boundary also fills the diagonal quadrant.
+Mirrored copies reuse the original data and meshes, so fast rendering, block
+outlines, colorbars and comparison work as usual, and <strong>Auto ranges</strong> widen the
+limits to include the mirrored region. In lineout mode a boundary along the
+line direction extends the line across the boundary; a boundary on the held
+axis has no effect.</p>
+<p>Reflection mirrors scalar values only. Vector components that change sign
+across the boundary (such as a radial velocity) are drawn with the original
+sign. Reflection is available for two-dimensional dumps.</p>
+</section>
+<section id="run-comparison">
+<h2>Run comparison<a class="headerlink" href="#run-comparison" title="Link to this heading"></a></h2>
+<p>Use <strong>Open run B…</strong> to add run B. For one-dimensional dumps (and
+one-dimensional lineouts of two-dimensional dumps) run B’s line is drawn on the
+same axes as run A’s, with a legend identifying the runs and shared limits that
+fit both. For two-dimensional and three-dimensional dumps every selected
+variable is shown as an A/B panel pair with common spatial and value ranges. By default, each
+run-B frame is matched to the run-A frame nearest in simulation time. Choose
+<strong>Match by output index</strong> in the matching selector to pair frames by index
+instead. Matching tolerates different output cadences and clamps at the final
+available run-B frame. Clear <strong>Show side-by-side</strong> to hide run B and return to
+a single-run display without closing run B; check it again to restore the
+A/B panels. <strong>Clear</strong> closes run B.</p>
+<p>Run comparison applies during playback, still-image saving, and movie export.</p>
+<p>Run B must have the same dimensionality as run A and contain the variables being
+plotted; otherwise it is rejected with an explanatory message. If you later open a
+different result as run A that no longer matches run B (for example moving from a
+two-dimensional to a one-dimensional dump), run B is closed automatically and the
+status line says so, instead of the open failing.</p>
+</section>
+<section id="plot-controls">
+<h2>Plot controls<a class="headerlink" href="#plot-controls" title="Link to this heading"></a></h2>
+<p><code class="docutils literal notranslate"><span class="pre">Color</span> <span class="pre">min</span></code> and <code class="docutils literal notranslate"><span class="pre">Color</span> <span class="pre">max</span></code> set the color limits for a two-dimensional
+plot or three-dimensional slice. Equal limits and constant-valued fields are
+expanded automatically. <strong>Lock value scale across dumps</strong> captures the
+current automatic range for every displayed variable and keeps it fixed while
+stepping, playing, comparing, or exporting frames.
+For one-dimensional plots, <code class="docutils literal notranslate"><span class="pre">y</span> <span class="pre">min</span></code> and <code class="docutils literal notranslate"><span class="pre">y</span> <span class="pre">max</span></code> set the vertical limits.
+Blank limit fields use automatically determined values.</p>
+<p><strong>Log scale</strong> applies logarithmic color normalization in two dimensions and a
+logarithmic y-axis in one dimension. Values at or below <strong>Log floor</strong> are not
+used to determine an automatic logarithmic range.</p>
+<p><strong>Colormap</strong> accepts any registered Matplotlib colormap name, including the
+<code class="docutils literal notranslate"><span class="pre">cmasher</span></code> maps when that package is installed. Type a name or choose one from
+the list. <strong>Reverse colormap</strong> uses the reversed variant of the selected map.
+<strong>Theme</strong> selects the dark or classic light plot appearance. <strong>Y-axis label</strong>
+(in the selected-panel settings) overrides that panel’s label; leave it blank
+for the automatic label.</p>
+<p><strong>Text rendering</strong> selects how plot text is typeset, for publication-quality
+figures:</p>
+<ul class="simple">
+<li><p><strong>Standard</strong> uses the theme’s own fonts.</p></li>
+<li><p><strong>Computer Modern (TeX-style)</strong> uses the Computer Modern fonts and math that
+ship with Matplotlib, so figures look like TeX output with no TeX
+installation and no speed penalty. Titles and axis labels use the regular
+(not bold) weight, because Matplotlib’s Computer Modern has no bold face.</p></li>
+<li><p><strong>LaTeX</strong> typesets every string with a real TeX installation (<code class="docutils literal notranslate"><span class="pre">text.usetex</span></code>).
+It is offered only when <code class="docutils literal notranslate"><span class="pre">latex</span></code> and <code class="docutils literal notranslate"><span class="pre">dvipng</span></code> are on the <code class="docutils literal notranslate"><span class="pre">PATH</span></code>, and it is
+noticeably slower because each distinct string is run through TeX; use it for
+final figures rather than playback. If TeX turns out to be unusable the viewer
+reports why and falls back to Computer Modern.</p></li>
+</ul>
+<p>The setting applies to the display, saved figures, and movies, and is process-wide
+(it sets Matplotlib’s <code class="docutils literal notranslate"><span class="pre">text.usetex</span></code>, <code class="docutils literal notranslate"><span class="pre">mathtext.fontset</span></code> and related settings,
+as a <code class="docutils literal notranslate"><span class="pre">matplotlibrc</span></code> entry would; choosing <strong>Standard</strong> restores them). Variable
+names such as <code class="docutils literal notranslate"><span class="pre">cons_rho</span></code> are escaped automatically in LaTeX mode, while text you
+type into <strong>Y-axis label</strong> is passed through unchanged, so you can write
+<code class="docutils literal notranslate"><span class="pre">$T$</span> <span class="pre">[K]</span></code> or <code class="docutils literal notranslate"><span class="pre">$\rho$</span> <span class="pre">[g\,cm$^{-3}$]</span></code>.</p>
+<p>Plot titles are kept to a minimum. The dump name and time, the slice or lineout
+position, and (during a comparison) both run names and times appear in an
+information line above the plot instead; panels of a comparison are headed only
+<code class="docutils literal notranslate"><span class="pre">Run</span> <span class="pre">A</span></code> and <code class="docutils literal notranslate"><span class="pre">Run</span> <span class="pre">B</span></code> (and one-dimensional overlays use a <code class="docutils literal notranslate"><span class="pre">Run</span> <span class="pre">A</span></code>/<code class="docutils literal notranslate"><span class="pre">Run</span> <span class="pre">B</span></code>
+legend). Turn on <strong>Show info in figure title</strong> to also put that description in
+the figure itself, which is useful for saved figures and for movies where the time
+should be visible in every frame.</p>
+<p>Text never overlaps another panel’s text or plots, and never runs off the canvas.
+After the layout is set, titles, axis labels, tick labels, offset texts, colorbar labels
+and the figure title are measured against each other, against every other panel’s plot
+area (and its colorbar), and against the edges of the figure. Any text that would collide
+is shrunk, by the same factor for every panel so the type stays consistent, until it fits.
+The panels themselves keep their size. In the rare case that tick or axis labels still
+collide once everything is at its minimum size, the colliding labels are omitted.</p>
+<p><strong>Block outlines</strong> draws the boundary of each mesh block in two-dimensional
+plots and on three-dimensional slice planes. <strong>Equal aspect</strong> uses equal
+physical scaling in the displayed axes. <strong>Auto-scale plot styling</strong> adjusts
+fonts, tick marks, axes frames, and line widths as the window is resized. The
+<strong>Base font size</strong> controls the reference size. <strong>Font scale</strong> multiplies every
+plot font (title, axis labels, tick labels, colorbar text, and the tick lengths
+derived from them) by a percentage from 25% to 400%, starting at 100%. It
+stacks with automatic scaling, so the plot keeps responding to window size
+while you make all text larger or smaller.</p>
+<p><strong>Fast AMR rendering</strong> composites visible AMR blocks into one image per panel.
+The image is regenerated at the current screen or output resolution after
+zooming, resizing, or saving. Disable it when individual Matplotlib mesh
+artists are required.</p>
+<p>Use <strong>Auto ranges</strong> to restore data and cell-edge coordinate limits. <strong>Save
+figure…</strong> writes PDF, SVG, PNG, MP4, or GIF; PDF and SVG are preferable for
+publication figures.</p>
+</section>
+<section id="multiple-panels">
+<h2>Multiple panels<a class="headerlink" href="#multiple-panels" title="Link to this heading"></a></h2>
+<p>The <strong>Panels</strong> list shows every panel, including the default one, each with a
+<strong>Hide</strong> checkbox that removes its plot from the figure without deleting the
+panel. Use <strong>Add…</strong> to add a panel for another variable and its selector
+indices (it starts with a copy of the selected panel’s settings) and <strong>Remove</strong>
+to delete the selected panel; at least one panel always remains. Panels work
+for both line and pseudocolor plots.</p>
+<p>Controls are split into two sections:</p>
+<ul class="simple">
+<li><p><strong>Selected panel</strong> holds everything that belongs to one panel: its variable
+and selector indices, colormap and reversal, log scale, block outlines, equal
+aspect, 2-D lineout and reflection, plot limits, Y-axis label, and <strong>Auto
+ranges</strong>. Choose a panel in the list to see and change its settings.
+Check <strong>Apply changes to all panels</strong> to make each change you make reach every
+panel (variables, hidden state, labels and color ranges are never copied this
+way), or press <strong>Copy to all</strong> (Qt) / <strong>Copy settings to all panels</strong> (Tk) to
+copy the selected panel’s settings to the others once.</p></li>
+<li><p><strong>Global settings (all panels)</strong> holds what is shared by the whole figure:
+theme, panel layout, base font size, font scale, text rendering, log floor,
+auto-scaled styling, fast AMR rendering, the figure title, locking the value
+scale across dumps, and the 3-D slice controls.</p></li>
+</ul>
+<p><strong>Layout</strong> can arrange panels left-to-right, top-to-bottom, or automatically.
+<strong>Auto</strong> chooses the rows-by-columns grid that gives the largest plots for the
+window and for the shape of the data: equal-aspect images use the shape of the
+domain (including any reflection or axis limits you set), so tall, narrow
+domains go side by side and wide domains are stacked; line plots, which can take
+any shape, follow the window. During a run comparison the A/B panels follow the same selector: <strong>Left-right</strong> puts all of them
+in one row, <strong>Top-bottom</strong> in one column, and <strong>Auto</strong> uses the same largest-plot rule, restricted to grids whose rows hold whole A/B pairs (a single pair
+is placed side by side or stacked).</p>
+</section>
+<section id="playback-and-movie-export">
+<h2>Playback and movie export<a class="headerlink" href="#playback-and-movie-export" title="Link to this heading"></a></h2>
+<p>Set <strong>FPS</strong> and select <strong>Play</strong> to step through every discovered frame in the
+selected output series. <strong>Loop</strong> restarts at the first dump after the last one.</p>
+<p>Select <strong>Export movie…</strong> to render all discovered dumps with the current
+variables, panels, limits, and styling. Use a filename ending in <code class="docutils literal notranslate"><span class="pre">.mp4</span></code> for
+an MP4 movie through ffmpeg, or <code class="docutils literal notranslate"><span class="pre">.gif</span></code> for an animated GIF. MP4 output uses
+even-sized, fixed-resolution H.264 frames with <code class="docutils literal notranslate"><span class="pre">yuv420p</span></code> compatibility. A
+failed export removes its partial output and includes captured ffmpeg details
+in the error message. A progress dialog with <strong>Cancel</strong> appears during export;
+cancelling removes the partial output. Choosing a <code class="docutils literal notranslate"><span class="pre">.mp4</span></code> or <code class="docutils literal notranslate"><span class="pre">.gif</span></code> filename
+in <strong>Save figure…</strong> exports a movie in the same way.</p>
+</section>
+<section id="preferences">
+<span id="rshow-preferences"></span><h2>Preferences<a class="headerlink" href="#preferences" title="Link to this heading"></a></h2>
+<p>Both front ends remember their settings between sessions in
+<code class="docutils literal notranslate"><span class="pre">~/.rshow/preferences.json</span></code>: playback FPS and looping, colormap (and
+reversal), theme, panel layout, base font size, font scale, text rendering, figure-title option, log floor,
+block outlines, equal aspect, auto-scaled styling, fast rendering, locked value
+scale, and run-comparison matching. The file is written when the viewer closes.
+Set <code class="docutils literal notranslate"><span class="pre">RSHOW_HOME</span></code> to use a different directory. A missing, unreadable, or
+corrupt file is ignored and defaults are used; an unknown stored colormap falls
+back to the default. Applications that embed the Qt widget share the same file
+unless they pass their own <code class="docutils literal notranslate"><span class="pre">settings</span></code> object, which may be a <code class="docutils literal notranslate"><span class="pre">QSettings</span></code> or
+<code class="docutils literal notranslate"><span class="pre">rshowlib.preferences.Preferences</span></code>.</p>
+</section>
+<section id="embedding-in-another-application">
+<h2>Embedding in another application<a class="headerlink" href="#embedding-in-another-application" title="Link to this heading"></a></h2>
+<p>Qt applications should embed the Qt front end rather than reimplementing it.
+<code class="docutils literal notranslate"><span class="pre">rshowlib.qt_app.ResultsViewerWidget</span></code> is a <code class="docutils literal notranslate"><span class="pre">QWidget</span></code> that provides the
+complete viewer, and <code class="docutils literal notranslate"><span class="pre">rshowlib.qt_app.main</span></code> is the standalone window used by
+<code class="docutils literal notranslate"><span class="pre">rshow.py</span></code>. Importing <code class="docutils literal notranslate"><span class="pre">rshowlib.qt_app</span></code> requires PySide6; importing
+<code class="docutils literal notranslate"><span class="pre">rshowlib</span></code> itself does not. The <code class="docutils literal notranslate"><span class="pre">qt_viewer_v1</span></code> entry in
+<code class="docutils literal notranslate"><span class="pre">RSHOW_CAPABILITIES</span></code> advertises it:</p>
+<div class="highlight-default notranslate"><div class="highlight"><pre><span></span><span class="kn">from</span><span class="w"> </span><span class="nn">rshowlib.qt_app</span><span class="w"> </span><span class="kn">import</span> <span class="n">ResultsViewerWidget</span>
+
+<span class="n">viewer</span> <span class="o">=</span> <span class="n">ResultsViewerWidget</span><span class="p">(</span><span class="n">dump_path</span><span class="p">,</span> <span class="n">parent</span><span class="o">=</span><span class="n">parent</span><span class="p">)</span>
+<span class="n">viewer</span><span class="o">.</span><span class="n">open_comparison</span><span class="p">(</span><span class="n">other_dump_path</span><span class="p">)</span>   <span class="c1"># optional</span>
+<span class="n">viewer</span><span class="o">.</span><span class="n">dump_changed</span><span class="o">.</span><span class="n">connect</span><span class="p">(</span><span class="n">on_dump_changed</span><span class="p">)</span>  <span class="c1"># signal carrying the file name</span>
+<span class="o">...</span>
+<span class="n">viewer</span><span class="o">.</span><span class="n">shutdown</span><span class="p">()</span>    <span class="c1"># on close: stops playback, saves preferences, closes files</span>
+</pre></div>
+</div>
+<p><code class="docutils literal notranslate"><span class="pre">dump_path</span></code> may be omitted to start empty, and <code class="docutils literal notranslate"><span class="pre">rshow</span></code> defaults to the
+<code class="docutils literal notranslate"><span class="pre">rshowlib</span></code> package containing the widget. Preferences are stored in <code class="docutils literal notranslate"><span class="pre">~/.rshow</span></code> under the
+<code class="docutils literal notranslate"><span class="pre">SETTINGS_PREFIX</span></code> key (<code class="docutils literal notranslate"><span class="pre">visualization</span></code>), which subclasses may override. Host
+applications that need extra behavior should subclass the widget; RiotUI, for
+example, adds an automation API in a mixin and composes it with the widget from
+the <code class="docutils literal notranslate"><span class="pre">rshowlib</span></code> that it imports. <code class="docutils literal notranslate"><span class="pre">suspend_file_access()</span></code> and
+<code class="docutils literal notranslate"><span class="pre">resume_file_access()</span></code> close and reopen the current dump so a host can let a
+simulation overwrite it, and <code class="docutils literal notranslate"><span class="pre">current_path</span></code> reports the open file.
+Because the widget is part of <code class="docutils literal notranslate"><span class="pre">rshowlib</span></code>, a host application never needs its
+own copy of the viewer.</p>
+<p>Non-Qt frontends use the toolkit-independent API below.</p>
+<p><code class="docutils literal notranslate"><span class="pre">rshowlib.RshowViewer</span></code> is the toolkit-independent state and orchestration
+API. Frontends should use it instead of reproducing the behavior of the Tk
+or Qt applications. It owns the primary and comparison sessions, field selections,
+three-dimensional slice state, comparison frame matching, persistent value
+ranges, plot request construction, and renderer handoff. Scheduling playback,
+dialogs, progress reporting, and widget synchronization remain frontend
+responsibilities.</p>
+<p>Two-dimensional lineouts and reflection are part of the same API:
+<code class="docutils literal notranslate"><span class="pre">viewer.lineout_state</span></code> (<code class="docutils literal notranslate"><span class="pre">None</span></code> unless the dump is two-dimensional),
+<code class="docutils literal notranslate"><span class="pre">viewer.set_lineout(direction,</span> <span class="pre">position)</span></code>, <code class="docutils literal notranslate"><span class="pre">viewer.step_lineout(cells)</span></code>,
+<code class="docutils literal notranslate"><span class="pre">viewer.set_render_mode(RenderMode.LINEOUT_1D)</span></code>, and
+<code class="docutils literal notranslate"><span class="pre">viewer.set_reflection(Reflection(x_min=True))</span></code>. The plot request carries
+<code class="docutils literal notranslate"><span class="pre">lineout</span></code> and <code class="docutils literal notranslate"><span class="pre">reflection</span></code> so still rendering and <code class="docutils literal notranslate"><span class="pre">export_movie</span></code> honor
+them, and <code class="docutils literal notranslate"><span class="pre">rshowlib.LineoutView</span></code> exposes the line as a one-dimensional
+dataset for custom use. They are advertised by the <code class="docutils literal notranslate"><span class="pre">lineout_v1</span></code> and
+<code class="docutils literal notranslate"><span class="pre">reflection_v1</span></code> capabilities. <code class="docutils literal notranslate"><span class="pre">set_lineout</span></code>, <code class="docutils literal notranslate"><span class="pre">set_reflection</span></code>, and
+<code class="docutils literal notranslate"><span class="pre">set_render_mode(RenderMode.LINEOUT_1D)</span></code> apply to every panel; use the
+per-panel API below to set them for one panel.</p>
+<p>Per-panel settings (capability <code class="docutils literal notranslate"><span class="pre">per_panel_settings_v1</span></code>) live in
+<code class="docutils literal notranslate"><span class="pre">rshowlib.PanelSettings</span></code>: <code class="docutils literal notranslate"><span class="pre">hidden</span></code>, <code class="docutils literal notranslate"><span class="pre">colormap</span></code> (<code class="docutils literal notranslate"><span class="pre">_r</span></code> reverses),
+<code class="docutils literal notranslate"><span class="pre">logarithmic</span></code>, <code class="docutils literal notranslate"><span class="pre">show_block_outlines</span></code>, <code class="docutils literal notranslate"><span class="pre">equal_aspect</span></code>, <code class="docutils literal notranslate"><span class="pre">as_lineout</span></code> with
+<code class="docutils literal notranslate"><span class="pre">lineout</span></code>, <code class="docutils literal notranslate"><span class="pre">reflection</span></code>, <code class="docutils literal notranslate"><span class="pre">limits</span></code> (including the color range), and
+<code class="docutils literal notranslate"><span class="pre">y_label</span></code>. <code class="docutils literal notranslate"><span class="pre">viewer.panels</span></code> returns every panel as a <code class="docutils literal notranslate"><span class="pre">PanelSpec</span></code> (selection
+and settings, primary first); <code class="docutils literal notranslate"><span class="pre">viewer.set_panels(specs)</span></code> and
+<code class="docutils literal notranslate"><span class="pre">viewer.set_panel_settings(index,</span> <span class="pre">settings)</span></code> change them,
+<code class="docutils literal notranslate"><span class="pre">viewer.lineout_state_for(spec)</span></code> gives a lineout’s position limits, and
+<code class="docutils literal notranslate"><span class="pre">viewer.suggested_ranges(selection,</span> <span class="pre">panel=index)</span></code> computes ranges for the
+panel as configured. <code class="docutils literal notranslate"><span class="pre">viewer.set_style(style)</span></code> sets the figure-wide
+<code class="docutils literal notranslate"><span class="pre">PlotStyle</span></code> without touching any panel. <code class="docutils literal notranslate"><span class="pre">PlotRequest.panels</span></code>, when set, is
+authoritative over the request-wide <code class="docutils literal notranslate"><span class="pre">limits</span></code>, <code class="docutils literal notranslate"><span class="pre">lineout</span></code>, <code class="docutils literal notranslate"><span class="pre">reflection</span></code>, and
+the per-panel fields of <code class="docutils literal notranslate"><span class="pre">style</span></code>; hidden panels are skipped by the renderer.</p>
+<p>For example:</p>
+<div class="highlight-default notranslate"><div class="highlight"><pre><span></span><span class="n">viewer</span> <span class="o">=</span> <span class="n">rshowlib</span><span class="o">.</span><span class="n">RshowViewer</span><span class="p">()</span>
+<span class="n">viewer</span><span class="o">.</span><span class="n">open</span><span class="p">(</span><span class="n">dump_path</span><span class="p">)</span>
+<span class="n">viewer</span><span class="o">.</span><span class="n">select_primary</span><span class="p">(</span><span class="s2">"cons.rho"</span><span class="p">)</span>
+<span class="n">viewer</span><span class="o">.</span><span class="n">set_slice</span><span class="p">(</span><span class="n">rshowlib</span><span class="o">.</span><span class="n">SlicePlane</span><span class="o">.</span><span class="n">XZ</span><span class="p">,</span> <span class="n">position</span><span class="o">=</span><span class="mf">0.0</span><span class="p">)</span>
+<span class="n">viewer</span><span class="o">.</span><span class="n">set_render_mode</span><span class="p">(</span><span class="n">rshowlib</span><span class="o">.</span><span class="n">RenderMode</span><span class="o">.</span><span class="n">SCENE_3D</span><span class="p">)</span>
+<span class="n">viewer</span><span class="o">.</span><span class="n">add_scene_slice</span><span class="p">(</span>
+    <span class="n">rshowlib</span><span class="o">.</span><span class="n">SliceSpec</span><span class="p">(</span><span class="n">rshowlib</span><span class="o">.</span><span class="n">SlicePlane</span><span class="o">.</span><span class="n">YZ</span><span class="p">,</span> <span class="n">position</span><span class="o">=</span><span class="mf">0.0</span><span class="p">),</span>
+    <span class="n">opacity</span><span class="o">=</span><span class="mf">0.7</span><span class="p">,</span>
+<span class="p">)</span>
+<span class="n">viewer</span><span class="o">.</span><span class="n">open_comparison</span><span class="p">(</span><span class="n">other_dump_path</span><span class="p">)</span>
+<span class="n">viewer</span><span class="o">.</span><span class="n">set_comparison_mode</span><span class="p">(</span><span class="n">rshowlib</span><span class="o">.</span><span class="n">ComparisonMode</span><span class="o">.</span><span class="n">TIME</span><span class="p">)</span>
+<span class="n">viewer</span><span class="o">.</span><span class="n">configure</span><span class="p">(</span>
+    <span class="n">style</span><span class="o">=</span><span class="n">rshowlib</span><span class="o">.</span><span class="n">PlotStyle</span><span class="p">(</span><span class="n">fast_render</span><span class="o">=</span><span class="kc">True</span><span class="p">),</span>
+    <span class="n">limits</span><span class="o">=</span><span class="n">rshowlib</span><span class="o">.</span><span class="n">AxisLimits</span><span class="p">(),</span>
+<span class="p">)</span>
+<span class="n">viewer</span><span class="o">.</span><span class="n">set_value_scale_locked</span><span class="p">(</span><span class="kc">True</span><span class="p">)</span>
+<span class="n">result</span> <span class="o">=</span> <span class="n">viewer</span><span class="o">.</span><span class="n">render</span><span class="p">(</span><span class="n">renderer</span><span class="p">,</span> <span class="n">figure</span><span class="p">,</span> <span class="p">(</span><span class="n">canvas_width</span><span class="p">,</span> <span class="n">canvas_height</span><span class="p">))</span>
+</pre></div>
+</div>
+<p>Use <code class="docutils literal notranslate"><span class="pre">viewer.slice_state</span></code> to populate and step slice controls,
+<code class="docutils literal notranslate"><span class="pre">viewer.scene_slices</span></code> to populate the stored-slice list,
+<code class="docutils literal notranslate"><span class="pre">viewer.activate_scene_slice(index)</span></code> to make a stored slice active in
+two-dimensional mode,
+<code class="docutils literal notranslate"><span class="pre">viewer.suggested_ranges()</span></code> for automatic limit controls,
+<code class="docutils literal notranslate"><span class="pre">viewer.next_path(loop=True)</span></code> from a frontend timer, and
+<code class="docutils literal notranslate"><span class="pre">viewer.comparison_paths_for(viewer.dump_info.neighboring_dumps)</span></code> when
+calling <code class="docutils literal notranslate"><span class="pre">rshowlib.export_movie</span></code>. <code class="docutils literal notranslate"><span class="pre">viewer.session</span></code> and
+<code class="docutils literal notranslate"><span class="pre">viewer.comparison_session</span></code> remain available for incremental migration of
+existing integrations that already use <code class="docutils literal notranslate"><span class="pre">RshowSession</span></code>.</p>
+<p>For a three-dimensional dataset, <code class="docutils literal notranslate"><span class="pre">viewer.open()</span></code> guarantees that
+<code class="docutils literal notranslate"><span class="pre">viewer.scene_slices</span></code> contains at least the normalized default slice, even
+when the current render mode is <code class="docutils literal notranslate"><span class="pre">SLICE_2D</span></code>. <code class="docutils literal notranslate"><span class="pre">viewer.add_scene_slice()</span></code>,
+<code class="docutils literal notranslate"><span class="pre">viewer.update_scene_slice()</span></code>, and <code class="docutils literal notranslate"><span class="pre">viewer.remove_scene_slice()</span></code> manage the
+stored collection independently of the active render mode.</p>
+<p><code class="docutils literal notranslate"><span class="pre">viewer.scene_slices</span></code> and <code class="docutils literal notranslate"><span class="pre">viewer.camera</span></code> expose serializable,
+frontend-neutral three-dimensional scene state. A frontend updates the camera
+from its canvas interaction callbacks with <code class="docutils literal notranslate"><span class="pre">viewer.set_camera()</span></code>; the same
+state is consumed by still rendering and movie export. Frontends using
+Matplotlib can call <code class="docutils literal notranslate"><span class="pre">RshowRenderer.zoom_3d_axis()</span></code> for wheel gestures and
+<code class="docutils literal notranslate"><span class="pre">RshowRenderer.zoom_3d_axis_to_rectangle()</span></code> for rectangle zoom with slice
+depth preservation. The <code class="docutils literal notranslate"><span class="pre">three_dimensional_scene_v1</span></code> capability advertises
+the scene API.</p>
+<p>Three-dimensional sizing is controlled by <code class="docutils literal notranslate"><span class="pre">PlotAppearance.layout</span></code> rather
+than a frontend widget toolkit. Customize <code class="docutils literal notranslate"><span class="pre">three_dimensional</span></code> margins,
+<code class="docutils literal notranslate"><span class="pre">three_dimensional_zoom</span></code>, <code class="docutils literal notranslate"><span class="pre">three_dimensional_colorbar_size</span></code>,
+<code class="docutils literal notranslate"><span class="pre">three_dimensional_colorbar_padding</span></code>, and <code class="docutils literal notranslate"><span class="pre">three_dimensional_max_ticks</span></code> to
+fit a host application’s canvas. These controls are independent of the 1-D
+and 2-D layout settings.</p>
+<p>By default, <code class="docutils literal notranslate"><span class="pre">three_dimensional_auto_zoom</span></code> expands the scene on wide canvases
+up to <code class="docutils literal notranslate"><span class="pre">three_dimensional_max_zoom</span></code> while leaving square and compact canvases
+at <code class="docutils literal notranslate"><span class="pre">three_dimensional_zoom</span></code>. Disable it when a frontend requires a fixed
+physical scene scale.</p>
+<p><code class="docutils literal notranslate"><span class="pre">PlotAppearance.lighting</span></code> applies inexpensive two-sided ambient and diffuse
+lighting to three-dimensional slices. Its world-space <code class="docutils literal notranslate"><span class="pre">direction</span></code> makes
+orthogonal planes visually distinct without changing the colorbar’s mapping
+from values to colors. <code class="docutils literal notranslate"><span class="pre">ambient</span></code> and <code class="docutils literal notranslate"><span class="pre">diffuse</span></code> control the strength, and
+<code class="docutils literal notranslate"><span class="pre">enabled=False</span></code> restores unlit colormap colors. The model uses one lighting
+calculation per plane, not per cell.</p>
+<p>After <code class="docutils literal notranslate"><span class="pre">viewer.open()</span></code>, <code class="docutils literal notranslate"><span class="pre">viewer.last_result_transition</span></code> distinguishes a
+new result from another frame in the same PHDF series. For same-series frame
+changes, pass <code class="docutils literal notranslate"><span class="pre">preserve_spatial_limits=True</span></code> to
+<code class="docutils literal notranslate"><span class="pre">viewer.suggested_ranges()</span></code> to retain spatial X/Y limits while refreshing
+the plotted value or color range. In one-dimensional plots, X is retained and
+the value-bearing Y range is refreshed. Use the default full automatic range
+for <code class="docutils literal notranslate"><span class="pre">ResultTransition.NEW_RESULT</span></code>.</p>
+<p>The <code class="docutils literal notranslate"><span class="pre">viewer_orchestration_v1</span></code> entry in <code class="docutils literal notranslate"><span class="pre">RSHOW_CAPABILITIES</span></code> indicates that
+this API is available in the <code class="docutils literal notranslate"><span class="pre">rshowlib</span></code> that is being used.</p>
+<p><code class="docutils literal notranslate"><span class="pre">rshowlib.publication_appearance()</span></code> returns the same publication-oriented
+fonts, inward ticks, top and right ticks, minor ticks, and scientific-number
+formatting used by the Tk frontend (and the light theme of the Qt frontend) as a backend-neutral <code class="docutils literal notranslate"><span class="pre">PlotAppearance</span></code>.
+Pass it as <code class="docutils literal notranslate"><span class="pre">PlotStyle(appearance=rshowlib.publication_appearance())</span></code> from any
+frontend. It does not mutate Matplotlib <code class="docutils literal notranslate"><span class="pre">rcParams</span></code> or other process-global
+state.</p>
+</section>
+</section>
+
+
+           </div>
+          </div>
+          <footer><div class="rst-footer-buttons" role="navigation" aria-label="Footer">
+        <a href="contributing.html" class="btn btn-neutral float-left" title="Contributing" accesskey="p" rel="prev"><span class="fa fa-arrow-circle-left" aria-hidden="true"></span> Previous</a>
+    </div>
+
+  <hr/>
+
+  <div role="contentinfo">
+    <p>&#169; Copyright 2019-2026. Triad National Security.</p>
+  </div>
+
+  Built with <a href="https://www.sphinx-doc.org/">Sphinx</a> using a
+    <a href="https://github.com/readthedocs/sphinx_rtd_theme">theme</a>
+    provided by <a href="https://readthedocs.org">Read the Docs</a>.
+   
+
+</footer>
+        </div>
+      </div>
+    </section>
+  </div>
+  
+<div class="rst-versions" data-toggle="rst-versions" role="note" aria-label="versions">
+  <span class="rst-current-version" data-toggle="rst-current-version">
+    <span class="fa fa-book"> Other Versions</span>
+    v: jdolence/rshow_refactor
+    <span class="fa fa-caret-down"></span>
+  </span>
+  <div class="rst-other-versions">
+    <dl>
+      <dt>Tags</dt>
+      <dd><a href="../../../regression-gold-20260831/index.html">regression-gold-20260831</a></dd>
+      <dd><a href="../../../regression-gold-20261117/src/rshow.html">regression-gold-20261117</a></dd>
+      <dd><a href="../../../regression-gold-20261117b/src/rshow.html">regression-gold-20261117b</a></dd>
+      <dd><a href="../../../regression-gold-20261218/src/rshow.html">regression-gold-20261218</a></dd>
+    </dl>
+    <dl>
+      <dt>Branches</dt>
+      <dd><a href="../../../HEAD/src/rshow.html">HEAD</a></dd>
+      <dd><a href="../../build_all/src/rshow.html">jdolence/build_all</a></dd>
+      <dd><a href="../../conduction_playground/src/rshow.html">jdolence/conduction_playground</a></dd>
+      <dd><a href="../../conduction_upgrades/src/rshow.html">jdolence/conduction_upgrades</a></dd>
+      <dd><a href="../../laser_refactor/src/rshow.html">jdolence/laser_refactor</a></dd>
+      <dd><a href="rshow.html">jdolence/rshow_refactor</a></dd>
+      <dd><a href="../../../jmm/alt-materials/src/rshow.html">jmm/alt-materials</a></dd>
+      <dd><a href="../../../jmm/demo/src/rshow.html">jmm/demo</a></dd>
+      <dd><a href="../../../jmm/faster-pte/src/rshow.html">jmm/faster-pte</a></dd>
+      <dd><a href="../../../jmm/fix-jdolence-visualization/src/rshow.html">jmm/fix-jdolence-visualization</a></dd>
+      <dd><a href="../../../jmm/openpmd/src/rshow.html">jmm/openpmd</a></dd>
+      <dd><a href="../../../jmm/sw2lw-nccl/src/rshow.html">jmm/sw2lw-nccl</a></dd>
+      <dd><a href="../../../jmm/try-pgen-mesh/src/rshow.html">jmm/try-pgen-mesh</a></dd>
+      <dd><a href="../../../lfroberts36/diffusion-user-bcs/index.html">lfroberts36/diffusion-user-bcs</a></dd>
+      <dd><a href="../../../lroberts36/gol-jdolence-port/src/rshow.html">lroberts36/gol-jdolence-port</a></dd>
+      <dd><a href="../../../lroberts36/nonlinear/src/rshow.html">lroberts36/nonlinear</a></dd>
+      <dd><a href="../../../main/src/rshow.html">main</a></dd>
+      <dd><a href="../../../pdmullen/closure/src/rshow.html">pdmullen/closure</a></dd>
+      <dd><a href="../../../pdmullen/demo/src/rshow.html">pdmullen/demo</a></dd>
+      <dd><a href="../../../pdmullen/experimental/src/rshow.html">pdmullen/experimental</a></dd>
+      <dd><a href="../../../pdmullen/flux_corr_trt/index.html">pdmullen/flux_corr_trt</a></dd>
+      <dd><a href="../../../pdmullen/forrest/src/rshow.html">pdmullen/forrest</a></dd>
+      <dd><a href="../../../pdmullen/grav/src/rshow.html">pdmullen/grav</a></dd>
+      <dd><a href="../../../pdmullen/grav-mg-scaling/src/rshow.html">pdmullen/grav-mg-scaling</a></dd>
+      <dd><a href="../../../pdmullen/no-pte/src/rshow.html">pdmullen/no-pte</a></dd>
+      <dd><a href="../../../pdmullen/shared-lim/src/rshow.html">pdmullen/shared-lim</a></dd>
+      <dd><a href="../../../pdmullen/sw2lw/src/rshow.html">pdmullen/sw2lw</a></dd>
+      <dd><a href="../../../pdmullen/sw2lw-luke/src/rshow.html">pdmullen/sw2lw-luke</a></dd>
+      <dd><a href="../../../pdmullen/void-grav/src/rshow.html">pdmullen/void-grav</a></dd>
+      <dd><a href="../../../swjones/isotopic-diffusion/src/rshow.html">swjones/isotopic-diffusion</a></dd>
+      <dd><a href="../../../swjones/rshow-compare/src/rshow.html">swjones/rshow-compare</a></dd>
+      <dd><a href="../../../v2026.10.08-rc/index.html">v2026.10.08-rc</a></dd>
+    </dl>
+  </div>
+</div><script>
+      jQuery(function () {
+          SphinxRtdTheme.Navigation.enable(true);
+      });
+  </script> 
+
+</body>
+</html>
