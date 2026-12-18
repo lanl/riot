@@ -18,6 +18,7 @@
 #include "riot_utils/riot_loops.hpp"
 #include "riot_utils/riot_utils.hpp"
 #include "self_gravity/multipole.hpp"
+#include "utils/error_checking.hpp"
 #include "variables.hpp"
 
 namespace SelfGravity {
@@ -39,12 +40,16 @@ MultipoleSolver::MultipoleSolver(ParameterInput *pin, StateDescriptor *pkg) {
   const int nrbin_default = 4 * pin->GetInteger("parthenon/mesh", "nx1");
   nrbin_ =
       pin->GetOrAddInteger(block_name, "nrbin", nrbin_default, "Number of radial bins");
+  PARTHENON_REQUIRE((nrbin_ > 0), "nrbin > 0 required for mulitiple gravity.");
 
   // Maximum binning radius (relative to center-of-mass)
-  // Default: (x1min + x1max) / 2
-  Real x1min = pin->GetReal("parthenon/mesh", "x1min");
+  // Default: Distance to corner in all positive octant
+  // NOTE(AH): This default choice assumes a square box centered around (0, 0, 0)
+  // If needed, it might make sense to add a more dynamic calculation of the bins.
   Real x1max = pin->GetReal("parthenon/mesh", "x1max");
-  const Real rmax_default = (x1min + x1max) / 2.0;
+  Real x2max = pin->GetReal("parthenon/mesh", "x2max");
+  Real x3max = pin->GetReal("parthenon/mesh", "x2max");
+  const Real rmax_default = std::sqrt(x1max * x1max + x2max * x2max + x3max * x3max);
   rmax_ = pin->GetOrAddReal(
       block_name, "rmax", rmax_default,
       "Maximum radius relative to center of mass for which to bin mass");
@@ -65,9 +70,9 @@ MultipoleSolver::MultipoleSolver(ParameterInput *pin, StateDescriptor *pkg) {
   reduce_com_.val.resize(4, 0.0); // (M, sum m x1, sum m x2, sum m x3)
 
   // Per-rank bin buffers, shared by all partitions on the rank
-  m_local_ = Kokkos::View<Real *>("m_local", nrbin_);
-  m_enc_ = Kokkos::View<Real *>("m_enc", nrbin_ + 1);
-  phi_rad_ = Kokkos::View<Real *>("phi_rad", nrbin_ + 1);
+  m_local_ = parthenon::ParArray1D<Real>("m_local", nrbin_);
+  m_enc_ = parthenon::ParArray1D<Real>("m_enc", nrbin_ + 1);
+  phi_rad_ = parthenon::ParArray1D<Real>("phi_rad", nrbin_ + 1);
   reduce_mass_.val.resize(nrbin_, 0.0);
 }
 
@@ -156,55 +161,47 @@ TaskStatus MultipoleSolver::CalculateCenterOfMass() {
   return TaskStatus::complete;
 }
 
+// Bin this partition's mass (non-inert materials) by distance from center_ into the
+// per-rank buffer m_local_, which ZeroRadialBins zeroes once per region
 TaskStatus MultipoleSolver::AccumulateEnclosedMass(MeshData<Real> *md) {
   namespace ccmat = cell_variables::cell_averaged::mat;
   using parthenon::MakePackDescriptor;
   auto pm = md->GetParentPointer();
-  auto &resolved_pkgs = pm->resolved_packages;
 
-  static auto desc = MakePackDescriptor<ccmat::rho>(resolved_pkgs.get());
+  static auto desc = MakePackDescriptor<ccmat::rho>(pm->resolved_packages.get());
   auto v = desc.GetPack(md);
   const auto ib = md->GetBoundsI(IndexDomain::interior);
   const auto jb = md->GetBoundsJ(IndexDomain::interior);
   const auto kb = md->GetBoundsK(IndexDomain::interior);
 
-  auto &materials = pm->packages.Get("materials");
-  const auto &matids = materials->Param<std::vector<int>>("matids");
-  int nummat = matids.size();
+  // Local copies: a device lambda must not capture this
+  auto m_local = m_local_;
+  const int nrbin = nrbin_;
+  const int inert = inert_matid_;
+  const Real dr = dr_;
+  const Real x0 = center_[0], y0 = center_[1], z0 = center_[2];
 
-  Kokkos::View<Real *> m_local_dev("m_local_accum", nrbin_);
-  Kokkos::deep_copy(m_local_dev, 0.0);
+  parthenon::par_for(
+      parthenon::loop_pattern_mdrange_tag, "Accumulate enclosed mass", DevExecSpace(), 0,
+      v.GetNBlocks() - 1, kb.s, kb.e, jb.s, jb.e, ib.s, ib.e,
+      KOKKOS_LAMBDA(const int b, const int k, const int j, const int i) {
+        auto &coords = v.GetCoordinates(b);
+        const Real dx = coords.Xc<X1DIR>(k, j, i) - x0;
+        const Real dy = coords.Xc<X2DIR>(k, j, i) - y0;
+        const Real dz = coords.Xc<X3DIR>(k, j, i) - z0;
+        const Real r = std::sqrt(dx * dx + dy * dy + dz * dz);
+        // Mass beyond rmax goes into the last bin, so the total mass is kept
+        const int bin = std::min(static_cast<int>(r / dr), nrbin - 1);
 
-  for (int matid_target = 0; matid_target < nummat; ++matid_target) {
-    if (matid_target == inert_matid_) continue;
-    Real moment = 0;
-    parthenon::par_for(
-        parthenon::loop_pattern_mdrange_tag, "Accumulate enclosed mass", DevExecSpace(),
-        0, v.GetNBlocks() - 1, kb.s, kb.e, jb.s, jb.e, ib.s, ib.e,
-        KOKKOS_LAMBDA(const int b, const int k, const int j, const int i, Real &lm) {
-          const int nmat_block = v.GetSize(b, ccmat::rho());
-          auto &coords = v.GetCoordinates(b);
-          const Real x[3] = {coords.Xc<X1DIR>(k, j, i), coords.Xc<X2DIR>(k, j, i),
-                             coords.Xc<X3DIR>(k, j, i)};
-          const Real r = std::sqrt(SQR(x[0] - center_[0]) + SQR(x[1] - center_[1]) +
-                                   SQR(x[2] - center_[2]));
-          if (r >= rmax_) return;
-          for (int m = 0; m < nmat_block; ++m) {
-            const int matid = v(b, ccmat::rho(m)).sparse_id;
-            if (matid == matid_target) {
-              const Real rho = v(b, ccmat::rho(m), k, j, i);
-              const Real dV = coords.CellVolume(k, j, i);
-
-              int bin = static_cast<int>(r / dr_);
-              if (bin < 0) bin = 0;
-              if (bin >= nrbin_) bin = nrbin_ - 1;
-              const Real dm = rho * dV;
-              Kokkos::atomic_add(&m_local_dev(bin), dm);
-            }
-          }
-        });
-  }
-  Kokkos::deep_copy(m_local_, m_local_dev);
+        const Real dV = coords.CellVolume(k, j, i);
+        Real dm = 0.0;
+        const int nmat_block = v.GetSize(b, ccmat::rho());
+        for (int m = 0; m < nmat_block; ++m) {
+          if (v(b, ccmat::rho(m)).sparse_id == inert) continue;
+          dm += std::max(v(b, ccmat::rho(m), k, j, i), 0.0) * dV;
+        }
+        Kokkos::atomic_add(&m_local(bin), dm);
+      });
 
   return TaskStatus::complete;
 }

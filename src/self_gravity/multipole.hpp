@@ -46,9 +46,9 @@ class MultipoleSolver : public GravitySolver {
   Real rmax_;       // Maximum radius up to which to calculate the potential
   Real dr_;         // Bin width
   int inert_matid_; // Material excluded from gravity and center of mass calcuation
-  Kokkos::View<Real *> m_local_; // Per-rank binned mass
-  Kokkos::View<Real *> m_enc_;   // Per-rank enclosed mass
-  Kokkos::View<Real *> phi_rad_; // Per-rank radial potential
+  parthenon::ParArray1D<Real> m_local_; // Per-rank binned mass
+  parthenon::ParArray1D<Real> m_enc_;   // Per-rank enclosed mass
+  parthenon::ParArray1D<Real> phi_rad_; // Per-rank radial potential
 
   bool com_update_;            // If true, center of mass is updated before binning mass
   std::array<Real, 3> center_; // Expansion center
