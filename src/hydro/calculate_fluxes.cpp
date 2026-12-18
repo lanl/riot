@@ -589,11 +589,250 @@ ThincFaceStates(const Pack_t &v, const ThPack_t &vth, const IdxRange &idx_range,
 }
 
 //----------------------------------------------------------------------------------------
+//! \fn  Real Hydro::SharedSlopeLimit
+//! \brief Largest fraction of the central slope (q_p - q_m)/2 permitted by the MC limiter
+//!        with limit alpha. A vanishing central slope places no constraint (the face
+//!        values equal the cell value for any fraction), so absent materials, whose
+//!        partials vanish identically, do not constrain the shared slope.
+KOKKOS_FORCEINLINE_FUNCTION Real SharedSlopeLimit(const Real qm, const Real q0,
+                                                  const Real qp, const Real alpha) {
+  const Real dc = 0.5 * (qp - qm);
+  return (dc != 0.0) ? RiotReconstruction::mc(q0 - qm, qp - q0, alpha) / dc : 1.0;
+}
+
+//----------------------------------------------------------------------------------------
+//! \fn  void Hydro::SharedCCMATReconstruction
+//! \brief PLM material face states with one shared slope limiter per cell. Every partial
+//!        quantity (vf, vf rho, vf e, vf e_e, vf K) of every material is reconstructed
+//!        with the same fraction phi of its central slope, phi being the most restrictive
+//!        MC limit over the partial quantities. Each face state is then the same
+//!        combination of the neighboring cell states, so it inherits any closure
+//!        relation linear in the partials (e.g. a contact where only the volume
+//!        fractions vary), independent of the EOS, and the face volume fractions sum to
+//!        one. Writes the partial densities and energies into the cm::rho and
+//!        cm::internal_energy slots of mat_minus/mat_plus and accumulates the (zeroed)
+//!        summed bulk face states. Same interface as IndependentCMReconstruction; the
+//!        reconstruction types are unused (PLM only).
+template <typename Pack_t, typename IdxRange, typename HaloRange, typename Delta,
+          typename MatScratch, typename SumBulk>
+KOKKOS_INLINE_FUNCTION void SharedCCMATReconstruction(
+    const Pack_t &v, const IdxRange &idx_range, const HaloRange &halo_range, Delta delta,
+    const int nmat, [[maybe_unused]] const RiotReconstruction::Type recon_tag,
+    [[maybe_unused]] const RiotReconstruction::Type vfrac_recon_tag,
+    const SlopeLimits &slope_limits, const bool do_electrons, MatScratch &mat_minus,
+    MatScratch &mat_plus, SumBulk &sum_bulk_minus, SumBulk &sum_bulk_plus) {
+  namespace ccbulk = cell_variables::cell_averaged::bulk;
+  namespace ccmat = cell_variables::cell_averaged::mat;
+  namespace cm = cell_variables::material_averaged;
+
+  // Shared slope limiter
+  auto phi = GetPerPointScratch<Real>(halo_range);
+  RiotLoop::inner(halo_range, [&](auto kji) { phi(kji) = 1.0; });
+  halo_range.TeamBarrier();
+  for (int m = 0; m < nmat; ++m) {
+    auto spv = RiotLoop::make_sparse_pack_view(idx_range, v, m);
+    RiotLoop::inner(halo_range, [&](auto kji) {
+      Real p = phi(kji);
+      auto limit = [&](auto var, const Real alpha) {
+        p = std::min(p, SharedSlopeLimit(spv(var, kji - delta), spv(var, kji),
+                                         spv(var, kji + delta), alpha));
+      };
+      limit(ccmat::volume_fraction(), slope_limits.vfrac);
+      limit(ccmat::rho(), slope_limits.mat);
+      limit(ccmat::internal_energy(), slope_limits.mat);
+      if (do_electrons) limit(ccmat::electron_internal_energy(), slope_limits.mat);
+      phi(kji) = p;
+    });
+    halo_range.TeamBarrier();
+  }
+
+  // Face states q_c +/- (phi/2) * central slope
+  for (int m = 0; m < nmat; ++m) {
+    auto spv = RiotLoop::make_sparse_pack_view(idx_range, v, m);
+    RiotLoop::inner(halo_range, [&](auto kji) {
+      const Real h = 0.25 * phi(kji);
+      auto face = [&](auto var, Real &pl, Real &mn) {
+        const Real dq = h * (spv(var, kji + delta) - spv(var, kji - delta));
+        pl = spv(var, kji) + dq;
+        mn = spv(var, kji) - dq;
+      };
+      face(ccmat::volume_fraction(), mat_plus(ccmat::volume_fraction(), m, kji),
+           mat_minus(ccmat::volume_fraction(), m, kji));
+      face(ccmat::rho(), mat_plus(cm::rho(), m, kji), mat_minus(cm::rho(), m, kji));
+      face(ccmat::internal_energy(), mat_plus(cm::internal_energy(), m, kji),
+           mat_minus(cm::internal_energy(), m, kji));
+      sum_bulk_plus(ccbulk::rho(), kji) += mat_plus(cm::rho(), m, kji);
+      sum_bulk_minus(ccbulk::rho(), kji) += mat_minus(cm::rho(), m, kji);
+      sum_bulk_plus(ccbulk::internal_energy(), kji) +=
+          mat_plus(cm::internal_energy(), m, kji);
+      sum_bulk_minus(ccbulk::internal_energy(), kji) +=
+          mat_minus(cm::internal_energy(), m, kji);
+
+      Real pl, mn;
+      face(ccmat::bulk_modulus(), pl, mn);
+      sum_bulk_plus(ccbulk::bulk_modulus(), kji) += pl;
+      sum_bulk_minus(ccbulk::bulk_modulus(), kji) += mn;
+      if (do_electrons) {
+        face(ccmat::electron_internal_energy(), pl, mn);
+        sum_bulk_plus(ccbulk::electron_internal_energy(), kji) += pl;
+        sum_bulk_minus(ccbulk::electron_internal_energy(), kji) += mn;
+      }
+    });
+    halo_range.TeamBarrier();
+  }
+}
+
+//----------------------------------------------------------------------------------------
+//! \fn  void Hydro::IndependentCMReconstruction
+//! \brief Material face states with each quantity reconstructed independently: the
+//!        intrinsic material densities and energies, the volume fractions (rescaled so
+//!        the face volume fractions sum to one), the material bulk moduli and electron
+//!        energies. Writes the partial densities and energies into the cm::rho and
+//!        cm::internal_energy slots of mat_minus/mat_plus and accumulates the (zeroed)
+//!        summed bulk face states. Same interface as SharedCCMATReconstruction.
+template <typename Pack_t, typename IdxRange, typename HaloRange, typename Delta,
+          typename MatScratch, typename SumBulk>
+KOKKOS_INLINE_FUNCTION void IndependentCMReconstruction(
+    const Pack_t &v, const IdxRange &idx_range, const HaloRange &halo_range, Delta delta,
+    const int nmat, const RiotReconstruction::Type recon_tag,
+    const RiotReconstruction::Type vfrac_recon_tag, const SlopeLimits &slope_limits,
+    const bool do_electrons, MatScratch &mat_minus, MatScratch &mat_plus,
+    SumBulk &sum_bulk_minus, SumBulk &sum_bulk_plus) {
+  namespace ccbulk = cell_variables::cell_averaged::bulk;
+  namespace ccmat = cell_variables::cell_averaged::mat;
+  namespace cm = cell_variables::material_averaged;
+
+  // Per material recon and collect slopes for volume fraction rescaling
+  auto scale_pos_plus = GetPerPointScratch<Real>(halo_range);
+  auto scale_neg_plus = GetPerPointScratch<Real>(halo_range);
+  auto scale_pos_minus = GetPerPointScratch<Real>(halo_range);
+  auto scale_neg_minus = GetPerPointScratch<Real>(halo_range);
+  scale_pos_plus.Zero();
+  scale_neg_plus.Zero();
+  scale_pos_minus.Zero();
+  scale_neg_minus.Zero();
+  halo_range.TeamBarrier();
+  for (int m = 0; m < nmat; ++m) {
+    auto spv = RiotLoop::make_sparse_pack_view(idx_range, v, m);
+    ReconCells<cm::rho, cm::internal_energy>(spv, halo_range, delta, mat_minus, mat_plus,
+                                             recon_tag, m, slope_limits.mat);
+    ReconCells<ccmat::volume_fraction>(spv, halo_range, delta, mat_minus, mat_plus,
+                                       vfrac_recon_tag, m, slope_limits.vfrac);
+    RiotLoop::inner(halo_range, [&](auto kji) {
+      const Real vf_p =
+          std::min(1.0, std::max(mat_plus(ccmat::volume_fraction(), m, kji), 0.0));
+      const Real vf_m =
+          std::min(1.0, std::max(mat_minus(ccmat::volume_fraction(), m, kji), 0.0));
+      const Real vf_c = spv(ccmat::volume_fraction(), kji);
+
+      const Real slope_m = vf_c - vf_m;
+      const Real slope_p = vf_p - vf_c;
+
+      // Temporarily store slopes
+      mat_plus(ccmat::volume_fraction(), m, kji) = slope_p;
+      mat_minus(ccmat::volume_fraction(), m, kji) = slope_m;
+
+      // Accumulate positive and negative "slopes" on either side of the cell
+      // (require both because reconstruction may not be piecewise constant or
+      // linear)
+      scale_pos_plus(kji) += (slope_p > 0.0) * slope_p;
+      scale_neg_plus(kji) += (slope_p < 0.0) * slope_p;
+
+      scale_pos_minus(kji) += (slope_m > 0.0) * slope_m;
+      scale_neg_minus(kji) += (slope_m < 0.0) * slope_m;
+    });
+    halo_range.TeamBarrier();
+  }
+
+  // Calculate the vfrac slope scale factors so the vfrac recons sum to one
+  RiotLoop::inner(halo_range, [&](auto kji) {
+    const Real dv_pos_plus = scale_pos_plus(kji);
+    const Real dv_neg_plus = scale_neg_plus(kji);
+    scale_pos_plus(kji) =
+        (dv_pos_plus + dv_neg_plus > 0.0) ? -dv_neg_plus / (dv_pos_plus + 1.e-16) : 1.0;
+    scale_neg_plus(kji) =
+        (dv_pos_plus + dv_neg_plus < 0.0) ? -dv_pos_plus / (dv_neg_plus - 1.e-16) : 1.0;
+
+    const Real dv_pos_minus = scale_pos_minus(kji);
+    const Real dv_neg_minus = scale_neg_minus(kji);
+    scale_pos_minus(kji) = (dv_pos_minus + dv_neg_minus > 0.0)
+                               ? -dv_neg_minus / (dv_pos_minus + 1.e-16)
+                               : 1.0;
+    scale_neg_minus(kji) = (dv_pos_minus + dv_neg_minus < 0.0)
+                               ? -dv_pos_minus / (dv_neg_minus - 1.e-16)
+                               : 1.0;
+  });
+  halo_range.TeamBarrier();
+
+  auto msum_minus = GetTypeIndexedPerPointScratch<Real, mat_sum_recon_types>(halo_range);
+  auto msum_plus = GetTypeIndexedPerPointScratch<Real, mat_sum_recon_types>(halo_range);
+  for (int m = 0; m < nmat; ++m) {
+    auto spv = RiotLoop::make_sparse_pack_view(idx_range, v, m);
+    ReconCells<cm::bulk_modulus>(spv, halo_range, delta, msum_minus, msum_plus, recon_tag,
+                                 0, slope_limits.bulk);
+    if (do_electrons) {
+      // Same method and limit as cm::rho, so the face electron energy per mass
+      // matches that of the cell
+      ReconCells<cm::electron_internal_energy>(spv, halo_range, delta, msum_minus,
+                                               msum_plus, recon_tag, 0, slope_limits.mat);
+    }
+    RiotLoop::inner(halo_range, [&](auto kji) {
+      mat_plus(cm::rho(), m, kji) = std::max(0.0, mat_plus(cm::rho(), m, kji));
+      mat_minus(cm::rho(), m, kji) = std::max(0.0, mat_minus(cm::rho(), m, kji));
+
+      const Real vf_c = spv(ccmat::volume_fraction(), kji);
+
+      Real slope_plus = mat_plus(ccmat::volume_fraction(), m, kji);
+      slope_plus *= (slope_plus > 0.0) * scale_pos_plus(kji) +
+                    (slope_plus < 0.0) * scale_neg_plus(kji);
+      mat_plus(ccmat::volume_fraction(), m, kji) = vf_c + slope_plus;
+
+      Real slope_minus = mat_minus(ccmat::volume_fraction(), m, kji);
+      slope_minus *= (slope_minus > 0.0) * scale_pos_minus(kji) +
+                     (slope_minus < 0.0) * scale_neg_minus(kji);
+      mat_minus(ccmat::volume_fraction(), m, kji) = vf_c - slope_minus;
+
+      // Transform to ccmat::rho and ccmat::internal_energy in the cm::rho and
+      // cm::internal_energy scratch
+      mat_plus(cm::rho(), m, kji) *= mat_plus(ccmat::volume_fraction(), m, kji);
+      mat_minus(cm::rho(), m, kji) *= mat_minus(ccmat::volume_fraction(), m, kji);
+      mat_plus(cm::internal_energy(), m, kji) *=
+          mat_plus(ccmat::volume_fraction(), m, kji);
+      mat_minus(cm::internal_energy(), m, kji) *=
+          mat_minus(ccmat::volume_fraction(), m, kji);
+
+      // Accumulate into reconstructed bulk quantities
+      sum_bulk_plus(ccbulk::rho(), kji) += mat_plus(cm::rho(), m, kji);
+      sum_bulk_minus(ccbulk::rho(), kji) += mat_minus(cm::rho(), m, kji);
+      sum_bulk_plus(ccbulk::internal_energy(), kji) +=
+          mat_plus(cm::internal_energy(), m, kji);
+      sum_bulk_minus(ccbulk::internal_energy(), kji) +=
+          mat_minus(cm::internal_energy(), m, kji);
+
+      const Real vf_p = mat_plus(ccmat::volume_fraction(), m, kji);
+      const Real vf_m = mat_minus(ccmat::volume_fraction(), m, kji);
+      sum_bulk_plus(ccbulk::bulk_modulus(), kji) +=
+          vf_p * msum_plus(cm::bulk_modulus(), kji);
+      sum_bulk_minus(ccbulk::bulk_modulus(), kji) +=
+          vf_m * msum_minus(cm::bulk_modulus(), kji);
+      if (do_electrons) {
+        sum_bulk_plus(ccbulk::electron_internal_energy(), kji) +=
+            vf_p * msum_plus(cm::electron_internal_energy(), kji);
+        sum_bulk_minus(ccbulk::electron_internal_energy(), kji) +=
+            vf_m * msum_minus(cm::electron_internal_energy(), kji);
+      }
+    });
+    halo_range.TeamBarrier();
+  }
+}
+
+//----------------------------------------------------------------------------------------
 //! \fn  void Hydro::CalculateFluxesImpl
 //! \brief Templated single-direction flux calculation. Reconstructs bulk and per-material
-//!        quantities to faces, rescales reconstructed volume fractions to sum to one,
-//!        accumulates the reconstructed bulk state, then solves the bulk Riemann problem
-//!        and computes the material density and electron energy fluxes.
+//!        quantities to faces (the latter either independently, with the volume
+//!        fractions rescaled to sum to one, or with one shared PLM slope limiter per
+//!        cell), accumulates the reconstructed bulk state, then solves the bulk Riemann
+//!        problem and computes the material density and electron energy fluxes.
 template <parthenon::CoordinateDirection DIR, bool DoTHINC, typename Pack_t,
           typename StrPack_t, typename ThPack_t, typename AdvPack_t, typename StrengthArr>
 void CalculateFluxesImpl(MeshData<Real> *md, const Pack_t &v, const StrPack_t &vstr,
@@ -602,7 +841,8 @@ void CalculateFluxesImpl(MeshData<Real> *md, const Pack_t &v, const StrPack_t &v
                          const RiotReconstruction::Type vfrac_recon_tag,
                          const SlopeLimits slope_limits, const RiemannSolver rsolver_tag,
                          const bool store_vf, const StrengthArr &mat_strength,
-                         const bool do_viscosity, const bool do_electrons) {
+                         const bool do_viscosity, const bool do_electrons,
+                         const bool shared_slope) {
   namespace ccbulk = cell_variables::cell_averaged::bulk;
   namespace ccmat = cell_variables::cell_averaged::mat;
   namespace cm = cell_variables::material_averaged;
@@ -656,152 +896,37 @@ void CalculateFluxesImpl(MeshData<Real> *md, const Pack_t &v, const StrPack_t &v
         // Index range over which quantities are reconstructed on plus and minus faces
         auto halo_range = idx_range.template AddHalo<halo>();
 
-        // Per material recon and collect slopes for volume fraction rescaling
+        // Material face states and their (summed) bulk face states
         auto mat_minus =
             GetTypeIndexedPerPointScratch<Real, mat_recon_types, MAX_MATERIALS>(
                 halo_range);
         auto mat_plus =
             GetTypeIndexedPerPointScratch<Real, mat_recon_types, MAX_MATERIALS>(
                 halo_range);
-        auto scale_pos_plus = GetPerPointScratch<Real>(halo_range);
-        auto scale_neg_plus = GetPerPointScratch<Real>(halo_range);
-        auto scale_pos_minus = GetPerPointScratch<Real>(halo_range);
-        auto scale_neg_minus = GetPerPointScratch<Real>(halo_range);
-        scale_pos_plus.Zero();
-        scale_neg_plus.Zero();
-        scale_pos_minus.Zero();
-        scale_neg_minus.Zero();
-        halo_range.TeamBarrier();
-        for (int m = 0; m < nmat; ++m) {
-          auto spv = RiotLoop::make_sparse_pack_view(idx_range, v, m);
-          ReconCells<cm::rho, cm::internal_energy>(spv, halo_range, delta, mat_minus,
-                                                   mat_plus, recon_tag, m,
-                                                   slope_limits.mat);
-          ReconCells<ccmat::volume_fraction>(spv, halo_range, delta, mat_minus, mat_plus,
-                                             vfrac_recon_tag, m, slope_limits.vfrac);
-          RiotLoop::inner(halo_range, [&](auto kji) {
-            const Real vf_p =
-                std::min(1.0, std::max(mat_plus(ccmat::volume_fraction(), m, kji), 0.0));
-            const Real vf_m =
-                std::min(1.0, std::max(mat_minus(ccmat::volume_fraction(), m, kji), 0.0));
-            const Real vf_c = spv(ccmat::volume_fraction(), kji);
-
-            const Real slope_m = vf_c - vf_m;
-            const Real slope_p = vf_p - vf_c;
-
-            // Temporarily store slopes
-            mat_plus(ccmat::volume_fraction(), m, kji) = slope_p;
-            mat_minus(ccmat::volume_fraction(), m, kji) = slope_m;
-
-            // Accumulate positive and negative "slopes" on either side of the cell
-            // (require both because reconstruction may not be piecewise constant or
-            // linear)
-            scale_pos_plus(kji) += (slope_p > 0.0) * slope_p;
-            scale_neg_plus(kji) += (slope_p < 0.0) * slope_p;
-
-            scale_pos_minus(kji) += (slope_m > 0.0) * slope_m;
-            scale_neg_minus(kji) += (slope_m < 0.0) * slope_m;
-          });
-          halo_range.TeamBarrier();
-        }
-
-        // Calculate the vfrac slope scale factors required for vfrac recons to sum to one
-        RiotLoop::inner(halo_range, [&](auto kji) {
-          const Real dv_pos_plus = scale_pos_plus(kji);
-          const Real dv_neg_plus = scale_neg_plus(kji);
-          scale_pos_plus(kji) = (dv_pos_plus + dv_neg_plus > 0.0)
-                                    ? -dv_neg_plus / (dv_pos_plus + 1.e-16)
-                                    : 1.0;
-          scale_neg_plus(kji) = (dv_pos_plus + dv_neg_plus < 0.0)
-                                    ? -dv_pos_plus / (dv_neg_plus - 1.e-16)
-                                    : 1.0;
-
-          const Real dv_pos_minus = scale_pos_minus(kji);
-          const Real dv_neg_minus = scale_neg_minus(kji);
-          scale_pos_minus(kji) = (dv_pos_minus + dv_neg_minus > 0.0)
-                                     ? -dv_neg_minus / (dv_pos_minus + 1.e-16)
-                                     : 1.0;
-          scale_neg_minus(kji) = (dv_pos_minus + dv_neg_minus < 0.0)
-                                     ? -dv_pos_minus / (dv_neg_minus - 1.e-16)
-                                     : 1.0;
-        });
-        halo_range.TeamBarrier();
-
-        // Reconstruct
         auto sum_bulk_minus =
             GetTypeIndexedPerPointScratch<Real, sum_bulk_recon_types>(halo_range);
         auto sum_bulk_plus =
             GetTypeIndexedPerPointScratch<Real, sum_bulk_recon_types>(halo_range);
-        auto msum_minus =
-            GetTypeIndexedPerPointScratch<Real, mat_sum_recon_types>(halo_range);
-        auto msum_plus =
-            GetTypeIndexedPerPointScratch<Real, mat_sum_recon_types>(halo_range);
         sum_bulk_plus.Zero();
         sum_bulk_minus.Zero();
         halo_range.TeamBarrier();
-        for (int m = 0; m < nmat; ++m) {
-          auto spv = RiotLoop::make_sparse_pack_view(idx_range, v, m);
-          ReconCells<cm::bulk_modulus>(spv, halo_range, delta, msum_minus, msum_plus,
-                                       recon_tag, 0, slope_limits.bulk);
-          if (do_electrons) {
-            ReconCells<cm::electron_internal_energy>(spv, halo_range, delta, msum_minus,
-                                                     msum_plus, recon_tag);
-          }
-          RiotLoop::inner(halo_range, [&](auto kji) {
-            mat_plus(cm::rho(), m, kji) = std::max(0.0, mat_plus(cm::rho(), m, kji));
-            mat_minus(cm::rho(), m, kji) = std::max(0.0, mat_minus(cm::rho(), m, kji));
-
-            const Real vf_c = spv(ccmat::volume_fraction(), kji);
-
-            Real slope_plus = mat_plus(ccmat::volume_fraction(), m, kji);
-            slope_plus *= (slope_plus > 0.0) * scale_pos_plus(kji) +
-                          (slope_plus < 0.0) * scale_neg_plus(kji);
-            mat_plus(ccmat::volume_fraction(), m, kji) = vf_c + slope_plus;
-
-            Real slope_minus = mat_minus(ccmat::volume_fraction(), m, kji);
-            slope_minus *= (slope_minus > 0.0) * scale_pos_minus(kji) +
-                           (slope_minus < 0.0) * scale_neg_minus(kji);
-            mat_minus(ccmat::volume_fraction(), m, kji) = vf_c - slope_minus;
-
-            // Transform to ccmat::rho and ccmat::internal_energy in the cm::rho and
-            // cm::internal_energy scratch
-            mat_plus(cm::rho(), m, kji) *= mat_plus(ccmat::volume_fraction(), m, kji);
-            mat_minus(cm::rho(), m, kji) *= mat_minus(ccmat::volume_fraction(), m, kji);
-            mat_plus(cm::internal_energy(), m, kji) *=
-                mat_plus(ccmat::volume_fraction(), m, kji);
-            mat_minus(cm::internal_energy(), m, kji) *=
-                mat_minus(ccmat::volume_fraction(), m, kji);
-
-            // Accumulate into reconstructed bulk quantities
-            sum_bulk_plus(ccbulk::rho(), kji) += mat_plus(cm::rho(), m, kji);
-            sum_bulk_minus(ccbulk::rho(), kji) += mat_minus(cm::rho(), m, kji);
-            sum_bulk_plus(ccbulk::internal_energy(), kji) +=
-                mat_plus(cm::internal_energy(), m, kji);
-            sum_bulk_minus(ccbulk::internal_energy(), kji) +=
-                mat_minus(cm::internal_energy(), m, kji);
-
-            const Real vf_p = mat_plus(ccmat::volume_fraction(), m, kji);
-            const Real vf_m = mat_minus(ccmat::volume_fraction(), m, kji);
-            sum_bulk_plus(ccbulk::bulk_modulus(), kji) +=
-                vf_p * msum_plus(cm::bulk_modulus(), kji);
-            sum_bulk_minus(ccbulk::bulk_modulus(), kji) +=
-                vf_m * msum_minus(cm::bulk_modulus(), kji);
-            if (do_electrons) {
-              sum_bulk_plus(ccbulk::electron_internal_energy(), kji) +=
-                  vf_p * msum_plus(cm::electron_internal_energy(), kji);
-              sum_bulk_minus(ccbulk::electron_internal_energy(), kji) +=
-                  vf_m * msum_minus(cm::electron_internal_energy(), kji);
-            }
-          });
-          halo_range.TeamBarrier();
+        if (shared_slope) {
+          SharedCCMATReconstruction(v, idx_range, halo_range, delta, nmat, recon_tag,
+                                    vfrac_recon_tag, slope_limits, do_electrons,
+                                    mat_minus, mat_plus, sum_bulk_minus, sum_bulk_plus);
+        } else {
+          IndependentCMReconstruction(v, idx_range, halo_range, delta, nmat, recon_tag,
+                                      vfrac_recon_tag, slope_limits, do_electrons,
+                                      mat_minus, mat_plus, sum_bulk_minus, sum_bulk_plus);
         }
+
+        auto pv = RiotLoop::make_pack_view(idx_range, v);
 
         // Reconstruct remaining bulk quantities directly (pressure, velocity)
         auto set_bulk_minus =
             GetTypeIndexedPerPointScratch<Real, set_bulk_recon_types>(halo_range);
         auto set_bulk_plus =
             GetTypeIndexedPerPointScratch<Real, set_bulk_recon_types>(halo_range);
-        auto pv = RiotLoop::make_pack_view(idx_range, v);
         ReconCells<ccbulk::pressure, ccbulk::velocity>(pv, halo_range, delta,
                                                        set_bulk_minus, set_bulk_plus,
                                                        recon_tag, 0, slope_limits.bulk);
@@ -884,14 +1009,14 @@ void CalculateFluxesImpl(MeshData<Real> *md, const Pack_t &v, const StrPack_t &v
           });
         }
 
-        // Electron internal energy flux, carried by the bulk Riemann velocity
+        // Electron internal energy flux, carried by the bulk Riemann velocity and
+        // upwinded like the material density fluxes
         if (do_electrons) {
           auto fv = RiotLoop::make_flux_pack_view(idx_range, v, DIR);
           RiotLoop::inner(idx_range, [&](auto kji) {
-            const Real vel = riemann_vel(kji);
             fv(ccbulk::electron_internal_energy(), kji) =
-                vel *
-                ((vel > 0.0)
+                riemann_vel(kji) *
+                ((face_vel(kji) >= 0.0)
                      ? sum_bulk_plus(ccbulk::electron_internal_energy(), kji - delta)
                      : sum_bulk_minus(ccbulk::electron_internal_energy(), kji));
           });
@@ -945,6 +1070,7 @@ TaskStatus CalculateFluxes(MeshData<Real> *md) {
   const bool do_mhd = options->Param<bool>("do_mhd");
   if (do_mhd) rsolver_tag = RiemannSolver::hlld;
   const bool store_vf = options->Param<bool>("store_vf");
+  const bool shared_slope = options->Param<bool>("shared_slope");
   const auto &mat_strength =
       pm->packages.Get("materials")->Param<parthenon::ParArray1D<bool>>("d.strong");
   const auto &strength_mats =
@@ -965,8 +1091,9 @@ TaskStatus CalculateFluxes(MeshData<Real> *md) {
                      ccbulk::total_material_energy, ccbulk::electron_internal_energy,
                      ccbulk::face_signal, ccbulk::face_velocity, ccbulk::bfield,
                      ffbulk::bnormal, ffbulk::emf, ffbulk::vrho, ccmat::volume_fraction,
-                     ccmat::rho, cm::rho, cm::internal_energy, cm::bulk_modulus,
-                     cm::electron_internal_energy>(
+                     ccmat::rho, ccmat::internal_energy, ccmat::bulk_modulus,
+                     ccmat::electron_internal_energy, cm::rho, cm::internal_energy,
+                     cm::bulk_modulus, cm::electron_internal_energy>(
           md, std::vector<int>{},
           std::set<parthenon::PDOpt>{parthenon::PDOpt::WithFluxes});
   const int nblocks = v.GetNBlocks();
@@ -994,15 +1121,15 @@ TaskStatus CalculateFluxes(MeshData<Real> *md) {
 
   CalculateFluxesDir<X1DIR>(do_thinc, md, v, vstr, vth, adv, recon_tag, vfrac_recon_tag,
                             slope_limits, rsolver_tag, store_vf, mat_strength,
-                            do_viscosity, do_ionization);
+                            do_viscosity, do_ionization, shared_slope);
   if (ndim > 1)
     CalculateFluxesDir<X2DIR>(do_thinc, md, v, vstr, vth, adv, recon_tag, vfrac_recon_tag,
                               slope_limits, rsolver_tag, store_vf, mat_strength,
-                              do_viscosity, do_ionization);
+                              do_viscosity, do_ionization, shared_slope);
   if (ndim > 2)
     CalculateFluxesDir<X3DIR>(do_thinc, md, v, vstr, vth, adv, recon_tag, vfrac_recon_tag,
                               slope_limits, rsolver_tag, store_vf, mat_strength,
-                              do_viscosity, do_ionization);
+                              do_viscosity, do_ionization, shared_slope);
 
   return TaskStatus::complete;
 }
