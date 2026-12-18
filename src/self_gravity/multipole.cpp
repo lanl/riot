@@ -125,8 +125,12 @@ TaskID MultipoleSolver::AddPotentialTasks(TaskList &tl, TaskID dep, Mesh *pmesh,
 
   auto zero_bins = tl.AddTask(TQ::once_per_region, center,
                               &MultipoleSolver::ZeroRadialBins, this, md_base.get());
+  auto accum = tl.AddTask(zero_bins, &MultipoleSolver::AccumulateEnclosedMass, this,
+                          md_base.get());
+  auto tables =
+      tl.AddTask(accum, &MultipoleSolver::BuildRadialTables, this, md_base.get());
 
-  return tl.AddTask(center, ZeroPotential, md_base.get());
+  return tl.AddTask(accum, ZeroPotential, md_base.get());
 }
 
 TaskStatus MultipoleSolver::ZeroRadialBins(MeshData<Real> *md) {
@@ -174,7 +178,6 @@ TaskStatus MultipoleSolver::AccumulateEnclosedMass(MeshData<Real> *md) {
   const auto jb = md->GetBoundsJ(IndexDomain::interior);
   const auto kb = md->GetBoundsK(IndexDomain::interior);
 
-  // Local copies: a device lambda must not capture this
   auto m_local = m_local_;
   const int nrbin = nrbin_;
   const int inert = inert_matid_;
@@ -203,6 +206,83 @@ TaskStatus MultipoleSolver::AccumulateEnclosedMass(MeshData<Real> *md) {
         Kokkos::atomic_add(&m_local(bin), dm);
       });
 
+  return TaskStatus::complete;
+}
+
+TaskStatus MultipoleSolver::BuildRadialTables(MeshData<Real> *md) {
+  namespace ccmat = cell_variables::cell_averaged::mat;
+  using parthenon::MakePackDescriptor;
+  auto pm = md->GetParentPointer();
+
+  auto gravity_g =
+      pm->packages.Get("self_gravity")->Param<Real>("four_pi_G") / 4.0 / M_PI;
+  const int ndim = pm->ndim;
+
+  static auto desc = MakePackDescriptor<ccmat::rho>(pm->resolved_packages.get());
+  auto v = desc.GetPack(md);
+  const auto ib = md->GetBoundsI(IndexDomain::interior);
+  const auto jb = md->GetBoundsJ(IndexDomain::interior);
+  const auto kb = md->GetBoundsK(IndexDomain::interior);
+
+  auto m_local = m_local_;
+  auto m_enc = m_enc_;
+  auto phi_rad = phi_rad_;
+  const int nrbin = nrbin_;
+  const Real rmax = rmax_;
+  const Real dr = dr_;
+
+  for (int bin = 0; bin < nrbin_; bin++) {
+    Kokkos::atomic_add(&m_enc(bin + 1), m_local(bin) + m_enc(bin));
+  }
+
+  const auto radial_gravity = [gravity_g, ndim](const Real m, const Real r) {
+    if (r <= 0.0) return 0.0;
+
+    if (ndim == 1) {
+      return -gravity_g * m;
+    } else if (ndim == 2) {
+      return -2.0 * gravity_g * m / r;
+    } else {
+      return -gravity_g * m / (r * r);
+    }
+  };
+
+  const Real mtot = m_enc(nrbin);
+  if (ndim == 1) {
+    phi_rad(nrbin) = -gravity_g * mtot;
+  } else if (ndim == 2) {
+    phi_rad(nrbin) = -2.0 * gravity_g * mtot / rmax;
+  } else {
+    phi_rad(nrbin) = gravity_g * mtot / (rmax * rmax);
+  }
+
+  for (int i = nrbin_ - 1; i >= 0; i--) {
+    const Real r_inner = i * dr;
+    const Real r_outer = (i + 1) * dr;
+    Real dphi = 0.0;
+    if (ndim == 3) {
+      const Real m_inner = m_enc(i);
+      const Real shell_mass = m_enc(i + 1) - m_inner;
+      if (r_inner == 0.0) {
+        dphi = -gravity_g * shell_mass / (2.0 * r_outer);
+      } else {
+        const Real denom = r_outer * r_outer * r_outer - r_inner * r_inner * r_inner;
+        dphi = -gravity_g *
+               (m_inner * (1.0 / r_inner - 1.0 / r_outer) +
+                shell_mass / denom *
+                    (0.5 * (r_outer * r_outer - r_inner * r_inner) +
+                     r_inner * r_inner * r_inner * (1.0 / r_outer - 1.0 / r_inner)));
+      }
+    } else {
+      const Real r_mid = 0.5 * (r_inner + r_outer);
+      const Real m_mid = 0.5 * (m_enc(i) + m_enc(i + 1));
+      dphi = radial_gravity(m_mid, r_mid) * dr;
+    }
+    phi_rad(i) = phi_rad(i + 1) + dphi;
+  }
+
+  Kokkos::deep_copy(m_enc_, m_enc);
+  Kokkos::deep_copy(phi_rad_, phi_rad);
   return TaskStatus::complete;
 }
 
