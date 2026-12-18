@@ -30,6 +30,20 @@ class MultipoleSolver : public GravitySolver {
 
   TaskID AddPotentialTasks(TaskList &tl, TaskID dep, Mesh *pmesh, int partition,
                            Real stage_time);
+
+  TaskStatus ZeroRadialBins();
+  TaskStatus CalculateCenterOfMass();
+  TaskStatus BuildRadialRables();
+
+ protected:
+  int nrbin_;                    // Number of radial bins in the table
+  Kokkos::View<Real *> m_local_; // Thread-local binned mass
+  Kokkos::View<Real *> m_enc_;   // Thread-local enclosed mass
+
+  bool com_update_; // If true, center of mass is updated before binning mass
+  std::array<Real, 3> com_coords_; // Center of mass coordinates
+
+  AllReduce<std::vector<Real>> reduce_mass_; // Reduced mass
 };
 
 } // namespace SelfGravity

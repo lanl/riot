@@ -33,6 +33,23 @@ MultipoleSolver::MultipoleSolver(ParameterInput *pin, StateDescriptor *pkg) {
       Metadata::GetOrAddFlag(riot::metadata::OperatorSplit);
   pkg->AddField<phi>(
       Metadata({Metadata::Cell, Metadata::Derived, Metadata::OneCopy, OperatorSplit}));
+
+  // Default value for nrbin_: 4 * nx1
+  const int nrbin_default = 4 * pin->GetInteger("parthenon/mesh", "nx1");
+  this->nrbin_ =
+      pin->GetOrAddInteger(block_name, "nrbin", nrbin_default, "Number of radial bins");
+
+  // Where to apply center-of-mass correction
+  std::string center =
+      pin->GetOrAddString(block_name, "center", "com", {"origin", "com", "fixed"},
+                          "Location of the center of mass");
+  this->com_coords_ = {0.0, 0.0, 0.0};
+  this->com_update_ = (center == "com"); // Only com mode needs update
+  if (center == "fixed") {
+    this->com_coords_[0] = pin->GetReal(block_name, "com_x1");
+    this->com_coords_[1] = pin->GetReal(block_name, "com_x2");
+    this->com_coords_[2] = pin->GetReal(block_name, "com_x3");
+  }
 }
 
 namespace {
