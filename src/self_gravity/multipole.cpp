@@ -79,26 +79,6 @@ MultipoleSolver::MultipoleSolver(ParameterInput *pin, StateDescriptor *pkg) {
   reduce_mass_.val.resize(nrbin_, 0.0);
 }
 
-namespace {
-// Set phi = 0 everywhere, ghosts included (the source reads the first ghost layer)
-TaskStatus ZeroPotential(MeshData<Real> *md) {
-  if (md->NumBlocks() == 0) return TaskStatus::complete;
-  auto vphi = riot::MakePack<phi>(md);
-  const int nblocks = vphi.GetNBlocks();
-  if (nblocks == 0) return TaskStatus::complete;
-
-  using lt = RiotUtils::LoopType<>;
-  auto idx_space = lt::GetIndexSpace(IndexDomain::entire, 0, nblocks, md,
-                                     parthenon::TopologicalElement::CC);
-  RiotLoop::outer(
-      idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
-        auto pv_phi = RiotLoop::make_pack_view(idx_range, vphi);
-        RiotLoop::inner(idx_range, [&](const auto kji) { pv_phi(phi(), kji) = 0.0; });
-      });
-  return TaskStatus::complete;
-}
-} // namespace
-
 TaskID MultipoleSolver::AddPotentialTasks(TaskList &tl, TaskID dep, Mesh *pmesh,
                                           int partition, Real stage_time) {
   using TQ = parthenon::TaskQualifier;
@@ -145,7 +125,8 @@ TaskID MultipoleSolver::AddPotentialTasks(TaskList &tl, TaskID dep, Mesh *pmesh,
   auto tables = tl.AddTask(TQ::once_per_region | TQ::local_sync, check_mass,
                            &MultipoleSolver::BuildRadialTables, this, md_base.get());
 
-  return tl.AddTask(tables, ZeroPotential, md_base.get());
+  // Every partition fills its own blocks once the tables are ready
+  return tl.AddTask(tables, &MultipoleSolver::FillPotential, this, md_base.get());
 }
 
 TaskStatus MultipoleSolver::ZeroRadialBins(MeshData<Real> *md) {
@@ -264,6 +245,44 @@ TaskStatus MultipoleSolver::BuildRadialTables(MeshData<Real> *md) {
 
   Kokkos::deep_copy(m_enc_, m_enc);
   Kokkos::deep_copy(phi_rad_, phi_rad);
+  return TaskStatus::complete;
+}
+
+// phi in every cell, ghosts included, by linear interpolation in the radial table;
+// beyond rmax the point-mass potential -G M / r
+TaskStatus MultipoleSolver::FillPotential(MeshData<Real> *md) {
+  auto vphi = riot::MakePack<phi>(md);
+  if (vphi.GetNBlocks() == 0) return TaskStatus::complete;
+  const auto ib = md->GetBoundsI(IndexDomain::entire);
+  const auto jb = md->GetBoundsJ(IndexDomain::entire);
+  const auto kb = md->GetBoundsK(IndexDomain::entire);
+
+  auto phi_rad = phi_rad_;
+  const int nrbin = nrbin_;
+  const Real dr = dr_;
+  const Real rmax = rmax_;
+  const Real x0 = center_[0], y0 = center_[1], z0 = center_[2];
+
+  parthenon::par_for(
+      parthenon::loop_pattern_mdrange_tag, "Fill multipole potential", DevExecSpace(), 0,
+      vphi.GetNBlocks() - 1, kb.s, kb.e, jb.s, jb.e, ib.s, ib.e,
+      KOKKOS_LAMBDA(const int b, const int k, const int j, const int i) {
+        auto &coords = vphi.GetCoordinates(b);
+        const Real dx = coords.Xc<X1DIR>(k, j, i) - x0;
+        const Real dy = coords.Xc<X2DIR>(k, j, i) - y0;
+        const Real dz = coords.Xc<X3DIR>(k, j, i) - z0;
+        const Real r = std::sqrt(dx * dx + dy * dy + dz * dz);
+        if (r >= rmax) {
+          // phi_rad(nrbin) = -G M / rmax
+          vphi(b, phi(), k, j, i) = phi_rad(nrbin) * rmax / r;
+        } else {
+          // Table nodes sit on the bin edges r_s = s dr, s = 0..nrbin
+          const Real s = r / dr;
+          const int s0 = std::min(static_cast<int>(s), nrbin - 1);
+          const Real w = s - s0;
+          vphi(b, phi(), k, j, i) = (1.0 - w) * phi_rad(s0) + w * phi_rad(s0 + 1);
+        }
+      });
   return TaskStatus::complete;
 }
 

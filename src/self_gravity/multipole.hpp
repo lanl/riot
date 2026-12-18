@@ -40,6 +40,7 @@ class MultipoleSolver : public GravitySolver {
   TaskStatus CalculateCenterOfMass();
   TaskStatus AccumulateEnclosedMass(MeshData<Real> *md);
   TaskStatus BuildRadialTables(MeshData<Real> *md);
+  TaskStatus FillPotential(MeshData<Real> *md);
 
  protected:
   int nrbin_;       // Number of radial bins in the table
