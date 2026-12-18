@@ -154,6 +154,12 @@ set (SRC_LIST
   scalars/scalars.cpp
   scalars/scalars.hpp
 
+  self_gravity/self_gravity.cpp
+  self_gravity/self_gravity.hpp
+  self_gravity/gravity_solver.hpp
+  self_gravity/multipole.cpp
+  self_gravity/multipole.hpp
+
   strength/strength.cpp
   strength/strength.hpp
 
