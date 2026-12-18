@@ -226,6 +226,7 @@ TaskStatus UpdateResistiveEnergy(MeshData<Real> *md, const Real dt) {
   using energy = ccbulk::total_energy;
   auto v =
       riot::MakePack<energy>(md, std::vector<int>{}, std::set<PDOpt>{PDOpt::WithFluxes});
+  auto vb = riot::MakePack<ccbulk::bfield, ccbulk::magnetic_energy>(md);
   if (v.GetNBlocks() == 0) return TaskStatus::complete;
   using lt = RiotUtils::LoopType<>;
   auto idx_space =
@@ -239,9 +240,13 @@ TaskStatus UpdateResistiveEnergy(MeshData<Real> *md, const Real dt) {
         auto pv = RiotLoop::make_pack_view(idx_range, v);
         auto fv = RiotLoop::make_flux_pack_view(idx_range, v);
         RiotLoop::inner(idx_range, [&](const auto c) {
-          pv(energy(), c) -=
-              dt * DiscreteOperators::Divergence<energy>(
-                       coords, Index3(idx_range.GetKJI(c)), fv, c, d1, d2, d3);
+          const auto [k, j, i] = idx_range.GetKJI(c);
+          pv(energy(), c) += vb(b, ccbulk::magnetic_energy(), k, j, i) -
+                             0.5 * (SQR(vb(b, ccbulk::bfield(0), k, j, i)) +
+                                    SQR(vb(b, ccbulk::bfield(1), k, j, i)) +
+                                    SQR(vb(b, ccbulk::bfield(2), k, j, i))) -
+                             dt * DiscreteOperators::Divergence<energy>(
+                                      coords, Index3(k, j, i), fv, c, d1, d2, d3);
         });
       });
   return TaskStatus::complete;

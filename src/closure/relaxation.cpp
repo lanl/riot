@@ -512,7 +512,7 @@ KOKKOS_INLINE_FUNCTION bool
 StoredRoot(int n, const EosIndexer &eos, const LambdaIndexer &lambda, const Real *mass,
            const Real *a0, const Real *e0, const Real *cv, Real wp, Real wT,
            const Real *alpha, Real *sie, const Real *x, bool table_only,
-           Response *scratch, Real &offset) {
+           Response *scratch, Real &offset, Real ke) {
   Real S = 0, SP = 0, C = 0, CT = 0, volume = 0;
   Real u = 0, scale = 0;
   for (int m = 0; m < n; ++m) {
@@ -543,7 +543,7 @@ StoredRoot(int n, const EosIndexer &eos, const LambdaIndexer &lambda, const Real
     }
 #endif
     u += b * (sie[m] - e0[m]);
-    scale += b * (std::abs(sie[m]) + std::abs(e0[m]));
+    scale += b * (std::abs(sie[m]) + std::abs(e0[m]) + 2 * ke);
     if (!(s.T >= eos[m].MinimumTemperature())) return false;
     volume += a;
     scratch[m] = {s.K, s.p, s.T};
@@ -1177,7 +1177,7 @@ CoupledAttempt(const CoupledStart start, const int n, const EosIndexer &eos,
       Real offset = 0.;
       if (coupled::StoredRoot(n, eos, lambda, mass, a0, e0, cv.data(), wp, wT, alpha, sie,
                               isochoric ? nullptr : x.data(), table_only, A.data(),
-                              offset))
+                              offset, 0.))
         return true;
       // If the inverse cycles, sample common temperatures within the
       // linearized energy tolerance. Recheck every nonlinear constraint.
@@ -1752,7 +1752,7 @@ TaskStatus Relax(MeshData<Real> *md, const Stage stage) {
                         n, eos_c, lambda_c, rhobar_s.data(), a_star_s.data(),
                         e_star_s.data(), C_s.data(), w_p * result.pressure_fraction, w_T,
                         normalized.data(), sie_s.data(), nullptr, table_only,
-                        scratch.data(), offset))
+                        scratch.data(), offset, ke))
                   return false;
               }
               return true;

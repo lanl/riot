@@ -246,6 +246,11 @@ MultiGroup<temperature>::Initialize(ParameterInput *pin, StateDescriptor *materi
                            "Update the temperature due to radiation energy exchange.");
   pkg->AddParam<>("update_temperature", update_temperature);
 
+  const std::string initialization =
+      pin->GetOrAddString("diffusion", "initialization", "thermal", {"thermal", "zero"},
+                          "Initial radiation: blackbody at the temperature, or none.");
+  pkg->AddParam<>("initialization", initialization);
+
   // Extract group structure
   const int ngroup = materials->Param<int>("ngroups");
   const auto group_bounds_hz = materials->Param<std::vector<Real>>("group_bounds");
@@ -646,6 +651,8 @@ void MultiGroup<temperature>::MeshPostInitialization(parthenon::Mesh *mesh,
   Multiphysics::FillInteriorDerived<false>(md);
 
   BlackBodyHelper bb_helper(md->GetMeshPointer());
+  const bool zero = mesh->packages.Get("multigroup_diffusion_package")
+                        ->Param<std::string>("initialization") == "zero";
   const int ngroup = pack.GetSizeHost(0, Egroup());
   using lt = RiotUtils::LoopType<>;
   auto idx_space = lt::GetIndexSpace(IndexDomain::interior, 0, pack.GetNBlocks(), md,
@@ -655,7 +662,7 @@ void MultiGroup<temperature>::MeshPostInitialization(parthenon::Mesh *mesh,
         RiotLoop::inner(idx_range, [&](const int k, const int j, const int i) {
           for (int g = 0; g < ngroup; ++g) {
             const auto [B, dBdT] = bb_helper.GetBB(g, pack(b, temperature(), k, j, i));
-            pack(b, Egroup(g), k, j, i) = B;
+            pack(b, Egroup(g), k, j, i) = zero ? 0.0 : B;
           }
         });
       });

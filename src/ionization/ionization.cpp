@@ -264,9 +264,10 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
   physics->EstimateTimestepMesh = EstimateTimestepMesh;
 
   // Source term dU/dt variables
-  physics->RegisterMeshDataSubset(
-      "dudt",
-      RiotUtils::MakePackageDudtRequirements({ccbulk::electron_internal_energy::name()}));
+  std::vector<std::string> dudt_fields{ccbulk::electron_internal_energy::name()};
+  if (advect_electron_entropy) dudt_fields.push_back(ccbulk::electron_entropy::name());
+  physics->RegisterMeshDataSubset("dudt",
+                                  RiotUtils::MakePackageDudtRequirements(dudt_fields));
 
   return physics;
 }
@@ -482,11 +483,23 @@ TaskStatus CalculateElectronPDVWork(MeshData<Real> *u0, MeshData<Real> *dudt) {
 
   auto &options = pm->packages.Get("ionization");
   const bool advect_electron_entropy = options->Param<bool>("advect_electron_entropy");
-  if (advect_electron_entropy) return TaskStatus::complete;
 
   using lt = RiotUtils::LoopType<>;
   auto idx_space = lt::GetIndexSpace(IndexDomain::interior, 0, nblocks, u0,
                                      parthenon::TopologicalElement::CC);
+  if (advect_electron_entropy) {
+    auto dz =
+        riot::MakePack<ccbulk::electron_internal_energy, ccbulk::electron_entropy>(dudt);
+    RiotLoop::outer(
+        idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
+          auto pdz = RiotLoop::make_pack_view(idx_range, dz);
+          RiotLoop::inner(idx_range, [&](const auto kji) {
+            pdz(ccbulk::electron_internal_energy(), kji) = 0.0;
+            pdz(ccbulk::electron_entropy(), kji) = 0.0;
+          });
+        });
+    return TaskStatus::complete;
+  }
   // Memory offsets to the "plus" face neighbor in each direction (zero for collapsed
   // dimensions), used to reach the i+1/j+1/k+1 face velocity via flat pack-view indexing.
   auto di = idx_space.GetDelta(X1DIR);

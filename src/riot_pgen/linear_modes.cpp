@@ -239,6 +239,7 @@ void ProblemGenerator(MeshBlock *pmb, ParameterInput *pin) {
                          SQR(v(0, ccbulk::momentum(2), k, j, i))) /
                         rho_bulk;
         const Real u_bulk = E_bulk - KE;
+        const Real u_e = do_ionization ? 0.5 * u_bulk : 0.0;
 
         // iprob==2 discontinous vfracs, iprob==3 uniform vfracs, iprob==4 smoothly
         // varying vfracs
@@ -257,19 +258,14 @@ void ProblemGenerator(MeshBlock *pmb, ParameterInput *pin) {
           v(0, ccmat::rho(0), k, j, i) = vfrac_0 * rho_bulk;
           v(0, ccmat::rho(1), k, j, i) = vfrac_1 * rho_bulk;
           // Equal material densities, so the mass fractions are the volume fractions
-          v(0, ccmat::total_material_energy(0), k, j, i) = vfrac_0 * E_bulk;
-          v(0, ccmat::total_material_energy(1), k, j, i) = vfrac_1 * E_bulk;
+          v(0, ccmat::total_material_energy(0), k, j, i) = vfrac_0 * (E_bulk - u_e);
+          v(0, ccmat::total_material_energy(1), k, j, i) = vfrac_1 * (E_bulk - u_e);
         } else { // iprob==1, single material
           v(0, ccmat::volume_fraction(0), k, j, i) = 1.0;
           v(0, ccmat::rho(0), k, j, i) = rho_bulk;
-          v(0, ccmat::total_material_energy(0), k, j, i) = E_bulk;
+          v(0, ccmat::total_material_energy(0), k, j, i) = E_bulk - u_e;
         }
-
-        // ionization correction
-        if (do_ionization) {
-          // put half the energy into electrons
-          v(0, ccbulk::electron_internal_energy(), k, j, i) = 0.5 * u_bulk;
-        }
+        if (do_ionization) v(0, ccbulk::electron_internal_energy(), k, j, i) = u_e;
       });
 
   return;

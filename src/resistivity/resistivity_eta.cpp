@@ -18,9 +18,7 @@
 // a resistive cell next to a conductor does not insulate the edge between them. The
 // grad div term of the implicit step takes the mean of the two cells on each face.
 
-#include <array>
 #include <string>
-#include <type_traits>
 
 #include <kokkos_abstraction.hpp>
 #include <parthenon/package.hpp>
@@ -30,7 +28,6 @@
 #include "microphysics/eos_riot.hpp"
 #include "resistivity.hpp"
 #include "resistivity_model.hpp"
-#include "riot_limits.hpp"
 #include "riot_utils/discrete_operators.hpp"
 #include "riot_utils/riot_loops.hpp"
 #include "variables.hpp"
@@ -227,53 +224,9 @@ KOKKOS_INLINE_FUNCTION Real MeanJouleHeating(const Coords &coords, const View &p
   return 0.25 * (heating(c) + heating(c + dp) + heating(c + dq) + heating(c + dp + dq));
 }
 
-struct UniformConductivity {};
-
-template <typename Conductivity, typename Pack>
-struct MaterialHeatShares {
-  const Conductivity &conductivity;
-  const Pack &v;
-  int b, nmat;
-  std::array<Real, RiotLimits::MAX_MATERIALS> ion_mass;
-
-  KOKKOS_INLINE_FUNCTION
-  MaterialHeatShares(const Conductivity &model, const Pack &pack, int block, int count)
-      : conductivity(model), v(pack), b(block), nmat(count) {
-    if constexpr (std::is_same_v<Conductivity, SpitzerConductivity>) {
-      for (int m = 0; m < nmat; ++m)
-        ion_mass[m] = conductivity.IonMass(v(b, ccmat::rho(m)));
-    }
-  }
-
-  template <typename Update>
-  KOKKOS_INLINE_FUNCTION void ForEach(Index3 c, const Update &update) const {
-    auto alpha = [&](int m) { return v(b, ccmat::volume_fraction(m), c.k, c.j, c.i); };
-    std::array<Real, RiotLimits::MAX_MATERIALS> weights;
-    Real sum = 0.0;
-    for (int m = 0; m < nmat; ++m) {
-      Real w = alpha(m);
-      if constexpr (std::is_same_v<Conductivity, SpitzerConductivity>) {
-        w *= conductivity(v(b, ccbulk::electron_temperature(), c.k, c.j, c.i),
-                          v(b, cm::temperature(m), c.k, c.j, c.i),
-                          v(b, cm::rho(m), c.k, c.j, c.i),
-                          v(b, cm::ionization_zbar(m), c.k, c.j, c.i), ion_mass[m]);
-      }
-      weights[m] = w;
-      sum += w;
-    }
-    for (int m = 0; m < nmat; ++m) {
-      // Zero modeled conductivity leaves only the bulk diffusivity cap.
-      update(m, sum > 0.0 ? weights[m] / sum : alpha(m));
-    }
-  }
-};
-
-template <typename Conductivity>
-TaskStatus ImplicitMaterialHeating(MeshData<Real> *md, const Conductivity &model) {
+TaskStatus ImplicitMaterialHeating(MeshData<Real> *md) {
   auto v = riot::MakePack<ccmat::total_material_energy, ccmat::volume_fraction,
-                          ccbulk::total_energy, ccbulk::bfield, ccmat::rho,
-                          ccbulk::electron_temperature, cm::temperature, cm::rho,
-                          cm::ionization_zbar, ccbulk::magnetic_energy,
+                          ccbulk::total_energy, ccbulk::bfield, ccbulk::magnetic_energy,
                           ccbulk::electron_internal_energy>(md);
   if (v.GetNBlocks() == 0) return TaskStatus::complete;
   const bool do_ionization =
@@ -284,23 +237,26 @@ TaskStatus ImplicitMaterialHeating(MeshData<Real> *md, const Conductivity &model
   RiotLoop::outer(
       idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, int b) {
         const int nmat = v.GetSize(b, ccmat::volume_fraction());
-        const MaterialHeatShares shares(model, v, b, nmat);
         RiotLoop::inner(idx_range, [&](const auto kji) {
           const Index3 c(idx_range.GetKJI(kji));
-          // After the hydro stages, so the magnetic energy holds no remesh difference
           const Real magnetic = 0.5 * (SQR(v(b, ccbulk::bfield(0), c.k, c.j, c.i)) +
                                        SQR(v(b, ccbulk::bfield(1), c.k, c.j, c.i)) +
                                        SQR(v(b, ccbulk::bfield(2), c.k, c.j, c.i)));
           v(b, ccbulk::magnetic_energy(), c.k, c.j, c.i) = magnetic;
           Real heat = v(b, ccbulk::total_energy(), c.k, c.j, c.i) - magnetic;
-          for (int m = 0; m < nmat; ++m)
+          Real alpha = 0.0;
+          for (int m = 0; m < nmat; ++m) {
             heat -= v(b, ccmat::total_material_energy(m), c.k, c.j, c.i);
-          if (do_ionization)
+            alpha += v(b, ccmat::volume_fraction(m), c.k, c.j, c.i);
+          }
+          if (do_ionization) {
             heat -= v(b, ccbulk::electron_internal_energy(), c.k, c.j, c.i);
-
-          shares.ForEach(c, [&](int m, Real share) {
-            v(b, ccmat::total_material_energy(m), c.k, c.j, c.i) += share * heat;
-          });
+            v(b, ccbulk::electron_internal_energy(), c.k, c.j, c.i) += heat;
+            return;
+          }
+          for (int m = 0; m < nmat; ++m)
+            v(b, ccmat::total_material_energy(m), c.k, c.j, c.i) +=
+                v(b, ccmat::volume_fraction(m), c.k, c.j, c.i) / alpha * heat;
         });
       });
   return TaskStatus::complete;
@@ -311,13 +267,10 @@ TaskStatus ImplicitMaterialHeating(MeshData<Real> *md, const Conductivity &model
 // count it twice. Redistribute the edge-averaged Joule heat Q with the zero-sum
 // correction (heat share - mass fraction) * Q. Any difference between Q and the
 // conservative update's resistive heating keeps its mass weighting.
-template <typename Conductivity>
-TaskStatus ExplicitCorrection(MeshData<Real> *md, MeshData<Real> *src,
-                              const Conductivity &model) {
+TaskStatus MaterialJouleHeating(MeshData<Real> *md, MeshData<Real> *src) {
   auto rate = riot::MakePack<ccmat::total_material_energy>(src);
-  auto v = riot::MakePack<ccmat::volume_fraction, ccmat::rho, cm::rho, ccbulk::rho,
-                          ffbulk::bfield, eebulk::Deta, ccbulk::electron_temperature,
-                          cm::temperature, cm::ionization_zbar>(md);
+  auto v = riot::MakePack<ccmat::volume_fraction, ccmat::rho, ccbulk::rho, ffbulk::bfield,
+                          eebulk::Deta>(md);
   if (v.GetNBlocks() == 0) return TaskStatus::complete;
   using lt = RiotUtils::LoopType<LoopConstraint::DifferentMemSpaces>;
   auto idx_space =
@@ -336,17 +289,66 @@ TaskStatus ExplicitCorrection(MeshData<Real> *md, MeshData<Real> *src,
         }
         auto pv = RiotLoop::make_pack_view(idx_range, v);
         auto &coords = v.GetCoordinates(b);
-        const MaterialHeatShares shares(model, v, b, nmat);
         RiotLoop::inner(idx_range, [&](Index3 c) {
           const Real heat = MeanJouleHeating<0>(coords, pv, c, d2, d3) +
                             MeanJouleHeating<1>(coords, pv, c, d3, d1) +
                             MeanJouleHeating<2>(coords, pv, c, d1, d2);
-          shares.ForEach(c, [&](int m, Real share) {
+          Real alpha = 0.0;
+          for (int m = 0; m < nmat; ++m)
+            alpha += v(b, ccmat::volume_fraction(m), c.k, c.j, c.i);
+          for (int m = 0; m < nmat; ++m) {
+            const Real share = v(b, ccmat::volume_fraction(m), c.k, c.j, c.i) / alpha;
             const Real mass_fraction =
                 v(b, ccmat::rho(m), c.k, c.j, c.i) / pv(ccbulk::rho(), c);
             rate(b, ccmat::total_material_energy(m), c.k, c.j, c.i) =
                 (share - mass_fraction) * heat;
-          });
+          }
+        });
+      });
+  return TaskStatus::complete;
+}
+
+// With ionization the electrons take the Joule heat, which the exchange source removes
+// from the ion work
+TaskStatus ElectronJouleHeating(MeshData<Real> *md, MeshData<Real> *src,
+                                MeshData<Real> *ion_src) {
+  auto rate = riot::MakePack<ccmat::total_material_energy>(src);
+  auto erate =
+      riot::MakePack<ccbulk::electron_internal_energy, ccbulk::electron_entropy>(ion_src);
+  auto v =
+      riot::MakePack<ffbulk::bfield, eebulk::Deta, ccbulk::rho, ccbulk::electron_pressure,
+                     ccbulk::electron_bulk_modulus, ccbulk::electron_gruneisen_parameter>(
+          md);
+  if (v.GetNBlocks() == 0) return TaskStatus::complete;
+  const bool entropy = md->GetMeshPointer()
+                           ->packages.Get("ionization")
+                           ->Param<bool>("advect_electron_entropy");
+  using lt = RiotUtils::LoopType<LoopConstraint::DifferentMemSpaces>;
+  auto idx_space =
+      lt::GetIndexSpace(IndexDomain::interior, 0, v.GetNBlocks(), md, TE::CC);
+  const Index3 d1 = KJI(idx_space.GetDelta(X1DIR));
+  const Index3 d2 = KJI(idx_space.GetDelta(X2DIR));
+  const Index3 d3 = KJI(idx_space.GetDelta(X3DIR));
+  RiotLoop::outer(
+      idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, int b) {
+        const int nmat = rate.GetSize(b, ccmat::total_material_energy());
+        auto pv = RiotLoop::make_pack_view(idx_range, v);
+        auto pe = RiotLoop::make_pack_view(idx_range, erate);
+        auto &coords = v.GetCoordinates(b);
+        RiotLoop::inner(idx_range, [&](Index3 c) {
+          const Real heat = MeanJouleHeating<0>(coords, pv, c, d2, d3) +
+                            MeanJouleHeating<1>(coords, pv, c, d3, d1) +
+                            MeanJouleHeating<2>(coords, pv, c, d1, d2);
+          for (int m = 0; m < nmat; ++m)
+            rate(b, ccmat::total_material_energy(m), c.k, c.j, c.i) = 0.0;
+          pe(ccbulk::electron_internal_energy(), c) += heat;
+          if (entropy) {
+            const Real gam = pv(ccbulk::electron_bulk_modulus(), c) /
+                             (pv(ccbulk::electron_pressure(), c) + 1e-16);
+            pe(ccbulk::electron_entropy(), c) +=
+                heat * pv(ccbulk::electron_gruneisen_parameter(), c) *
+                std::pow(pv(ccbulk::rho(), c), 1.0 - gam);
+          }
         });
       });
   return TaskStatus::complete;
@@ -355,17 +357,13 @@ TaskStatus ExplicitCorrection(MeshData<Real> *md, MeshData<Real> *src,
 
 TaskStatus AddImplicitMaterialHeating(MeshData<Real> *md) {
   Hydro::FaceToCellB(md, IndexDomain::interior);
-  auto &pkg = md->GetMeshPointer()->packages.Get("resistivity");
-  if (pkg->Param<std::string>("model") == "spitzer")
-    return ImplicitMaterialHeating(md, GetSpitzerConductivity(md));
-  return ImplicitMaterialHeating(md, UniformConductivity{});
+  return ImplicitMaterialHeating(md);
 }
 
-TaskStatus ExplicitCorrection(MeshData<Real> *md, MeshData<Real> *src) {
-  auto &pkg = md->GetMeshPointer()->packages.Get("resistivity");
-  if (pkg->Param<std::string>("model") == "spitzer")
-    return ExplicitCorrection(md, src, GetSpitzerConductivity(md));
-  return ExplicitCorrection(md, src, UniformConductivity{});
+TaskStatus ExplicitCorrection(MeshData<Real> *md, MeshData<Real> *src,
+                              MeshData<Real> *ion_src) {
+  if (ion_src != nullptr) return ElectronJouleHeating(md, src, ion_src);
+  return MaterialJouleHeating(md, src);
 }
 
 } // namespace Resistivity

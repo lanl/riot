@@ -142,14 +142,12 @@ magnetic energy and the net Poynting flux into the cell. On each face the
 flux is built from the mean resistive EMF of the edges bounding the face and
 the mean cell-centered field of the two cells, as in Athena++.
 
-The Spitzer model gives each material the same resistive
-electric field :math:`\vec{E}'`. Its Joule power per unit mixture volume is
-:math:`f_m\sigma_m |\vec{E}'|^2`, where :math:`\sigma_m\propto 1/D_{\eta,m}`.
-The material's share of the heat is therefore :math:`f_m\sigma_m / \sum_n f_n\sigma_n`.
-The constant and bulk-density models supply one diffusivity for the cell.
-Treating it as uniform gives each material its volume fraction of the heat.
-With ionization RIOT deposits this energy in the ions. The electron-ion
-coupling step can subsequently exchange it with the electrons.
+With ionization the current is carried by the electrons, so the cell's
+electrons take the Joule heat (the electron entropy too when it is advected),
+and the electron-ion coupling passes it to the ions of each material. Without
+ionization the materials take it. Each material sees the same resistive
+electric field, so its share of the heat is its volume fraction, as the
+constant and bulk-density models supply one diffusivity for the cell.
 
 ``mode`` chooses the time integration:
 

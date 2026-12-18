@@ -92,6 +92,10 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
       "Time integration of the resistive term: explicit EMF, or an operator split "
       "backward Euler step");
   const bool implicit = (mode == "implicit");
+  PARTHENON_REQUIRE_THROWS(
+      implicit || !pin->GetOrAddBoolean("physics", "fixed_fluid", false),
+      "Explicit resistivity is part of the hydro step, which physics/fixed_fluid skips; "
+      "use resistivity/mode = implicit");
   params.Add("implicit", implicit);
 
   // The power law diffusivity eta (rho / rho0)^-alpha (the constant model is alpha = 0),

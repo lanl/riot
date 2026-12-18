@@ -345,6 +345,15 @@ TaskCollection RiotDriver::RiotStepTasks() {
             strain_rate | mix_flx, Ionization::ComputePlasmaViscousFluxes, mu0.get());
       }
 
+      // compute ionization sources, if enabled
+      auto ionization_source = none;
+      if (do_ionization) {
+        ionization_source = tl.AddTask(
+            hydro_flx, Ionization::CalculateElectronPDVWork, mu0.get(),
+            RiotUtils::GetOrAddSubsetPartition(pmesh, ion_pkg, "dudt", i).get());
+        // TODO(JMM): Add heat exchange sources
+      }
+
       // integrate the face EMFs from the Riemann solve to cell edges (constrained
       // transport); these are the edge fluxes of the face magnetic field
       auto ct_emf = none;
@@ -359,8 +368,13 @@ TaskCollection RiotDriver::RiotStepTasks() {
           auto *dudt = RiotUtils::GetOrAddSubsetPartition(
                            pmesh, pmesh->packages.Get("resistivity"), "dudt", i)
                            .get();
+          auto *ion_dudt =
+              do_ionization
+                  ? RiotUtils::GetOrAddSubsetPartition(pmesh, ion_pkg, "dudt", i).get()
+                  : nullptr;
           joule_source =
-              tl.AddTask(ct_emf, Resistivity::ExplicitCorrection, mu0.get(), dudt);
+              tl.AddTask(ct_emf | ionization_source, Resistivity::ExplicitCorrection,
+                         mu0.get(), dudt, ion_dudt);
         }
       }
 
@@ -414,15 +428,6 @@ TaskCollection RiotDriver::RiotStepTasks() {
             tl.AddTask(tn_source, TNBurn::SharedSources, pmdudt_tn, pmdudt_tn, mu0.get());
       }
 
-      // compute ionization sources, if enabled
-      auto ionization_source = none;
-      if (do_ionization) {
-        ionization_source = tl.AddTask(
-            hydro_flx, Ionization::CalculateElectronPDVWork, mu0.get(),
-            RiotUtils::GetOrAddSubsetPartition(pmesh, ion_pkg, "dudt", i).get());
-        // TODO(JMM): Add heat exchange sources
-      }
-
       // receive and apply flux corrections
       auto recv_flx = tl.AddTask(start_flx_recv, parthenon::ReceiveFluxCorrections, mu0);
       auto set_flx = tl.AddTask(send_flx | recv_flx, parthenon::SetFluxCorrections, mu0);
@@ -464,13 +469,7 @@ TaskCollection RiotDriver::RiotStepTasks() {
       }
 
       // execute radial return for calculations with material strength
-      // NOTE(@jonahm): Previously, we called this after FillInteriorDerived so that the
-      // volume fractions and temperatures associated with PTE at the advanced stage can
-      // inform the strength models. Following plastic work, PTE needed to be called again
-      // after radial return.  We now move the radial return call to right after update.
-      // This implies time-lagged (by 1 RK stage) primitive data, such as cm::rho, but
-      // saves us from having to do an additional PTE solve. It also allows us fuse the
-      // failure model with radial return.
+      // Runs right after update on the advanced partial density, before the closure
       auto radial_return = none;
       if (do_strength) { // && (stage == integrator->nstages)) {
         radial_return = tl.AddTask(update, Strength::RadialReturn, mu0.get());

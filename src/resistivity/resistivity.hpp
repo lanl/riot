@@ -46,7 +46,8 @@ parthenon::TaskCollection ResistiveStep(Mesh *pmesh, parthenon::SimTime &tm,
 void FillCellResistivity(MeshData<Real> *md, const IndexDomain domain);
 TaskStatus FillResistivity(MeshData<Real> *md);
 TaskStatus AddImplicitMaterialHeating(MeshData<Real> *md);
-TaskStatus ExplicitCorrection(MeshData<Real> *md, MeshData<Real> *src);
+TaskStatus ExplicitCorrection(MeshData<Real> *md, MeshData<Real> *src,
+                              MeshData<Real> *ion_src);
 
 // resistive_operator.cpp
 TaskStatus AddResistiveFluxes(MeshData<Real> *md);

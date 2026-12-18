@@ -11,140 +11,116 @@
 #  the public, perform publicly and display publicly, and to permit others to do so.
 # ========================================================================================
 
-# Regression test based on artificial TN reactions
+# Regression test based on artificial TN reactions. The DT fuel alone is checked against
+# the analytic burn. The same fuel sharing the cell with an inert gas of negligible heat
+# capacity, with frozen pressure and thermal relaxation and the same time steps, keeps
+# the volume, density, heating and so burn of the fuel alone, to round-off.
 
 # Modules
 import logging
 import numpy as np
 import scripts.utils.riot as riot
-import subprocess
 from phdf import phdf
 
 logger = logging.getLogger("riot" + __name__[7:])  # set logger name
 
 drho_tol = 1.0e-14
 iso_tol = np.array([2.0e-6, 2.0e-7, 5.0e-5, 5.0e-5])
+roundoff_tol = 1.0e-12
+
+file_id = "tn/tn_test"
+ALPHA = 0.4
+FROZEN = ["closure/pressure=frozen", "closure/thermal=frozen"]
+# (name, deck options, closure)
+CASES = [("pure", ["--alpha", "1.0"], []), ("mixed", ["--alpha", str(ALPHA)], FROZEN)]
+
+
+def problem_id(name):
+    return "tn_reaction_" + name
 
 
 # Run riot
 def run(**kwargs):
-    logger.debug("Generating input " + __name__)
-    riot.generate("tn/tn_test.py")
-    logger.debug("Runnning test " + __name__)
-    arguments = [
-        "parthenon/time/tlim=1.0e-8",
-        "parthenon/time/nlim=100",
-        "parthenon/time/integrator=rk2",
-        "parthenon/mesh/nx1=4",
-        "parthenon/mesh/nx2=1",
-        "parthenon/mesh/nx3=1",
-        "parthenon/meshblock/nx1=4",
-        "parthenon/meshblock/nx2=1",
-        "parthenon/meshblock/nx3=1",
-        "hydro/recon=plm",
-        "parthenon/output1/dt=1.0e-9",
-        "tnburn/deposit_locally_1=true",
-        "isotope_data/filename=../../../inputs/tn/dummy_tn_data.hdf5",
-    ]
-    riot.mpirun(1, "tn/tn_test.rin", arguments)
+    for name, deck, closure in CASES:
+        logger.debug(f"Generating input {file_id} {' '.join(deck)}")
+        riot.generate(file_id + ".py", deck)
+        logger.debug(f"Running {name}")
+        arguments = [
+            "parthenon/time/nlim=100",
+            "parthenon/time/dt_force=2.0e-10",
+            f"parthenon/job/problem_id={problem_id(name)}",
+        ]
+        riot.mpirun(1, file_id + ".rin", arguments + closure)
+
+
+def load(name, tag="final"):
+    data = phdf(f"build/src/{problem_id(name)}.out1.{tag}.phdf")
+    get = lambda field: data.Get(field, False, False)[0, ..., 0, 0, :]
+    return dict(
+        time=data.Time,
+        rho=get("c.c.mat.rho_0")[0],
+        iso=get("c.c.mat.iso_0"),
+        alpha=get("c.c.mat.volume_fraction_0")[0],
+        T=get("c.m.temperature_0")[0],
+    )
+
+
+def analytic():
+    """The fuel alone against the burn at the initial rate."""
+    status = True
+    out = [load("pure", "%05d" % i if i <= 9 else "final") for i in range(11)]
+    times = np.array([o["time"] for o in out])
+    rho = np.array([o["rho"][0] for o in out])
+    iso = np.array([o["iso"][:, 0] for o in out]).T
+    masses_amu = np.array([1.00866, 2.0141, 3.0155, 4.0026])
+    masses_cgs = masses_amu * 1.660538921e-24
+    rate = masses_amu[1] * masses_amu[2] * 5e26 * np.array([1, -1, -1, 1])
+    mass_init = np.array([0, masses_amu[1], masses_amu[2], 0])
+    mass_true = np.array([mass_init + rate * masses_cgs * t for t in times]).T
+    # The material isotopes are D, T, alpha, n
+    true = mass_true[[1, 2, 3, 0]]
+    drho = np.max(np.abs(iso.sum(0) - rho) / rho)
+    if drho > drho_tol:
+        logger.warning(
+            f"Isotope masses do not sum to the material density: {drho:g} tol {drho_tol:g}"
+        )
+        status = False
+    tiny = np.finfo(float).eps
+    errs = np.abs(iso - true) / (true + tiny)
+    for s in range(4):
+        idx = np.argmax(errs[s])
+        if errs[s, idx] > iso_tol[s]:
+            logger.warning(
+                f"Isotope {s} does not match the exact solution: idx {idx} value "
+                f"{iso[s, idx]:g} true {true[s, idx]:g} err {errs[s, idx]:g} "
+                f"tol {iso_tol[s]:g}"
+            )
+            status = False
+    return status
+
+
+def mixture():
+    """The mixed fuel against the fuel alone."""
+    pure, mixed = load("pure"), load("mixed")
+    status = pure["time"] == mixed["time"]
+    if not status:
+        logger.warning(f"Final times differ: {pure['time']} {mixed['time']}")
+    errs = {
+        "fuel volume fraction": np.abs(mixed["alpha"] / ALPHA - 1.0).max(),
+        "fuel isotopes": (
+            np.abs(mixed["iso"] / mixed["alpha"] - pure["iso"]) / pure["iso"]
+        ).max(),
+        "fuel temperature": np.abs(mixed["T"] / pure["T"] - 1.0).max(),
+    }
+    for what, err in errs.items():
+        print(f"  mixed vs alone: {what} {err:.3e} (bound {roundoff_tol:.0e})")
+        if not err <= roundoff_tol:
+            logger.warning(f"The mixed {what} differs from the fuel alone")
+            status = False
+    return status
 
 
 # Analyze outputs
 def analyze():
     logger.debug("Analyzing test " + __name__)
-    analyze_status = True
-    # Read in data
-    times = []
-    rho_riot = []
-    iso_0_0_riot = []
-    iso_0_1_riot = []
-    iso_0_2_riot = []
-    iso_0_3_riot = []
-    for i in range(0, 11):
-        tag = "%05d" % i if i <= 9 else "final"
-        data_riot = phdf("build/src/tn_test.out1." + tag + ".phdf")
-        times.append(data_riot.Time)
-        rho_riot.append(data_riot.Get("c.c.mat.rho_0", False, False)[0, 0, 0, 0])
-        iso_riot = data_riot.Get("c.c.mat.iso_0", False, False)
-        iso_0_0_riot.append(iso_riot[0, 0, 0, 0])
-        iso_0_1_riot.append(iso_riot[0, 1, 0, 0])
-        iso_0_2_riot.append(iso_riot[0, 2, 0, 0])
-        iso_0_3_riot.append(iso_riot[0, 3, 0, 0])
-    # Extract only one cell in 4 zone mesh
-    rho = [tt[0] for tt in rho_riot]
-    iso_0_0 = np.array([tt[0] for tt in iso_0_0_riot])
-    iso_0_1 = np.array([tt[0] for tt in iso_0_1_riot])
-    iso_0_2 = np.array([tt[0] for tt in iso_0_2_riot])
-    iso_0_3 = np.array([tt[0] for tt in iso_0_3_riot])
-    # Analytic solution
-    masses_amu = np.array([1.00866, 2.0141, 3.0155, 4.0026])
-    masses_cgs = masses_amu * 1.660538921e-24
-    rate = masses_amu[1] * masses_amu[2] * 5e26 * np.array([1, -1, -1, 1])
-    mass_init = np.array([0, masses_amu[1], masses_amu[2], 0])
-    mass_true = np.array([mass_init + rate * masses_cgs * time for time in times]).T
-    # Check failure modes
-    iso_sum = iso_0_0 + iso_0_1 + iso_0_2 + iso_0_3
-    drho = np.max(np.abs(iso_sum - rho) / rho)
-    if drho > drho_tol:
-        logger.warning(
-            "Isotope masses do not appropriately sum to bulk "
-            "delta: {0:g} tol: {1:g}".format(drho, drho_tol)
-        )
-        analyze_status = False
-    tiny = np.finfo(float).eps
-    iso_errs = np.array(
-        [
-            np.max(np.abs(iso_0_0 - mass_true[1]) / (mass_true[1] + tiny)),
-            np.max(np.abs(iso_0_1 - mass_true[2]) / (mass_true[2] + tiny)),
-            np.max(np.abs(iso_0_2 - mass_true[3]) / (mass_true[3] + tiny)),
-            np.max(np.abs(iso_0_3 - mass_true[0]) / (mass_true[0] + tiny)),
-        ]
-    )
-    iso_idxs = np.array(
-        [
-            np.where(
-                (np.abs(iso_0_0 - mass_true[1]) / (mass_true[1] + tiny)) >= iso_errs[0]
-            )[0][0],
-            np.where(
-                (np.abs(iso_0_1 - mass_true[2]) / (mass_true[2] + tiny)) >= iso_errs[1]
-            )[0][0],
-            np.where(
-                (np.abs(iso_0_2 - mass_true[3]) / (mass_true[3] + tiny)) >= iso_errs[2]
-            )[0][0],
-            np.where(
-                (np.abs(iso_0_3 - mass_true[0]) / (mass_true[0] + tiny)) >= iso_errs[3]
-            )[0][0],
-        ]
-    )
-
-    if np.any(iso_errs > iso_tol):
-        logger.warning(
-            "Isotope masses do not match exact solution: \n"
-            "iso_0_0 :: idx: {} value: {:g} true: {:g} err: {:g} tol: {:g} \n"
-            "iso_0_1 :: idx: {} value: {:g} true: {:g} err: {:g} tol: {:g} \n"
-            "iso_0_2 :: idx: {} value: {:g} true: {:g} err: {:g} tol: {:g} \n"
-            "iso_0_3 :: idx: {} value: {:g} true: {:g} err: {:g} tol: {:g} ".format(
-                iso_idxs[0],
-                iso_0_0[iso_idxs[0]],
-                mass_true[1][iso_idxs[0]],
-                iso_errs[0],
-                iso_tol[0],
-                iso_idxs[1],
-                iso_0_1[iso_idxs[1]],
-                mass_true[2][iso_idxs[1]],
-                iso_errs[1],
-                iso_tol[1],
-                iso_idxs[2],
-                iso_0_2[iso_idxs[2]],
-                mass_true[3][iso_idxs[2]],
-                iso_errs[2],
-                iso_tol[2],
-                iso_idxs[3],
-                iso_0_3[iso_idxs[3]],
-                mass_true[0][iso_idxs[3]],
-                iso_errs[3],
-                iso_tol[3],
-            )
-        )
-        analyze_status = False
-    return analyze_status
+    return analytic() & mixture()

@@ -240,10 +240,8 @@ TaskStatus CalculateStrengthSource(MeshData<Real> *state, MeshData<Real> *src) {
 //----------------------------------------------------------------------------------------
 //! \fn  TaskStatus Strength::RadialReturn
 //! \brief Execute radial return for strength calculations
-//! NOTE(@jonahm): This function is called immediately after update, and before any PTE
-//! calls, hence, we end up working on lagged "primitive" variables like the density
-//! and temperature (which may affect some strength models). This choice eliminates an
-//! additional PTE call.
+//! Called right after update, before the closure, so the models see
+//! the advanced partial density but lagged temperature and pressure.
 //! NOTE(@pdmullen): What are the consequences of the failure model not being informed by
 //! materials "removed" in PTE calls or materials masked in PostCommsFillDerived?
 TaskStatus RadialReturn(MeshData<Real> *md) {
