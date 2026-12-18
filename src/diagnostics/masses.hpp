@@ -22,5 +22,6 @@
 namespace masses {
 
 std::vector<Real> ReduceMassesLocal(parthenon::MeshData<Real> *md);
+std::vector<Real> ReduceMassMomentsLocal(parthenon::MeshData<Real> *md);
 
 } // namespace masses

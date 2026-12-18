@@ -14,6 +14,7 @@
 
 #include <string>
 
+#include "diagnostics/masses.hpp"
 #include "riot_utils/riot_loops.hpp"
 #include "riot_utils/riot_utils.hpp"
 #include "self_gravity/multipole.hpp"
@@ -36,8 +37,17 @@ MultipoleSolver::MultipoleSolver(ParameterInput *pin, StateDescriptor *pkg) {
 
   // Default value for nrbin_: 4 * nx1
   const int nrbin_default = 4 * pin->GetInteger("parthenon/mesh", "nx1");
-  this->nrbin_ =
+  nrbin_ =
       pin->GetOrAddInteger(block_name, "nrbin", nrbin_default, "Number of radial bins");
+
+  // Maximum binning radius (relative to center-of-mass)
+  // Default: (x1min + x1max) / 2
+  Real x1min = pin->GetReal("parthenon/mesh", "x1min");
+  Real x1max = pin->GetReal("parthenon/mesh", "x1max");
+  const Real rmax_default = (x1min + x1max) / 2.0;
+  rmax_ = pin->GetOrAddReal(
+      block_name, "rmax", rmax_default,
+      "Maximum radius relative to center of mass for which to bin mass");
 
   // Where to apply center-of-mass correction
   std::string center =
@@ -50,10 +60,13 @@ MultipoleSolver::MultipoleSolver(ParameterInput *pin, StateDescriptor *pkg) {
     center_[1] = pin->GetReal(block_name, "center_x2");
     center_[2] = pin->GetReal(block_name, "center_x3");
   }
+  inert_matid_ = pkg->Param<int>("inert_matid");
+  reduce_com_.val.resize(4, 0.0); // (M, sum m x1, sum m x2, sum m x3)
 
   // Per-rank bin buffers, shared by all partitions on the rank
   m_local_ = Kokkos::View<Real *>("m_local", nrbin_);
   m_enc_ = Kokkos::View<Real *>("m_enc", nrbin_ + 1);
+  phi_rad_ = Kokkos::View<Real *>("phi_rad", nrbin_ + 1);
   reduce_mass_.val.resize(nrbin_, 0.0);
 }
 
@@ -77,11 +90,69 @@ TaskStatus ZeroPotential(MeshData<Real> *md) {
 }
 } // namespace
 
-// stub: phi = 0 until the monopole replaces it in step 7
 TaskID MultipoleSolver::AddPotentialTasks(TaskList &tl, TaskID dep, Mesh *pmesh,
                                           int partition, Real stage_time) {
+  using TQ = parthenon::TaskQualifier;
+  using reduce_t = AllReduce<std::vector<Real>>;
   auto &md_base = pmesh->mesh_data.GetOrAdd("base", partition);
-  return tl.AddTask(dep, ZeroPotential, md_base.get());
+
+  // Center of mass: each partition adds its moments, then one reduction over ranks
+  // NOTE(AH): Since the mass moments are calculated via a diagnostic functions,
+  // this involves more global reductions than necessary, making this potentially
+  // rather expensive. However, I assume that if the center of mass moves significantly
+  // one would use a Poisson based solver anyway in a production setup.
+  auto center = dep;
+  if (com_update_) {
+    auto zero = tl.AddTask(TQ::once_per_region, dep, [this]() {
+      std::fill(reduce_com_.val.begin(), reduce_com_.val.end(), 0.0);
+      return TaskStatus::complete;
+    });
+    auto accum = tl.AddTask(TQ::local_sync, zero, &MultipoleSolver::AccumulateMassMoments,
+                            this, md_base.get());
+    auto start = tl.AddTask(TQ::once_per_region, accum, &reduce_t::StartReduce,
+                            &reduce_com_, MPI_SUM);
+    auto check = tl.AddTask(TQ::once_per_region | TQ::local_sync, start,
+                            &reduce_t::CheckReduce, &reduce_com_);
+    center = tl.AddTask(TQ::once_per_region | TQ::local_sync, check,
+                        &MultipoleSolver::CalculateCenterOfMass, this);
+  }
+
+  auto zero_bins = tl.AddTask(TQ::once_per_region, center,
+                              &MultipoleSolver::ZeroRadialBins, this, md_base.get());
+
+  return tl.AddTask(center, ZeroPotential, md_base.get());
+}
+
+TaskStatus MultipoleSolver::ZeroRadialBins(MeshData<Real> *md) {
+  Kokkos::deep_copy(m_local_, 0.0);
+  Kokkos::deep_copy(m_enc_, 0.0);
+  Kokkos::deep_copy(phi_rad_, 0.0);
+
+  return TaskStatus::complete;
+}
+
+// Add this partition's mass and first moments, summed over the non-inert materials
+TaskStatus MultipoleSolver::AccumulateMassMoments(MeshData<Real> *md) {
+  const auto mass = masses::ReduceMassesLocal(md);
+  const auto moments = masses::ReduceMassMomentsLocal(md);
+  for (int m = 0; m < static_cast<int>(mass.size()); m++) {
+    if (m == inert_matid_) continue;
+    reduce_com_.val[0] += mass[m];
+    for (int d = 0; d < 3; d++) {
+      reduce_com_.val[1 + d] += moments[3 * m + d];
+    }
+  }
+  return TaskStatus::complete;
+}
+
+// Center of mass from the reduced moments; keep the previous center if there is no mass
+TaskStatus MultipoleSolver::CalculateCenterOfMass() {
+  const Real mtot = reduce_com_.val[0];
+  if (mtot <= 0.0) return TaskStatus::complete;
+  for (int d = 0; d < 3; d++) {
+    center_[d] = reduce_com_.val[1 + d] / mtot;
+  }
+  return TaskStatus::complete;
 }
 
 } // namespace SelfGravity

@@ -35,19 +35,24 @@ class MultipoleSolver : public GravitySolver {
   TaskID AddPotentialTasks(TaskList &tl, TaskID dep, Mesh *pmesh, int partition,
                            Real stage_time) override;
 
-  TaskStatus ZeroRadialBins();
+  TaskStatus ZeroRadialBins(MeshData<Real> *md);
+  TaskStatus AccumulateMassMoments(MeshData<Real> *md);
   TaskStatus CalculateCenterOfMass();
   TaskStatus BuildRadialTables();
 
  protected:
-  int nrbin_;                    // Number of radial bins in the table
+  int nrbin_;       // Number of radial bins in the table
+  Real rmax_;       // Maximum radius up to which to calculate the potential
+  int inert_matid_; // Material excluded from gravity and center of mass calcuation
   Kokkos::View<Real *> m_local_; // Per-rank binned mass
   Kokkos::View<Real *> m_enc_;   // Per-rank enclosed mass
+  Kokkos::View<Real *> phi_rad_; // Per-rank radial potential
 
   bool com_update_;            // If true, center of mass is updated before binning mass
   std::array<Real, 3> center_; // Expansion center
 
-  AllReduce<std::vector<Real>> reduce_mass_; // Reduced mass
+  AllReduce<std::vector<Real>> reduce_mass_; // Reduced enclosed mass
+  AllReduce<std::vector<Real>> reduce_com_;  // Total mass and its first moments
 };
 
 } // namespace SelfGravity
