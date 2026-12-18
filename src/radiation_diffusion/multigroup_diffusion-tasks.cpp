@@ -485,7 +485,7 @@ parthenon::TaskStatus MultiGroupTasks<temperature>::CorrectTotalEnergy(
 
   // The electron heat goes to u_e alone. Without electrons the heat is deposited from the
   // temperatures before the solve to the advanced one.
-  constexpr bool split_electrons =
+  static constexpr bool split_electrons =
       std::is_same_v<temperature, ccbulk::electron_temperature>;
   auto &materials = pmesh->packages.Get("materials");
   const auto &eos = materials->Param<RiotEOS::EOS_Array_t>(
@@ -511,6 +511,7 @@ parthenon::TaskStatus MultiGroupTasks<temperature>::CorrectTotalEnergy(
                                         eos_from_matid, nphase, eos_map);
 
         idx_range.TeamBarrier();
+        [[maybe_unused]] auto &eos_ = eos;
         RiotLoop::inner(idx_range, [&](const int k, const int j, const int i) {
           Real &eint = pack_base(b, internal_energy(), k, j, i);
           const Real dE = eint_new(k, j, i) - eint;
@@ -518,7 +519,7 @@ parthenon::TaskStatus MultiGroupTasks<temperature>::CorrectTotalEnergy(
             eint = eint_new(k, j, i);
           } else {
             Closure::DepositEnergy(
-                dE, eos, eos_map.data(), pack_base, b, k, j, i,
+                dE, eos_, eos_map.data(), pack_base, b, k, j, i,
                 [&](const int m) { return pack_base(b, cm::temperature(m), k, j, i); },
                 [&](const int) { return pack_base(b, temperature(), k, j, i); });
           }

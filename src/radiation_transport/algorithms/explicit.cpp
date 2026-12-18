@@ -918,6 +918,7 @@ TaskStatus ApplyRHS(MeshData<Real> *md, const Real dt) {
           // Feedback to the matter
           if (affect_fluid) {
             tbase = tadv; // overwritten upon PTE
+            [[maybe_unused]] auto &nphase_ = nphase;
             if constexpr (coupled::electrons) {
               pack(b, internal_energy(), k, j, i) += delta_er;
             } else {
@@ -925,7 +926,7 @@ TaskStatus ApplyRHS(MeshData<Real> *md, const Real dt) {
               // The first starts from the material temperatures, the next from the
               // common temperature of the substep before.
               std::array<int, RiotLimits::MAX_MATERIALS> map;
-              RiotEOS::FillEosMap<ccmat::rho>(pack, b, nmat1 + 1, eos_map, nphase, map);
+              RiotEOS::FillEosMap<ccmat::rho>(pack, b, nmat1 + 1, eos_map, nphase_, map);
               Closure::DepositEnergy(
                   delta_er, eos, map.data(), pack, b, k, j, i,
                   [&](const int m) {
