@@ -12,7 +12,7 @@ powered by a variety of device-side development tools such as Cuda,
 OpenMP, and OpenACC. This implies several constraints on code
 style. Here we briefly discuss a few things one should be aware of.
 
-* **`portability decorators:** Functions that should be run on device
+* **Portability decorators:** Functions that should be run on device
   needs to be decorated with one of the following macros:
   ``KOKKOS_FUNCTION``, ``KOKKOS_INLINE_FUNCTION``,
   ``KOKKOS_FORCEINLINE_FUNCTION``. These macros are imported from the
@@ -52,7 +52,7 @@ style. Here we briefly discuss a few things one should be aware of.
 .. _implementing-plugins:
 
 Implementing the plugin interface
---------------------------------
+---------------------------------
 
 Plugins add downstream physics to ``riot`` through the
 ``riot_plugins::Plugins`` interface. Select the plugin source directory
