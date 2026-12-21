@@ -13,14 +13,15 @@
 
 """Toolkit-independent viewer state and orchestration."""
 
-from dataclasses import replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from .errors import DumpOpenError, brief, InvalidSelectionError, UnknownVariableError
 from .models import (
     AxisLimits,
     CameraState,
-    ComparisonMode,
+    DatasetEntry,
+    MatchMode,
     LineoutDirection,
     LineoutSpec,
     LineoutState,
@@ -44,10 +45,25 @@ from .phdf_source import (
     dump_time,
     phdf_series_key,
 )
+from .datasets import unambiguous_names
 from .lineout import LineoutView, lineout_bounds, reflected_extent
 from .prefetch import DumpPrefetcher
 from .ranges import finite_range, suggest_ranges
 from .session import RshowSession
+
+# Dumps that may be loading ahead at once (frames x datasets during playback).
+PREFETCH_SLOTS = 6
+
+
+@dataclass
+class _Run:
+    """An open dump series and how it takes part in stepping and drawing."""
+
+    session: RshowSession
+    hidden: bool = False
+    linked: bool = True
+    name: str = ""  # chosen by the user; blank means the automatic name
+    times: dict = field(default_factory=dict)
 
 
 class RshowViewer:
@@ -60,13 +76,13 @@ class RshowViewer:
     ):
         self._reader_factory = reader_factory
         self.session = RshowSession(reader_factory)
-        self.comparison_session = RshowSession(reader_factory)
-        self._prefetcher = DumpPrefetcher(reader_factory)
+        self._prefetcher = DumpPrefetcher(reader_factory, slots=PREFETCH_SLOTS)
         self._time_reader = time_reader
-        self._comparison_paths = ()
-        self._comparison_times = {}
-        self._comparison_enabled = False
-        self._comparison_mode = ComparisonMode.TIME
+        # Open dump series: ``self.session`` is the first (primary) one; the others
+        # are in ``_extra_runs``.
+        self._primary_run = _Run(self.session)
+        self._extra_runs: list[_Run] = []
+        self._match_mode = MatchMode.TIME
         self._primary = None
         self._additional_panels = ()
         self._panel_settings = (PanelSettings(),)
@@ -92,25 +108,55 @@ class RshowViewer:
     def dump_info(self):
         return self.session.dump_info
 
-    @property
-    def comparison_dataset(self):
-        return self.comparison_session.dataset if self.comparison_active else None
+    # -- open datasets ---------------------------------------------------------------
 
     @property
-    def comparison_info(self):
-        return self.comparison_session.dump_info
+    def match_mode(self) -> MatchMode:
+        return self._match_mode
+
+    def _runs(self) -> list["_Run"]:
+        """Every open dataset, primary first (empty while nothing is open)."""
+        if self.session.dataset is None:
+            return []
+        return [self._primary_run, *self._extra_runs]
+
+    def _visible_runs(self) -> list["_Run"]:
+        return [run for run in self._runs() if not run.hidden]
+
+    def visible_datasets(self) -> tuple:
+        """The datasets that are drawn (open and not hidden), primary first."""
+        return tuple(run.session.dataset for run in self._visible_runs())
 
     @property
-    def comparison_active(self) -> bool:
-        return self._comparison_enabled and self.comparison_session.dataset is not None
+    def datasets(self) -> tuple[DatasetEntry, ...]:
+        """Every open dataset with its short unambiguous name and state."""
+        runs = self._runs()
+        names = unambiguous_names([run.session.dump_info.path for run in runs])
+        entries = []
+        for index, (run, name) in enumerate(zip(runs, names)):
+            info = run.session.dump_info
+            paths = info.neighboring_dumps
+            try:
+                position = paths.index(info.path)
+            except ValueError:
+                position = 0
+            entries.append(
+                DatasetEntry(
+                    index,
+                    run.name or name,
+                    info.path,
+                    paths,
+                    position,
+                    info.time,
+                    run.hidden,
+                    run.linked,
+                    name,
+                )
+            )
+        return tuple(entries)
 
-    @property
-    def comparison_enabled(self) -> bool:
-        return self._comparison_enabled
-
-    @property
-    def comparison_mode(self) -> ComparisonMode:
-        return self._comparison_mode
+    def visible_labels(self) -> tuple[str, ...]:
+        return tuple(entry.label for entry in self.datasets if not entry.hidden)
 
     @property
     def primary_selection(self) -> FieldSelection | None:
@@ -242,7 +288,7 @@ class RshowViewer:
         self._normalize_slice()
         self._normalize_lineout()
         self._normalize_scene_slices()
-        self._reconcile_comparison()
+        self._reconcile_runs()
         return info
 
     def consume_notices(self) -> list[str]:
@@ -250,26 +296,39 @@ class RshowViewer:
         notices, self._notices = self._notices, []
         return notices
 
-    def _reconcile_comparison(self) -> None:
-        """Keep run B only while it still matches the freshly opened run A.
+    def _reconcile_runs(self) -> None:
+        """Bring the other open series in line with the freshly opened primary.
 
-        Opening a different result can leave run B with another dimensionality or
-        without the plotted variables. Rather than failing the open (which would
-        leave the user with a half-updated viewer) run B is closed and a notice is
-        recorded for the front end to display.
+        Opening a different result can leave another series with a different
+        dimensionality or without the plotted variables. Rather than failing the
+        open (which would leave the user with a half-updated viewer) such a series
+        is closed and a notice is recorded for the front end to display.
         """
-        if not (self._comparison_enabled and self._comparison_paths):
-            return
-        try:
-            self.sync_comparison()
-            for selection in (self._primary, *self._additional_panels):
-                if selection is not None:
-                    self.comparison_dataset.variable_info(selection.variable)
-        except Exception as exc:
-            self.clear_comparison()
-            self._notices.append(
-                f"Run B was closed because it does not match: {brief(exc, 300)}"
-            )
+        for run in list(self._extra_runs):
+            try:
+                for selection in (self._primary, *self._additional_panels):
+                    if selection is not None:
+                        run.session.dataset.variable_info(selection.variable)
+                if run.session.dump_info.dimension is not self.dump_info.dimension:
+                    raise InvalidSelectionError("it has a different dimensionality")
+            except Exception as exc:
+                self._drop_run(run, exc)
+        if self._primary_run.linked:
+            self._sync_runs(self._primary_run)
+
+    def _drop_run(self, run: "_Run", reason) -> None:
+        runs = self._runs()
+        name = next(
+            (entry.label for entry, other in zip(self.datasets, runs) if other is run),
+            "A dataset",
+        )
+        run.session.close()
+        if run in self._extra_runs:
+            self._extra_runs.remove(run)
+        self.clear_locked_ranges()
+        self._notices.append(
+            f"{name} was closed because it does not match: {brief(reason, 300)}"
+        )
 
     def prefetch(self, path: Path | None) -> None:
         """Start loading ``path`` (typically the next frame) in the background.
@@ -289,36 +348,130 @@ class RshowViewer:
                 self._resolved_selection(selection)
                 for selection in (self._primary, *self._additional_panels)
             )
-            self._prefetcher.request(path, selections)
+            self._prefetcher.want([path], selections)
         except Exception:
             pass
 
-    def reload(self):
-        if self.dump_info is None:
-            raise DumpOpenError("No dump is open")
-        return self.open(self.dump_info.path)
+    def prefetch_next(
+        self, loop: bool = False, index: int = 0, depth: int | None = None
+    ) -> None:
+        """Start loading the next frames of every dataset that will be shown.
 
-    def step(self, amount: int):
+        ``index`` is the dataset whose dump changes next (the one being played).
+        The following ``depth`` dumps of its series are loaded, together with the
+        dumps that every linked dataset will show for each of them, so playback
+        finds all of them ready. By default the lookahead is as deep as the
+        prefetch slots allow for the number of datasets (at most three frames). It
+        is a hint: any failure is ignored.
+        """
+        runs = self._runs()
+        if not runs or self._primary is None or not 0 <= index < len(runs):
+            return
+        try:
+            driver = runs[index]
+            info = driver.session.dump_info
+            paths = info.neighboring_dumps
+            try:
+                position = paths.index(info.path)
+            except ValueError:
+                return
+            followers = (
+                [run for run in runs if run is not driver and run.linked]
+                if driver.linked
+                else []
+            )
+            if depth is None:
+                depth = max(1, min(3, PREFETCH_SLOTS // (1 + len(followers))))
+            current = {run.session.dump_info.path for run in runs}
+            targets = []
+            for step in range(1, depth + 1):
+                target = position + step
+                if target >= len(paths):
+                    if not loop:
+                        break
+                    target %= len(paths)
+                frame = paths[target]
+                for run, path in [
+                    (driver, frame),
+                    *[(run, self._match_path(run, driver, frame)) for run in followers],
+                ]:
+                    if path not in current and path not in targets:
+                        targets.append(path)
+            selections = tuple(
+                self._resolved_selection(selection)
+                for selection in (self._primary, *self._additional_panels)
+            )
+            self._prefetcher.want(targets, selections)
+        except Exception:
+            pass
+
+    def reload(self, index: int | None = None):
+        """Re-read dataset ``index`` from disk (every dataset when ``None``)."""
         if self.dump_info is None:
             raise DumpOpenError("No dump is open")
-        paths = self.dump_info.neighboring_dumps
+        if index is not None:
+            return self.open_in(index, self._run_at(index).session.dump_info.path)
+        info = self.open(self.dump_info.path)
+        for position in range(1, len(self._runs())):
+            self.open_in(position, self._runs()[position].session.dump_info.path)
+        return info
+
+    def session_for(self, index: int) -> RshowSession:
+        """The session holding dataset ``index`` (0 is :attr:`session`)."""
+        return self._run_at(index).session
+
+    def _run_at(self, index: int) -> "_Run":
+        runs = self._runs()
+        if not 0 <= index < len(runs):
+            raise InvalidSelectionError(f"There is no dataset {index}")
+        return runs[index]
+
+    def open_in(self, index: int, path: Path):
+        """Open ``path`` in dataset ``index``; linked datasets follow it."""
+        if index == 0:
+            return self.open(path)
+        run = self._run_at(index)
+        info = self._open_in_run(run, Path(path))
+        if run.linked:
+            self._sync_runs(run)
+        self.clear_locked_ranges()
+        return info
+
+    def _open_in_run(self, run: "_Run", path: Path):
+        staged = RshowSession(self._reader_factory)
         try:
-            current = paths.index(self.dump_info.path)
+            info = self._open_staged(
+                staged, (path,), self._adopt_prefetched(staged, path)
+            )
+        except Exception:
+            staged.close()
+            raise
+        self._install_session(run, staged)
+        return info
+
+    def step(self, amount: int, index: int = 0):
+        """Step dataset ``index`` by ``amount`` dumps (linked datasets follow)."""
+        run = self._run_at(index)
+        info = run.session.dump_info
+        paths = info.neighboring_dumps
+        try:
+            current = paths.index(info.path)
         except ValueError:
             current = 0
-        target = paths[max(0, min(len(paths) - 1, current + amount))]
-        return self.open(target)
+        return self.open_in(index, paths[max(0, min(len(paths) - 1, current + amount))])
 
-    def next_path(self, loop: bool = False) -> Path | None:
-        if self.dump_info is None:
+    def next_path(self, loop: bool = False, index: int = 0) -> Path | None:
+        runs = self._runs()
+        if not runs or not 0 <= index < len(runs):
             return None
-        paths = self.dump_info.neighboring_dumps
+        info = runs[index].session.dump_info
+        paths = info.neighboring_dumps
         try:
-            index = paths.index(self.dump_info.path) + 1
+            position = paths.index(info.path) + 1
         except ValueError:
-            index = 0
-        if index < len(paths):
-            return paths[index]
+            position = 0
+        if position < len(paths):
+            return paths[position]
         return paths[0] if loop and paths else None
 
     def select_primary(self, variable: str, indices=()) -> FieldSelection:
@@ -597,53 +750,53 @@ class RshowViewer:
         return bool(self._series_ranges) and self._value_scale_locked
 
     def find_series_ranges(self, progress=None) -> list[AxisLimits] | None:
-        """Find every panel's value range over the whole output series and lock to it.
+        """Find every panel's value range over all open series and lock to it.
 
-        Each dump of the open series (and run B's matching dumps while a comparison
-        is shown) is read once. The union of the panels' value ranges, plus the
-        y range of line plots, is remembered and the value scale is locked, so the
-        ranges stay fixed while stepping or playing through the series. Dumps that
-        cannot be read or lack a panel's variable are skipped. ``progress(done,
-        total)`` may return ``False`` to cancel, in which case nothing changes and
-        ``None`` is returned. The result has one :class:`AxisLimits` per panel
-        (hidden ones included) holding the ``value_*`` range and, for line plots,
-        ``y_*``.
+        Each dump of every drawn dataset's series is read once. The union of the
+        panels' value ranges, plus the y range of line plots, is remembered and the
+        value scale is locked, so the ranges stay fixed while stepping or playing
+        through the series. Dumps that cannot be read or lack a panel's variable
+        are skipped. ``progress(done, total)`` may return ``False`` to cancel, in
+        which case nothing changes and ``None`` is returned. The result has one
+        :class:`AxisLimits` per panel (hidden ones included) holding the ``value_*``
+        range and, for line plots, ``y_*``.
         """
         if self.dataset is None or self._primary is None:
             raise DumpOpenError("No dump is open")
         panels = self.panels
-        paths = tuple(self.dump_info.neighboring_dumps) or (self.dump_info.path,)
-        partners = self.comparison_paths_for(paths) if self.comparison_active else None
+        series = [
+            tuple(run.session.dump_info.neighboring_dumps)
+            or (run.session.dump_info.path,)
+            for run in (self._visible_runs() or self._runs())
+        ]
+        total = sum(len(paths) for paths in series)
         found = [None] * len(panels)
         reader = RshowSession(self._reader_factory)
-        partner_reader = RshowSession(self._reader_factory)
+        done = 0
         try:
-            for done, path in enumerate(paths):
-                if progress is not None and progress(done, len(paths)) is False:
-                    return None
-                try:
-                    reader.open(path)
-                    extra = ()
-                    if partners is not None:
-                        partner_reader.open(partners[done])
-                        extra = (partner_reader.dataset,)
-                except Exception:
-                    continue
-                for index, panel in enumerate(panels):
+            for paths in series:
+                for path in paths:
+                    if progress is not None and progress(done, total) is False:
+                        return None
+                    done += 1
                     try:
-                        limits = self._series_limits(reader.dataset, extra, panel)
+                        reader.open(path)
                     except Exception:
                         continue
-                    found[index] = (
-                        limits
-                        if found[index] is None
-                        else self._union_limits(found[index], limits)
-                    )
+                    for index, panel in enumerate(panels):
+                        try:
+                            limits = self._series_limits(reader.dataset, (), panel)
+                        except Exception:
+                            continue
+                        found[index] = (
+                            limits
+                            if found[index] is None
+                            else self._union_limits(found[index], limits)
+                        )
             if progress is not None:
-                progress(len(paths), len(paths))
+                progress(total, total)
         finally:
             reader.close()
-            partner_reader.close()
         if all(item is None for item in found):
             raise InvalidSelectionError("No dump in the series could be read")
         self.set_value_scale_locked(True)
@@ -716,16 +869,13 @@ class RshowViewer:
             min(max(panel, 0), len(self._panel_settings) - 1)
         ]
         lineout = self._panel_lineout(settings)
+        shown = self.visible_datasets() or (self.dataset,)
         ranges = suggest_ranges(
-            self._view(self.dataset, settings),
+            self._view(shown[0], settings),
             selected,
             settings.logarithmic,
             self._style.log_floor,
-            (
-                (self._view(self.comparison_dataset, settings),)
-                if self.comparison_active
-                else ()
-            ),
+            tuple(self._view(extra, settings) for extra in shown[1:]),
         )
         limits = ranges.limits
         if (
@@ -743,9 +893,7 @@ class RshowViewer:
             and self.dump_info.dimension is PlotDimension.THREE_D
             and self._scene_slices
         ):
-            datasets = (self.dataset,) + (
-                (self.comparison_dataset,) if self.comparison_active else ()
-            )
+            datasets = self.visible_datasets() or (self.dataset,)
             blocks = tuple(
                 block
                 for dataset in datasets
@@ -838,128 +986,230 @@ class RshowViewer:
         )
 
     def render(self, renderer, figure, canvas_size=None):
+        shown = self.visible_datasets()
+        if not shown:
+            return renderer.render_message(figure, "All datasets are hidden")
         return renderer.render(
             figure,
-            self.dataset,
+            shown[0],
             self.plot_request(),
             canvas_size,
-            comparison_dataset=self.comparison_dataset,
+            extra_datasets=shown[1:],
+            run_labels=self.visible_labels(),
         )
 
-    def open_comparison(self, path: Path):
+    def add_dataset(self, path: Path):
+        """Open another dump series next to the ones already open.
+
+        With nothing open yet this is the same as :meth:`open`. A linked series is
+        matched to the dump the others currently show.
+        """
+        if self.dataset is None:
+            return self.open(path)
         staged = RshowSession(self._reader_factory)
         try:
-            initial_info = staged.open(path)
-            paths = initial_info.neighboring_dumps
-            candidates = (initial_info.path,) + tuple(
-                candidate for candidate in paths if candidate != initial_info.path
+            initial = staged.open(Path(path))
+            candidates = (initial.path,) + tuple(
+                other for other in initial.neighboring_dumps if other != initial.path
             )
-            info = self._open_staged_comparison(staged, candidates, initial_info)
+            self._open_staged(staged, candidates, initial)
         except Exception:
             staged.close()
             raise
-        self._commit_comparison(staged)
-        self._comparison_paths = paths
-        self._comparison_times.clear()
-        self._comparison_enabled = True
+        run = _Run(staged)
+        self._extra_runs.append(run)
         self.clear_locked_ranges()
-        return info
+        if self._primary_run.linked:
+            try:
+                self._sync_one(run, self._primary_run)
+            except Exception as exc:
+                self._notices.append(
+                    f"The new dataset stays at the dump you chose: {brief(exc, 300)}"
+                )
+        return run.session.dump_info
 
-    def clear_comparison(self) -> None:
-        self.comparison_session.close()
-        self._comparison_paths = ()
-        self._comparison_times.clear()
-        self._comparison_enabled = False
+    def close_dataset(self, index: int) -> None:
+        """Close dataset ``index``; closing the primary promotes the next one."""
+        run = self._run_at(index)
+        self.clear_locked_ranges()
+        if run is not self._primary_run:
+            run.session.close()
+            self._extra_runs.remove(run)
+            return
+        if not self._extra_runs:
+            self.session.close()
+            return
+        successor = self._extra_runs.pop(0)
+        # The primary slot keeps its session object; it takes over the dataset.
+        self.session.adopt(successor.session.release())
+        self._primary_run.hidden = successor.hidden
+        self._primary_run.linked = successor.linked
+        self._primary_run.name = successor.name
+        self._primary_run.times = successor.times
+        successor.session.close()
+        self._normalize_selections()
+        self._normalize_slice()
+        self._normalize_lineout()
+        self._normalize_scene_slices()
+
+    def set_dataset_name(self, index: int, name: str) -> None:
+        """Give dataset ``index`` a name of your own (blank restores the automatic one).
+
+        The name is used wherever the dataset is named: plot headers, legends, and
+        the information line.
+        """
+        self._run_at(index).name = " ".join(str(name).split())
+
+    def set_dataset_hidden(self, index: int, hidden: bool) -> None:
+        self._run_at(index).hidden = bool(hidden)
         self.clear_locked_ranges()
 
-    def set_comparison_enabled(self, enabled: bool) -> None:
-        enabled = bool(enabled)
-        previous = self._comparison_enabled
-        self._comparison_enabled = enabled
-        try:
-            if enabled and self.dataset is not None and self._comparison_paths:
-                self.sync_comparison()
-        except Exception:
-            self._comparison_enabled = previous
-            raise
-        self.clear_locked_ranges()
+    def set_dataset_linked(self, index: int, linked: bool) -> None:
+        """Link or unlink a dataset from the common previous/next/play stepping.
 
-    def set_comparison_mode(self, mode: ComparisonMode | str) -> None:
-        previous = self._comparison_mode
-        self._comparison_mode = ComparisonMode(mode)
-        try:
-            if self.comparison_active and self.dataset is not None:
-                self.sync_comparison()
-        except Exception:
-            self._comparison_mode = previous
-            raise
+        Linking snaps it to the dump the other linked datasets show.
+        """
+        run = self._run_at(index)
+        run.linked = bool(linked)
         self.clear_locked_ranges()
-
-    def comparison_path_for(
-        self, primary_path: Path, primary_time: float | None = None
-    ) -> Path:
-        if not self._comparison_paths:
-            raise DumpOpenError("No comparison dump series is open")
-        primary_path = Path(primary_path).expanduser().resolve()
-        if self._comparison_mode is ComparisonMode.TIME:
-            target_time = (
-                self._time_reader(primary_path)
-                if primary_time is None
-                else primary_time
+        if run.linked:
+            driver = next(
+                (other for other in self._runs() if other is not run and other.linked),
+                None,
             )
-            timed = tuple(
-                (path, self._comparison_time(path)) for path in self._comparison_paths
+            if driver is not None:
+                self._sync_one(run, driver)
+
+    def set_match_mode(self, mode: MatchMode | str) -> None:
+        """Match linked datasets by simulation time or by dump index."""
+        self._match_mode = MatchMode(mode)
+        driver = next((run for run in self._runs() if run.linked), None)
+        if driver is not None:
+            self._sync_runs(driver)
+        self.clear_locked_ranges()
+
+    def _run_time(self, run: "_Run", path: Path) -> float | None:
+        path = Path(path)
+        if path not in run.times:
+            run.times[path] = self._time_reader(path)
+        return run.times[path]
+
+    def _match_path(self, run: "_Run", driver: "_Run", driver_path: Path | None = None):
+        """The dump of ``run`` that corresponds to the driver's dump."""
+        driver_info = driver.session.dump_info
+        driver_path = driver_info.path if driver_path is None else Path(driver_path)
+        paths = run.session.dump_info.neighboring_dumps
+        if self._match_mode is MatchMode.TIME:
+            target = (
+                driver_info.time
+                if driver_path == driver_info.path
+                else self._run_time(driver, driver_path)
             )
-            timed = tuple((path, time) for path, time in timed if time is not None)
-            if target_time is not None and timed:
-                return min(timed, key=lambda item: abs(item[1] - target_time))[0]
-        paths = self.dump_info.neighboring_dumps if self.dump_info is not None else ()
+            timed = [(path, self._run_time(run, path)) for path in paths]
+            timed = [(path, time) for path, time in timed if time is not None]
+            if target is not None and timed:
+                return min(timed, key=lambda item: abs(item[1] - target))[0]
+        driver_paths = driver_info.neighboring_dumps
         try:
-            index = paths.index(primary_path)
+            position = driver_paths.index(driver_path)
         except ValueError:
-            index = 0
-        return self._comparison_paths[min(index, len(self._comparison_paths) - 1)]
+            position = 0
+        return paths[min(position, len(paths) - 1)]
 
-    def comparison_paths_for(self, primary_paths) -> tuple[Path, ...] | None:
-        if not self.comparison_active:
-            return None
-        return tuple(self.comparison_path_for(path) for path in primary_paths)
-
-    def sync_comparison(self, initial: Path | None = None):
-        if not self._comparison_enabled or not self._comparison_paths:
-            return None
-        if self.dump_info is None:
-            return self.comparison_session.dump_info
-        target = initial or self.comparison_path_for(
-            self.dump_info.path, self.dump_info.time
-        )
-        candidates = (target,) + tuple(
-            path for path in self._comparison_paths if path != target
-        )
+    def _sync_one(self, run: "_Run", driver: "_Run") -> None:
+        target = self._match_path(run, driver)
+        if target == run.session.dump_info.path:
+            return
+        paths = run.session.dump_info.neighboring_dumps
+        candidates = (target,) + tuple(path for path in paths if path != target)
         staged = RshowSession(self._reader_factory)
         try:
-            info = self._open_staged_comparison(staged, candidates)
+            self._open_staged(
+                staged, candidates, self._adopt_prefetched(staged, target)
+            )
         except Exception:
             staged.close()
             raise
-        self._commit_comparison(staged)
-        return info
+        self._install_session(run, staged)
+
+    def _adopt_prefetched(self, staged: RshowSession, path: Path):
+        """Install the prefetched dataset for ``path`` in ``staged`` (info, or ``None``)."""
+        prefetched = self._prefetcher.take(path)
+        return None if prefetched is None else staged.adopt(prefetched)
+
+    def _install_session(self, run: "_Run", staged: RshowSession) -> None:
+        """Make ``staged``'s dataset the one shown by ``run`` and close the old one.
+
+        The primary run always keeps ``self.session`` (front ends hold on to it), so
+        its dataset is adopted instead of swapping session objects.
+        """
+        if run is self._primary_run:
+            self.session.adopt(staged.release())
+            staged.close()
+        else:
+            previous, run.session = run.session, staged
+            previous.close()
+
+    def _sync_runs(self, driver: "_Run") -> None:
+        """Move every other linked dataset to the dump matching ``driver``'s."""
+        if not driver.linked:
+            return
+        for run in list(self._runs()):
+            if run is driver or not run.linked:
+                continue
+            try:
+                self._sync_one(run, driver)
+            except Exception as exc:
+                if run is self._primary_run:
+                    self._notices.append(
+                        f"Could not follow the linked dataset: {brief(exc, 300)}"
+                    )
+                else:
+                    self._drop_run(run, exc)
+
+    def movie_plan(self):
+        """Frames for a movie: ``(paths, extra_paths, labels)``.
+
+        The movie steps through the primary dataset's series; every linked dataset
+        follows by the current matching mode and an unlinked one stays on its
+        current dump. ``paths`` are the first drawn dataset's dumps (one per
+        frame), ``extra_paths`` those of the other drawn datasets, and ``labels``
+        name every drawn dataset.
+        """
+        runs = self._runs()
+        if not runs:
+            raise DumpOpenError("No dump is open")
+        frames = runs[0].session.dump_info.neighboring_dumps
+        plans, labels = [], []
+        for entry, run in zip(self.datasets, runs):
+            if run.hidden:
+                continue
+            if run is runs[0]:
+                per_frame = frames
+            elif run.linked and runs[0].linked:
+                per_frame = tuple(
+                    self._match_path(run, runs[0], path) for path in frames
+                )
+            else:
+                per_frame = (run.session.dump_info.path,) * len(frames)
+            plans.append(tuple(per_frame))
+            labels.append(entry.label)
+        if not plans:
+            raise InvalidSelectionError("All datasets are hidden")
+        return plans[0], tuple(plans[1:]), tuple(labels)
 
     def close(self) -> None:
         self._prefetcher.close()
         self.session.close()
-        self.comparison_session.close()
+        for run in self._extra_runs:
+            run.session.close()
+        self._extra_runs.clear()
 
     def __enter__(self):
         return self
 
     def __exit__(self, *_args):
         self.close()
-
-    def _comparison_time(self, path: Path) -> float | None:
-        if path not in self._comparison_times:
-            self._comparison_times[path] = self._time_reader(path)
-        return self._comparison_times[path]
 
     @staticmethod
     def _same_result_series(first: Path, second: Path) -> bool:
@@ -974,31 +1224,29 @@ class RshowViewer:
             and first_key == phdf_series_key(second)
         )
 
-    def _open_staged_comparison(
-        self,
-        staged: RshowSession,
-        candidates,
-        initial_info=None,
-    ):
+    def _open_staged(self, staged: RshowSession, candidates, initial_info=None):
+        """Open the first readable candidate in ``staged``, matching the primary.
+
+        ``initial_info`` describes a candidate that ``staged`` already has open.
+        """
         problems = []
         for candidate in candidates:
             try:
-                if initial_info is not None and candidate == initial_info.path:
-                    info = initial_info
-                    initial_info = None
+                if initial_info is not None and Path(candidate) == initial_info.path:
+                    info, initial_info = initial_info, None
                 else:
                     info = staged.open(candidate)
                 if (
                     self.dump_info is not None
                     and info.dimension is not self.dump_info.dimension
                 ):
-                    raise InvalidSelectionError("run B has a different dimensionality")
+                    raise InvalidSelectionError("it has a different dimensionality")
                 for selection in (self._primary, *self._additional_panels):
                     if selection is not None:
                         staged.dataset.variable_info(selection.variable)
                 return info
             except Exception as exc:
-                problems.append(f"{candidate.name}: {exc}")
+                problems.append(f"{Path(candidate).name}: {exc}")
         reasons = [problem.split(": ", 1)[-1] for problem in problems]
         if len(set(reasons)) == 1:
             detail = reasons[0]
@@ -1007,11 +1255,7 @@ class RshowViewer:
             if len(problems) > 2:
                 detail += f"; and {len(problems) - 2} more"
         suffix = f" (tried {len(problems)} dumps)" if len(problems) > 1 else ""
-        raise DumpOpenError(f"No readable comparison dump: {detail}{suffix}")
-
-    def _commit_comparison(self, staged: RshowSession) -> None:
-        previous, self.comparison_session = self.comparison_session, staged
-        previous.close()
+        raise DumpOpenError(f"No readable dump: {detail}{suffix}")
 
     def _validate_selection(self, selection: FieldSelection) -> FieldSelection:
         if self.dataset is None:
@@ -1022,8 +1266,8 @@ class RshowViewer:
                 f"{selection.variable} needs {len(info.selectable_shape)} selector index/indices; "
                 f"received {len(selection.indices)}"
             )
-        if self.comparison_active:
-            self.comparison_dataset.variable_info(selection.variable)
+        for run in self._extra_runs:
+            run.session.dataset.variable_info(selection.variable)
         self.dataset.select_blocks(self._resolved_selection(selection))
         return FieldSelection(selection.variable, tuple(selection.indices))
 
@@ -1156,9 +1400,7 @@ class RshowViewer:
             return series.value_min, series.value_max
         if key not in self._locked_ranges:
             if suggested_low is None or suggested_high is None:
-                datasets = (self.dataset,) + (
-                    (self.comparison_dataset,) if self.comparison_active else ()
-                )
+                datasets = self.visible_datasets() or (self.dataset,)
                 blocks = tuple(
                     block
                     for dataset in datasets

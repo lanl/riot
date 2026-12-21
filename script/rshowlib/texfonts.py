@@ -32,6 +32,7 @@ as a ``matplotlibrc`` entry) and is reverted by selecting ``standard``.
 from __future__ import annotations
 
 import shutil
+import re
 from dataclasses import replace
 from typing import Any
 
@@ -159,6 +160,33 @@ def typeset_text(text: str) -> str:
     import matplotlib as mpl
 
     return tex_escape(text) if mpl.rcParams["text.usetex"] else text
+
+
+_SCRIPT = r"(?:[_^](?:\{[^{}]*\}|[A-Za-z0-9]))"
+_MATH_TOKEN = re.compile(
+    r"\\[A-Za-z]+" + _SCRIPT + r"*"  # \alpha, \alpha_0, \rho^{2}_i
+    r"|(?<![\w\\])[A-Za-z0-9]+" + _SCRIPT + r"+"  # T_e, x^2
+)
+
+
+def custom_text(text: str) -> str:
+    """Typeset a user-written name, understanding LaTeX-style math.
+
+    Text between ``$...$`` is math, exactly as in Matplotlib. Outside ``$`` signs,
+    bare LaTeX commands and sub/superscripts are recognised automatically, so
+    ``\\alpha_0`` shows a Greek alpha with a subscript 0 and ``T_e [K]`` a
+    subscripted ``T``; the rest stays ordinary text. Works with and without TeX.
+    """
+    parts = text.split("$")
+    if len(parts) % 2 == 0:  # unbalanced ``$``: leave it for Matplotlib to report
+        return text
+    wrap = lambda match: "$" + match.group(0) + "$"  # noqa: E731
+    # Even-numbered pieces are outside any ``$...$`` math and get the automatic
+    # treatment; the math pieces are never altered.
+    return "$".join(
+        _MATH_TOKEN.sub(wrap, piece) if index % 2 == 0 else piece
+        for index, piece in enumerate(parts)
+    )
 
 
 def style_appearance(appearance: Any, mode: str) -> Any:

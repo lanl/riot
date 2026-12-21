@@ -22,6 +22,7 @@ matplotlib; the rest of ``rshowlib`` does not.
 from __future__ import annotations
 
 import importlib
+import json
 import inspect
 import math
 import re
@@ -49,6 +50,8 @@ from .appearance import (
     supports_render_customizer,
     theme_background,
 )
+from .applyall import propagate_changes, shareable_limits
+from .names import DisplayNames
 from .preferences import Preferences
 from .texfonts import (
     DEFAULT_TEXT_RENDERING,
@@ -81,6 +84,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QScrollArea,
     QSizePolicy,
+    QSpinBox,
     QSlider,
     QSplitter,
     QTreeWidget,
@@ -89,7 +93,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-PUBLICATION_SAVE_DPI = 600.0
+PUBLICATION_SAVE_DPI = 300.0
 SCIENTIFIC_NUMBER_PATTERN = re.compile(
     r"^[+-]?(?:(?:\d+(?:\.\d*)?)|(?:\.\d+))(?:[eE][+-]?\d*)?$"
 )
@@ -111,21 +115,112 @@ def supports_capability(rshow: ModuleType, capability: str) -> bool:
 
 
 def save_publication_figure(
-    rshow: ModuleType, renderer: Any, figure: Any, destination: Path
+    rshow: ModuleType,
+    renderer: Any,
+    figure: Any,
+    destination: Path,
+    dpi: Optional[float] = None,
+    quality: Optional[int] = None,
+    transparent: bool = False,
 ) -> None:
+    dpi = PUBLICATION_SAVE_DPI if dpi is None else dpi
     refresh = getattr(renderer, "refresh_rasters", None)
     if callable(refresh):
-        refresh(figure, dpi=PUBLICATION_SAVE_DPI)
+        refresh(figure, dpi=dpi)
     try:
-        parameters = inspect.signature(rshow.save_figure).parameters.values()
-        accepts_dpi = any(
-            parameter.name == "dpi" or parameter.kind is inspect.Parameter.VAR_KEYWORD
-            for parameter in parameters
+        parameters = inspect.signature(rshow.save_figure).parameters
+        takes_any = any(
+            parameter.kind is inspect.Parameter.VAR_KEYWORD
+            for parameter in parameters.values()
         )
     except (TypeError, ValueError):
-        accepts_dpi = False
-    options = {"dpi": PUBLICATION_SAVE_DPI} if accepts_dpi else {}
+        parameters, takes_any = {}, False
+    wanted = {"dpi": dpi, "quality": quality, "transparent": transparent}
+    # Older rshow modules accept fewer options; pass only what they understand.
+    options = {
+        name: value
+        for name, value in wanted.items()
+        if (name in parameters or takes_any)
+        and (value is not None and (name != "transparent" or value))
+    }
     rshow.save_figure(figure, destination, **options)
+
+
+class SaveFigureDialog(QDialog):
+    """Choose the file format and quality options for saving a figure."""
+
+    def __init__(self, parent: QWidget, defaults: Optional[Dict[str, Any]] = None):
+        super().__init__(parent)
+        from .exporting import (
+            DEFAULT_FIGURE_DPI,
+            DEFAULT_FIGURE_FORMAT,
+            DEFAULT_JPEG_QUALITY,
+            FIGURE_FORMATS,
+            MOVIE_FORMATS,
+            RASTER_FORMATS,
+        )
+
+        self._raster_formats = RASTER_FORMATS
+        self._movie_formats = {name for name, _ in MOVIE_FORMATS}
+        defaults = defaults or {}
+        self.setWindowTitle("Save figure")
+        layout = QFormLayout(self)
+        self.format = QComboBox()
+        for extension, label in (*FIGURE_FORMATS, *MOVIE_FORMATS):
+            self.format.addItem("{} (.{})".format(label, extension), extension)
+        wanted = self.format.findData(defaults.get("format", DEFAULT_FIGURE_FORMAT))
+        self.format.setCurrentIndex(max(wanted, 0))
+        layout.addRow("Format", self.format)
+        self.dpi = QDoubleSpinBox()
+        self.dpi.setRange(30.0, 2400.0)
+        self.dpi.setDecimals(0)
+        self.dpi.setSingleStep(50.0)
+        self.dpi.setSuffix(" dpi")
+        self.dpi.setValue(float(defaults.get("dpi", DEFAULT_FIGURE_DPI)))
+        self.dpi.setToolTip(
+            "Resolution. Vector formats (PDF, SVG) use it only for raster content "
+            "embedded in the figure."
+        )
+        layout.addRow("Resolution", self.dpi)
+        self.quality = QSpinBox()
+        self.quality.setRange(1, 100)
+        self.quality.setValue(int(defaults.get("quality", DEFAULT_JPEG_QUALITY)))
+        self.quality_label = QLabel("JPEG quality")
+        layout.addRow(self.quality_label, self.quality)
+        self.transparent = QCheckBox("Transparent background")
+        self.transparent.setChecked(bool(defaults.get("transparent", False)))
+        layout.addRow(self.transparent)
+        movie_note = QLabel("A movie renders every dump of the series at screen size.")
+        movie_note.setObjectName("secondary")
+        movie_note.setWordWrap(True)
+        self.movie_note = movie_note
+        layout.addRow(movie_note)
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Cancel | QDialogButtonBox.StandardButton.Ok
+        )
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addRow(buttons)
+        self.format.currentIndexChanged.connect(self._format_changed)
+        self._format_changed()
+
+    def _format_changed(self, _index: int = 0) -> None:
+        extension = str(self.format.currentData())
+        movie = extension in self._movie_formats
+        self.dpi.setEnabled(not movie)
+        jpeg = extension == "jpg"
+        self.quality.setVisible(jpeg)
+        self.quality_label.setVisible(jpeg)
+        self.transparent.setVisible(extension in {"png", "pdf", "svg", "tiff"})
+        self.movie_note.setVisible(movie)
+
+    def options(self) -> Dict[str, Any]:
+        return {
+            "format": str(self.format.currentData()),
+            "dpi": float(self.dpi.value()),
+            "quality": int(self.quality.value()),
+            "transparent": self.transparent.isChecked(),
+        }
 
 
 class ScientificDoubleSpinBox(QDoubleSpinBox):
@@ -153,10 +248,33 @@ class ScientificDoubleSpinBox(QDoubleSpinBox):
 
 
 class RshowNavigationToolbar(NavigationToolbar2QT):
-    def __init__(self, canvas: Any, parent: QWidget, renderer: Any, view_changed: Any):
+    def __init__(
+        self,
+        canvas: Any,
+        parent: QWidget,
+        renderer: Any,
+        view_changed: Any,
+        auto_borders: Any = None,
+        save_figure: Any = None,
+    ):
         self._renderer = renderer
         self._view_changed = view_changed
+        self._save_callback = save_figure
         super().__init__(canvas, parent)
+        if auto_borders is not None:
+            action = self.addAction("Auto borders")
+            action.setToolTip(
+                "Forget borders set with Configure subplots and fit them automatically"
+            )
+            action.triggered.connect(lambda _checked=False: auto_borders())
+
+    def save_figure(self, *args: Any) -> None:
+        # The toolbar's save icon uses the same format and quality options as the
+        # **Save figure** button.
+        if self._save_callback is not None:
+            self._save_callback()
+        else:
+            super().save_figure(*args)
 
     def home(self, *args: Any) -> None:
         super().home(*args)
@@ -283,6 +401,7 @@ class ResultsViewerWidget(QWidget):
         rshow: Optional[ModuleType] = None,
         parent: Optional[QWidget] = None,
         settings: Optional[Any] = None,
+        extra_dumps: Sequence[Path] = (),
     ) -> None:
         super().__init__(parent)
         rshow = rshow if rshow is not None else importlib.import_module(__package__)
@@ -299,6 +418,12 @@ class ResultsViewerWidget(QWidget):
         else:
             self._renderer = rshow.RshowRenderer()
         self._panels: List[Any] = []
+        self._active = 0
+        self._suspended_datasets: List[Any] = []
+        self._suspended_active = 0
+        self._suspended_signatures: Dict[Path, Any] = {}
+        self._save_defaults: Dict[str, Any] = {}
+        self._names = DisplayNames()
         self._current_panel = 0
         self._lineout_capable = False
         self._lineout_step = 1.0
@@ -313,7 +438,12 @@ class ResultsViewerWidget(QWidget):
         self.canvas.mpl_connect("button_release_event", self._view_changed)
         self.canvas.mpl_connect("scroll_event", self._view_scrolled)
         self.navigation = RshowNavigationToolbar(
-            self.canvas, self, self._renderer, self._view_changed
+            self.canvas,
+            self,
+            self._renderer,
+            self._view_changed,
+            self._auto_borders,
+            self._save_figure,
         )
         self.play_timer = QTimer(self)
         self.play_timer.timeout.connect(self._play_next)
@@ -336,11 +466,16 @@ class ResultsViewerWidget(QWidget):
         self._restore_settings()
         if initial_dump is not None:
             self._open_dump(Path(initial_dump))
+            for extra in extra_dumps:
+                self.add_dataset(Path(extra))
         else:
             self.status_label.setText("Choose a PHDF dump to begin")
 
     @property
     def current_path(self) -> Optional[Path]:
+        entries = self._entries()
+        if entries:
+            return entries[min(self._active, len(entries) - 1)].path
         info = self._session.dump_info
         return self._suspended_path if info is None else info.path
 
@@ -348,18 +483,38 @@ class ResultsViewerWidget(QWidget):
     def file_access_suspended(self) -> bool:
         return self._suspended_path is not None
 
+    def _entries(self) -> tuple:
+        viewer = getattr(self, "_viewer", None)
+        return () if viewer is None else tuple(viewer.datasets)
+
     def suspend_file_access(self) -> bool:
+        entries = self._entries()
         path = self.current_path
         if path is None:
             return False
         self._pause_playback()
-        self._session.close()
+        self._suspended_datasets = [
+            (entry.path, entry.hidden, entry.linked) for entry in entries
+        ]
+        self._suspended_active = self._active
+        self._suspended_names = {
+            entry.path: entry.label
+            for entry in entries
+            if entry.label != entry.default_label
+        }
+        self._suspended_primary = entries[0].path if entries else path
         viewer = getattr(self, "_viewer", None)
         if viewer is not None:
-            viewer.clear_comparison()
-            self._sync_comparison_label()
+            while viewer.datasets:
+                viewer.close_dataset(0)
+            self._refresh_datasets()
+        else:
+            self._session.close()
         self._suspended_path = path
         self._suspended_signature = self._file_signature(path)
+        self._suspended_signatures = {
+            item[0]: self._file_signature(item[0]) for item in self._suspended_datasets
+        }
         self.status_label.setText("Waiting for the local run to finish…")
         return True
 
@@ -367,12 +522,41 @@ class ResultsViewerWidget(QWidget):
         path = self._suspended_path
         if path is None:
             return
-        if self._file_signature(path) == self._suspended_signature:
-            self._open_dump(path)
-        else:
+        remembered = list(self._suspended_datasets)
+        if not remembered:
+            if self._file_signature(path) == self._suspended_signature:
+                self._open_dump(path)
+            else:
+                self.status_label.setText(
+                    "Source result was replaced by the run · open it again to load the new dataset"
+                )
+            return
+        signatures = getattr(self, "_suspended_signatures", {})
+        unchanged = [
+            item
+            for item in remembered
+            if self._file_signature(item[0]) == signatures.get(item[0])
+        ]
+        if not unchanged or unchanged[0][0] != remembered[0][0]:
             self.status_label.setText(
                 "Source result was replaced by the run · open it again to load the new dataset"
             )
+            return
+        self._open_dump(unchanged[0][0])
+        for extra_path, _hidden, _linked in unchanged[1:]:
+            self.add_dataset(extra_path)
+        if self._viewer is not None:
+            for index, (_path, hidden, linked) in enumerate(unchanged):
+                if index < len(self._viewer.datasets):
+                    self._viewer.set_dataset_hidden(index, hidden)
+                    self._viewer.set_dataset_linked(index, linked)
+                    chosen = getattr(self, "_suspended_names", {}).get(_path)
+                    if chosen:
+                        self._viewer.set_dataset_name(index, chosen)
+            self._active = min(self._suspended_active, len(unchanged) - 1)
+            self._suspended_datasets = []
+            self._refresh_datasets()
+            self._render()
 
     def open_result(self, path: Path) -> None:
         self._open_dump(path)
@@ -390,19 +574,9 @@ class ResultsViewerWidget(QWidget):
         controls_scroll = QScrollArea()
         controls_scroll.setWidgetResizable(True)
         controls_scroll.setMinimumWidth(310)
-        controls_scroll.setMaximumWidth(390)
         controls = QWidget()
         controls_scroll.setWidget(controls)
         controls_layout = QVBoxLayout(controls)
-
-        file_row = QHBoxLayout()
-        open_button = QPushButton("Open dump…")
-        open_button.clicked.connect(self._choose_dump)
-        file_row.addWidget(open_button)
-        reload_button = QPushButton("Reload")
-        reload_button.clicked.connect(self._reload_dump)
-        file_row.addWidget(reload_button)
-        controls_layout.addLayout(file_row)
 
         self.dump_combo = QComboBox()
         self.dump_combo.currentIndexChanged.connect(self._dump_selected)
@@ -431,35 +605,47 @@ class ResultsViewerWidget(QWidget):
         playback_row.addWidget(self.loop)
         controls_layout.addLayout(playback_row)
 
-        comparison_group = QGroupBox("Comparison run")
-        comparison_layout = QVBoxLayout(comparison_group)
-        comparison_buttons = QHBoxLayout()
-        comparison_open = QPushButton("Open run B…")
-        comparison_open.clicked.connect(self._choose_comparison)
-        comparison_buttons.addWidget(comparison_open)
-        comparison_clear = QPushButton("Clear")
-        comparison_clear.clicked.connect(self._clear_comparison)
-        comparison_buttons.addWidget(comparison_clear)
-        comparison_layout.addLayout(comparison_buttons)
-        self.comparison_label = QLabel("Run B: none")
-        self.comparison_label.setWordWrap(True)
-        self.comparison_label.setObjectName("secondary")
-        comparison_layout.addWidget(self.comparison_label)
-        self.comparison_enabled = QCheckBox("Show side-by-side")
-        self.comparison_enabled.setChecked(True)
-        self.comparison_enabled.setEnabled(False)
-        self.comparison_enabled.toggled.connect(self._comparison_enabled_changed)
-        comparison_layout.addWidget(self.comparison_enabled)
-        self.comparison_mode = QComboBox()
-        self.comparison_mode.addItem("Match by simulation time", "time")
-        self.comparison_mode.addItem("Match by output index", "index")
-        self.comparison_mode.currentIndexChanged.connect(self._comparison_mode_changed)
-        comparison_layout.addWidget(self.comparison_mode)
-        comparison_group.setVisible(
-            self._viewer is not None
-            and supports_capability(self._rshow, "comparison_v1")
+        datasets_group = QGroupBox("Datasets")
+        datasets_layout = QVBoxLayout(datasets_group)
+        self.datasets = QTreeWidget()
+        self.datasets.setColumnCount(3)
+        self.datasets.setHeaderLabels(["Hide", "Link", "Dataset"])
+        self.datasets.setRootIsDecorated(False)
+        self.datasets.header().setSectionResizeMode(
+            0, QHeaderView.ResizeMode.ResizeToContents
         )
-        controls_layout.addWidget(comparison_group)
+        self.datasets.header().setSectionResizeMode(
+            1, QHeaderView.ResizeMode.ResizeToContents
+        )
+        self.datasets.header().setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
+        self.datasets.currentItemChanged.connect(self._dataset_row_changed)
+        self.datasets.itemChanged.connect(self._dataset_item_changed)
+        self._fit_tree_height(self.datasets)  # room for one row until rows arrive
+        datasets_layout.addWidget(self.datasets)
+        dataset_buttons = QHBoxLayout()
+        open_dataset = QPushButton("Open…")
+        open_dataset.clicked.connect(self._choose_dump)
+        dataset_buttons.addWidget(open_dataset)
+        self.close_dataset_button = QPushButton("Close")
+        self.close_dataset_button.clicked.connect(self._close_dataset)
+        dataset_buttons.addWidget(self.close_dataset_button)
+        reload_button = QPushButton("Reload")
+        reload_button.setToolTip("Read the selected dataset's current dump again")
+        reload_button.clicked.connect(self._reload_dump)
+        dataset_buttons.addWidget(reload_button)
+        datasets_layout.addLayout(dataset_buttons)
+        self.match_mode = QComboBox()
+        self.match_mode.addItem("Match by simulation time", "time")
+        self.match_mode.addItem("Match by output index", "index")
+        self.match_mode.setToolTip(
+            "How linked datasets are matched when one of them steps."
+        )
+        self.match_mode.currentIndexChanged.connect(self._match_mode_changed)
+        datasets_layout.addWidget(self.match_mode)
+        datasets_group.setVisible(
+            self._viewer is not None and supports_capability(self._rshow, "datasets_v1")
+        )
+        controls_layout.addWidget(datasets_group)
 
         panels_group = QGroupBox("Panels")
         panels_layout = QVBoxLayout(panels_group)
@@ -467,13 +653,13 @@ class ResultsViewerWidget(QWidget):
         self.panels.setColumnCount(2)
         self.panels.setHeaderLabels(["Hide", "Panel"])
         self.panels.setRootIsDecorated(False)
-        self.panels.setMaximumHeight(130)
         self.panels.header().setSectionResizeMode(
             0, QHeaderView.ResizeMode.ResizeToContents
         )
         self.panels.header().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
         self.panels.currentItemChanged.connect(self._panel_row_changed)
         self.panels.itemChanged.connect(self._panel_item_changed)
+        self._fit_tree_height(self.panels)
         panels_layout.addWidget(self.panels)
         panel_buttons = QHBoxLayout()
         add_panel = QPushButton("Add…")
@@ -505,6 +691,14 @@ class ResultsViewerWidget(QWidget):
         self.variable = QComboBox()
         self.variable.currentTextChanged.connect(self._variable_changed)
         panel_layout.addWidget(self._labeled("Variable", self.variable))
+        self.panel_name = QLineEdit()
+        self.panel_name.setToolTip(
+            "Name shown for this variable on colorbars and line plots, in every panel and "
+            "for the rest of the session. LaTeX-style math works: "
+            "\\alpha_0 or T_e [K] are typeset automatically, or put math between $ signs."
+        )
+        self.panel_name.editingFinished.connect(self._name_edited)
+        panel_layout.addWidget(self._labeled("Display name", self.panel_name))
         self.indices = QLineEdit()
         self.indices.editingFinished.connect(self._indices_edited)
         panel_layout.addWidget(self._labeled("Selector indices", self.indices))
@@ -596,6 +790,25 @@ class ResultsViewerWidget(QWidget):
         self.equal_aspect.setChecked(True)
         self.equal_aspect.toggled.connect(lambda _enabled: self._panel_edited("aspect"))
         panel_layout.addWidget(self.equal_aspect)
+        show_label = QLabel("Show")
+        show_label.setObjectName("heading")
+        panel_layout.addWidget(show_label)
+        show_grid = QGridLayout()
+        self.show_boxes: Dict[str, QCheckBox] = {}
+        for index, (name, label) in enumerate(
+            (
+                ("show_colorbar", "Colorbar"),
+                ("show_axis_labels", "Axis labels"),
+                ("show_tick_labels", "Tick labels"),
+                ("show_ticks", "Ticks"),
+            )
+        ):
+            box = QCheckBox(label)
+            box.setChecked(True)
+            box.toggled.connect(lambda _checked: self._panel_edited("decor"))
+            self.show_boxes[name] = box
+            show_grid.addWidget(box, index // 2, index % 2)
+        panel_layout.addLayout(show_grid)
         limits_label = QLabel("Plot limits")
         limits_label.setObjectName("heading")
         panel_layout.addWidget(limits_label)
@@ -809,7 +1022,17 @@ class ResultsViewerWidget(QWidget):
         figure_layout.addWidget(self.navigation)
         splitter.addWidget(controls_scroll)
         splitter.addWidget(figure_panel)
-        splitter.setSizes([340, 910])
+        # Size the control column to its contents (plus scrollbar and frame) so the
+        # whole panel is visible at launch without a horizontal scrollbar.
+        needed = (
+            controls.sizeHint().width()
+            + controls_scroll.verticalScrollBar().sizeHint().width()
+            + 2 * controls_scroll.frameWidth()
+            + 6
+        )
+        controls_scroll.setMinimumWidth(max(310, needed))
+        controls_scroll.setMaximumWidth(max(390, needed + 80))
+        splitter.setSizes([needed, max(910, 1300 - needed)])
         splitter.setCollapsible(1, False)
         self.status_label = QLabel()
         self.status_label.setObjectName("secondary")
@@ -901,11 +1124,24 @@ class ResultsViewerWidget(QWidget):
             str(self._settings.value(self._setting("lockValueScale"), "false")).lower()
             == "true"
         )
-        comparison_mode = str(
-            self._settings.value(self._setting("comparisonMode"), "time")
+        try:
+            self._save_defaults = dict(
+                json.loads(
+                    str(self._settings.value(self._setting("saveFigureOptions"), "{}"))
+                )
+            )
+        except Exception:
+            self._save_defaults = {}
+        match_mode = str(
+            self._settings.value(
+                self._setting("matchMode"),
+                self._settings.value(self._setting("comparisonMode"), "time"),
+            )
         )
-        comparison_index = self.comparison_mode.findData(comparison_mode)
-        self.comparison_mode.setCurrentIndex(max(comparison_index, 0))
+        match_index = self.match_mode.findData(match_mode)
+        blocked = self.match_mode.blockSignals(True)
+        self.match_mode.setCurrentIndex(max(match_index, 0))
+        self.match_mode.blockSignals(blocked)
 
     def _save_settings(self) -> None:
         values = {
@@ -925,7 +1161,8 @@ class ResultsViewerWidget(QWidget):
             "fastRender": self.fast_render.isChecked(),
             "figureTitle": self.figure_title.isChecked(),
             "lockValueScale": self.lock_value_scale.isChecked(),
-            "comparisonMode": self.comparison_mode.currentData(),
+            "saveFigureOptions": json.dumps(self._save_defaults, sort_keys=True),
+            "matchMode": self.match_mode.currentData(),
         }
         for key, value in values.items():
             self._settings.setValue(self._setting(key), value)
@@ -981,9 +1218,12 @@ class ResultsViewerWidget(QWidget):
             self, "Open PHDF dump", str(current), "PHDF dumps (*.phdf);;All files (*)"
         )
         if filename:
-            self._open_dump(Path(filename))
+            self.add_dataset(Path(filename))
 
-    def _open_dump(self, path: Path, pause_playback: bool = True) -> None:
+    def _open_dump(
+        self, path: Path, pause_playback: bool = True, index: Optional[int] = None
+    ) -> None:
+        """Open ``path`` in the primary dataset, or in dataset ``index`` when given."""
         if pause_playback:
             self._pause_playback()
         QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
@@ -998,16 +1238,17 @@ class ResultsViewerWidget(QWidget):
                     self._plot_request()
                 except Exception:
                     pass
-            info = (
-                self._viewer.open(path)
-                if self._viewer is not None
-                else self._session.open(path)
-            )
+            if self._viewer is None:
+                info = self._session.open(path)
+            elif index and self._session.dataset is not None:
+                self._viewer.open_in(index, path)
+                info = self._session.dump_info
+            else:
+                info = self._viewer.open(path)
             if self._playing and self._viewer is not None:
-                # Read the following frame on a worker thread while this one renders.
-                self._viewer.prefetch(
-                    self._viewer.next_path(loop=self.loop.isChecked())
-                )
+                # Read the following frames of every linked dataset on a worker
+                # thread while this one renders.
+                self._viewer.prefetch_next(loop=self.loop.isChecked(), index=index or 0)
             self._suspended_path = None
             self._suspended_signature = None
             # The dump is now open in the viewer, so the controls must be brought in
@@ -1034,11 +1275,7 @@ class ResultsViewerWidget(QWidget):
 
         self._updating = True
         try:
-            self.dump_combo.clear()
-            for dump_path in info.neighboring_dumps:
-                self.dump_combo.addItem(dump_path.name, str(dump_path))
-            dump_index = self.dump_combo.findData(str(info.path))
-            self.dump_combo.setCurrentIndex(max(dump_index, 0))
+            self._fill_datasets(info)
             self.variable.clear()
             self.variable.addItems([variable.name for variable in info.variables])
             fresh = not self._panels
@@ -1071,10 +1308,7 @@ class ResultsViewerWidget(QWidget):
             self._updating = False
         attempt(self._load_panel_controls)
         attempt(self._sync_slice_controls)
-        attempt(self._sync_comparison_label)
-        if self._viewer is not None:
-            for notice in self._viewer.consume_notices():
-                self.status_label.setText(notice)
+        self._show_notices()
         preserve_spatial_limits = bool(
             self._viewer is not None
             and hasattr(self._rshow, "ResultTransition")
@@ -1090,9 +1324,12 @@ class ResultsViewerWidget(QWidget):
 
     @Slot()
     def _reload_dump(self) -> None:
-        path = self.current_path
-        if path is not None:
-            self._open_dump(path)
+        entries = self._viewer.datasets if self._viewer is not None else ()
+        if entries:
+            entry = entries[min(self._active, len(entries) - 1)]
+            self._open_dump(entry.path, index=entry.index)
+        elif self._session.dump_info is not None:
+            self._open_dump(self._session.dump_info.path)
 
     @Slot(int)
     def _dump_selected(self, index: int) -> None:
@@ -1100,7 +1337,7 @@ class ResultsViewerWidget(QWidget):
             return
         path = self.dump_combo.itemData(index)
         if path:
-            self._open_dump(Path(str(path)))
+            self._open_dump(Path(str(path)), index=self._active)
 
     def _step_dump(self, amount: int) -> None:
         if self.dump_combo.count() == 0:
@@ -1110,92 +1347,203 @@ class ResultsViewerWidget(QWidget):
         )
         if target == self.dump_combo.currentIndex():
             return
-        self._open_dump(Path(str(self.dump_combo.itemData(target))))
+        self._open_dump(Path(str(self.dump_combo.itemData(target))), index=self._active)
 
-    @Slot()
-    def _choose_comparison(self) -> None:
-        if self._viewer is None:
-            return
-        current = (
-            self._session.dump_info.path.parent
-            if self._session.dump_info
-            else Path.cwd()
+    # ------------------------------------------------------------------ datasets
+    def _show_notices(self) -> None:
+        if self._viewer is not None:
+            for notice in self._viewer.consume_notices():
+                self.status_label.setText(notice)
+
+    def _dataset_text(self, entry: Any) -> str:
+        return "{}{}".format(
+            entry.label,
+            "" if entry.time is None else "  ·  t = {:.4g}".format(entry.time),
         )
-        filename, _ = QFileDialog.getOpenFileName(
-            self,
-            "Open comparison PHDF dump",
-            str(current),
-            "PHDF dumps (*.phdf);;All files (*)",
-        )
-        if filename:
-            self.open_comparison(Path(filename))
 
-    def open_comparison(self, path: Path) -> None:
-        if self._viewer is None:
-            return
+    @staticmethod
+    def _fit_tree_height(tree: Any, max_rows: int = 8) -> None:
+        """Size a list to its rows: it grows as rows are added, up to ``max_rows``.
+
+        Beyond that the list scrolls, so a long list cannot push the other controls
+        out of sight.
+        """
+        rows = tree.topLevelItemCount()
+        row_height = tree.sizeHintForRow(0) if rows else tree.fontMetrics().height() + 6
+        row_height = max(row_height, 16)
+        header = 0 if tree.isHeaderHidden() else tree.header().sizeHint().height()
+        visible = min(max(rows, 1), max_rows)
+        tree.setFixedHeight(header + visible * row_height + 2 * tree.frameWidth() + 4)
+
+    def _fill_datasets(self, info: Any = None) -> None:
+        """Rebuild the dataset list and the dump combo of the active dataset."""
+        entries = self._entries()
+        self._active = min(max(self._active, 0), max(len(entries) - 1, 0))
+        previous = self._updating
+        self._updating = True
         try:
-            self._set_comparison_mode()
-            self._viewer.open_comparison(Path(path))
-            self._sync_comparison_label()
-            self._auto_ranges()
-        except Exception as exc:
-            self._show_error("Open comparison run", exc, critical=True)
+            blocked = self.datasets.blockSignals(True)
+            try:
+                self.datasets.clear()
+                for entry in entries:
+                    item = QTreeWidgetItem(["", "", entry.label])
+                    item.setFlags(
+                        Qt.ItemFlag.ItemIsEnabled
+                        | Qt.ItemFlag.ItemIsSelectable
+                        | Qt.ItemFlag.ItemIsUserCheckable
+                        | Qt.ItemFlag.ItemIsEditable
+                    )
+                    item.setCheckState(
+                        0,
+                        (
+                            Qt.CheckState.Checked
+                            if entry.hidden
+                            else Qt.CheckState.Unchecked
+                        ),
+                    )
+                    item.setCheckState(
+                        1,
+                        (
+                            Qt.CheckState.Checked
+                            if entry.linked
+                            else Qt.CheckState.Unchecked
+                        ),
+                    )
+                    item.setToolTip(0, "Hide this dataset")
+                    item.setToolTip(1, "Move together with the other linked datasets")
+                    item.setToolTip(
+                        2,
+                        "{}{}\nDouble-click to rename; clear the name to restore "
+                        "'{}'.".format(
+                            entry.path,
+                            (
+                                ""
+                                if entry.time is None
+                                else "\nt = {:.6g}".format(entry.time)
+                            ),
+                            entry.default_label,
+                        ),
+                    )
+                    self.datasets.addTopLevelItem(item)
+                if entries:
+                    self.datasets.setCurrentItem(
+                        self.datasets.topLevelItem(self._active)
+                    )
+            finally:
+                self.datasets.blockSignals(blocked)
+            self._fit_tree_height(self.datasets)
+            self.dump_combo.clear()
+            if entries:
+                entry = entries[self._active]
+                for dump_path in entry.paths:
+                    self.dump_combo.addItem(dump_path.name, str(dump_path))
+                self.dump_combo.setCurrentIndex(max(entry.dump_index, 0))
+            self.close_dataset_button.setEnabled(bool(entries))
+        finally:
+            self._updating = previous
 
-    @Slot()
-    def _clear_comparison(self) -> None:
-        if self._viewer is None:
-            return
-        self._viewer.clear_comparison()
-        self._sync_comparison_label()
-        self._auto_ranges()
+    def _refresh_datasets(self) -> None:
+        self._fill_datasets()
+        self._show_notices()
 
-    @Slot(bool)
-    def _comparison_enabled_changed(self, enabled: bool) -> None:
-        if (
-            self._updating
-            or self._viewer is None
-            or self._viewer.comparison_info is None
-        ):
+    def _dataset_row_changed(self, current: Any, _previous: Any) -> None:
+        if self._updating or current is None:
             return
-        try:
-            self._set_comparison_mode()
-            self._viewer.set_comparison_enabled(enabled)
-            self._sync_comparison_label()
+        row = self.datasets.indexOfTopLevelItem(current)
+        if row < 0 or row == self._active:
+            return
+        self._active = row
+        self._fill_datasets()
+
+    def _dataset_item_changed(self, item: Any, column: int) -> None:
+        if self._updating or self._viewer is None or column not in (0, 1, 2):
+            return
+        row = self.datasets.indexOfTopLevelItem(item)
+        if row < 0:
+            return
+        if column == 2:  # the name was edited
+            try:
+                self._viewer.set_dataset_name(row, item.text(2))
+            except Exception as exc:
+                self._show_error("Rename dataset", exc)
+            self._refresh_datasets()
             if self._session.dataset is not None:
-                self._auto_ranges()
+                self._render_fresh()
+            return
+        checked = item.checkState(column) == Qt.CheckState.Checked
+        try:
+            self._pause_playback()
+            if column == 0:
+                self._viewer.set_dataset_hidden(row, checked)
+            else:
+                self._viewer.set_dataset_linked(row, checked)
         except Exception as exc:
-            self._show_error("Update comparison", exc)
+            self._show_error("Update dataset", exc)
+        self._refresh_datasets()
+        if self._session.dataset is not None:
+            self._auto_ranges()
 
     @Slot(int)
-    def _comparison_mode_changed(self, _index: int) -> None:
+    def _match_mode_changed(self, _index: int) -> None:
         if self._updating or self._viewer is None:
             return
         try:
-            self._set_comparison_mode()
-            self._sync_comparison_label()
-            if self._session.dataset is not None:
-                self._auto_ranges()
+            self._viewer.set_match_mode(str(self.match_mode.currentData()))
         except Exception as exc:
-            self._show_error("Update comparison", exc)
-
-    def _set_comparison_mode(self) -> None:
-        if self._viewer is not None:
-            self._viewer.set_comparison_mode(str(self.comparison_mode.currentData()))
-
-    def _sync_comparison_label(self) -> None:
-        if not hasattr(self, "comparison_label"):
+            self._show_error("Update dataset matching", exc)
             return
-        info = None if self._viewer is None else self._viewer.comparison_info
-        self.comparison_label.setText(
-            "Run B: none" if info is None else "Run B: {}".format(info.path.name)
-        )
-        if hasattr(self, "comparison_enabled"):
-            blocked = self.comparison_enabled.blockSignals(True)
-            self.comparison_enabled.setEnabled(info is not None)
-            self.comparison_enabled.setChecked(
-                info is not None and self._viewer.comparison_active
-            )
-            self.comparison_enabled.blockSignals(blocked)
+        self._refresh_datasets()
+        if self._session.dataset is not None:
+            self._auto_ranges()
+
+    def add_dataset(self, path: Path) -> None:
+        """Open ``path`` next to the datasets already open (or as the first one)."""
+        if self._viewer is None or self._session.dataset is None:
+            self._open_dump(Path(path))
+            return
+        self._pause_playback()
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            try:
+                self._plot_request()
+            except Exception:
+                pass
+            self._viewer.set_match_mode(str(self.match_mode.currentData()))
+            self._viewer.add_dataset(Path(path))
+            self._active = len(self._viewer.datasets) - 1
+            self._refresh_datasets()
+            self._auto_ranges()
+        except Exception as exc:
+            self._show_error("Open dataset", exc, critical=True)
+        finally:
+            QApplication.restoreOverrideCursor()
+
+    @Slot()
+    def _close_dataset(self) -> None:
+        if self._viewer is None or not self._entries():
+            return
+        self._pause_playback()
+        closing_primary = self._active == 0
+        try:
+            self._viewer.close_dataset(self._active)
+        except Exception as exc:
+            self._show_error("Close dataset", exc)
+            return
+        remaining = self._entries()
+        if not remaining:
+            self._active = 0
+            self._fill_datasets()
+            self.figure.clear()
+            self.canvas.draw_idle()
+            self.info_label.setText("")
+            self.status_label.setText("Choose a PHDF dump to begin")
+            return
+        self._active = min(self._active, len(remaining) - 1)
+        if closing_primary:
+            self._refresh_after_open(self._session.dump_info, "", "")
+        else:
+            self._refresh_datasets()
+            self._auto_ranges()
 
     def _sync_slice_controls(self) -> None:
         state = None if self._viewer is None else self._viewer.slice_state
@@ -1470,7 +1818,9 @@ class ResultsViewerWidget(QWidget):
     # ------------------------------------------------------------------ panels
     # Each setting group is the unit that "Apply changes to all panels" copies.
     @staticmethod
-    def _copy_group(group: str, source: Any, target: Any) -> Any:
+    def _copy_group(
+        group: str, source: Any, target: Any, one_dimensional: bool = False
+    ) -> Any:
         """Return ``target`` with the ``group`` of settings taken from ``source``."""
         if group == "colormap":
             return replace(target, colormap=source.colormap)
@@ -1484,13 +1834,25 @@ class ResultsViewerWidget(QWidget):
             return replace(target, as_lineout=source.as_lineout, lineout=source.lineout)
         if group == "reflection":
             return replace(target, reflection=source.reflection)
+        if group == "decor":
+            return replace(
+                target,
+                show_colorbar=source.show_colorbar,
+                show_axis_labels=source.show_axis_labels,
+                show_tick_labels=source.show_tick_labels,
+                show_ticks=source.show_ticks,
+            )
         names = {
             "limits_x": ("x_min", "x_max"),
             "limits_y": ("y_min", "y_max"),
-            "limits_value": ("value_min", "value_max"),
         }.get(group)
-        if names is None:
+        if names is None:  # color ranges belong to their variable: never shared
             return target
+        names = tuple(
+            name
+            for name in names
+            if name in shareable_limits(source, target, one_dimensional)
+        )
         return replace(
             target,
             limits=replace(
@@ -1505,14 +1867,14 @@ class ResultsViewerWidget(QWidget):
         "aspect",
         "lineout",
         "reflection",
+        "decor",
         "limits_x",
         "limits_y",
-        "limits_value",
     )
 
     def _panel_label(self, spec: Any) -> str:
         selection = spec.selection
-        text = selection.variable
+        text = spec.settings.name or selection.variable
         if selection.indices:
             text += " [{}]".format(self._rshow.format_indices(selection.indices))
         if spec.settings.as_lineout and self._lineout_capable:
@@ -1548,6 +1910,7 @@ class ResultsViewerWidget(QWidget):
                 )
         finally:
             self.panels.blockSignals(blocked)
+        self._fit_tree_height(self.panels)
         self.remove_panel_button.setEnabled(len(self._panels) > 1)
 
     def _update_panel_label(self) -> None:
@@ -1616,7 +1979,26 @@ class ResultsViewerWidget(QWidget):
             reflection=self._reflection() if self._lineout_capable else base.reflection,
             limits=limits,
             y_label=self.y_axis_label.text().strip(),
+            name=self._custom_name(),
+            **{name: box.isChecked() for name, box in self.show_boxes.items()},
         )
+
+    def _custom_name(self) -> str:
+        """The display-name box as settings value: blank unless it differs from the variable."""
+        text = self.panel_name.text().strip()
+        return "" if text == self.variable.currentText() else text
+
+    @Slot()
+    def _name_edited(self) -> None:
+        """Remember the display name for the panel's variable, for every panel."""
+        if self._updating or not self._panels:
+            return
+        variable = self._panels[self._current_panel].selection.variable
+        self._names.set(variable, self.panel_name.text())
+        self._panels = self._names.apply(self._panels, variable)
+        self.panel_name.setText(self._names.get(variable))
+        self._refresh_panels()
+        self._render_fresh()
 
     def _store_controls(self, strict: bool = False) -> None:
         """Write the controls into the selected panel of the model."""
@@ -1655,6 +2037,9 @@ class ResultsViewerWidget(QWidget):
             self.block_outlines.setChecked(settings.show_block_outlines)
             self.equal_aspect.setChecked(settings.equal_aspect)
             self.y_axis_label.setText(settings.y_label)
+            self.panel_name.setText(settings.name or spec.selection.variable)
+            for name_, box in self.show_boxes.items():
+                box.setChecked(getattr(settings, name_))
             for name_, editor in self.limit_editors.items():
                 value = getattr(settings.limits, name_)
                 editor.setText("" if value is None else "{:.8g}".format(value))
@@ -1685,20 +2070,32 @@ class ResultsViewerWidget(QWidget):
             return list(range(len(self._panels)))
         return [self._current_panel]
 
+    def _carry_changes(self, before: Any, after: Any, targets: Sequence[int]) -> None:
+        """Copy just the settings that changed from ``before`` to ``after``."""
+        for index in targets:
+            if index != self._current_panel:
+                other = self._panels[index]
+                self._panels[index] = replace(
+                    other,
+                    settings=propagate_changes(
+                        before, after, other.settings, self._one_dimensional()
+                    ),
+                )
+
+    def _one_dimensional(self) -> bool:
+        info = self._session.dump_info
+        return info is not None and info.dimension is self._rshow.PlotDimension.ONE_D
+
     def _panel_edited(self, group: str) -> None:
         """A control of the selected panel changed: store it, propagate, redraw."""
         if self._updating or not self._panels or self._session.dataset is None:
             return
         try:
+            before = self._panels[self._current_panel].settings
             self._store_controls(strict=True)
             source = self._panels[self._current_panel].settings
             targets = self._targets(group)
-            for index in targets:
-                if index != self._current_panel:
-                    other = self._panels[index]
-                    self._panels[index] = replace(
-                        other, settings=self._copy_group(group, source, other.settings)
-                    )
+            self._carry_changes(before, source, targets)
         except Exception as exc:
             self._show_error("Update panel", exc)
             return
@@ -1722,8 +2119,9 @@ class ResultsViewerWidget(QWidget):
         for index, other in enumerate(self._panels):
             settings = other.settings
             for group in self.COPYABLE_GROUPS:
-                if group != "limits_value":
-                    settings = self._copy_group(group, source, settings)
+                settings = self._copy_group(
+                    group, source, settings, self._one_dimensional()
+                )
             self._panels[index] = replace(other, settings=settings)
         self._auto_ranges(
             panels=list(range(len(self._panels))), preserve_spatial_limits=True
@@ -1759,7 +2157,9 @@ class ResultsViewerWidget(QWidget):
                 y_label="",
                 limits=self._rshow.AxisLimits(),
             )
-            self._panels.append(self._rshow.PanelSpec(dialog.selection(), settings))
+            selection = dialog.selection()
+            settings = replace(settings, name=self._names.stored(selection.variable))
+            self._panels.append(self._rshow.PanelSpec(selection, settings))
             self._current_panel = len(self._panels) - 1
             self._refresh_panels()
             self._load_panel_controls()
@@ -1788,6 +2188,7 @@ class ResultsViewerWidget(QWidget):
         self._describe_variable(name)
         info = self._session.dataset.variable_info(name)
         self.indices.setText(",".join("0" for _ in info.selectable_shape))
+        self.panel_name.setText(self._names.get(name))
         try:
             self._store_controls(strict=True)
         except Exception as exc:
@@ -2009,15 +2410,11 @@ class ResultsViewerWidget(QWidget):
         if self._updating or self._session.dataset is None or not self._panels:
             return
         try:
+            before = self._panels[self._current_panel].settings
             self._store_controls(strict=True)
             source = self._panels[self._current_panel].settings
             targets = self._targets("logarithmic")
-            for index in targets:
-                other = self._panels[index]
-                self._panels[index] = replace(
-                    other,
-                    settings=self._copy_group("logarithmic", source, other.settings),
-                )
+            self._carry_changes(before, source, targets)
             if self._viewer is not None:
                 self._viewer.clear_locked_ranges()
             self._auto_ranges(preserve_spatial_limits=True, panels=targets)
@@ -2203,6 +2600,12 @@ class ResultsViewerWidget(QWidget):
         self.play_timer.start()
         self.play_button.setText("Pause")
 
+    def _auto_borders(self) -> None:
+        reset = getattr(self._renderer, "reset_manual_layout", None)
+        if callable(reset):
+            reset()
+            self._render_fresh()
+
     def _hold_text(self, enabled: bool) -> None:
         """Keep plot text sizes steady while frames play."""
         hold = getattr(getattr(self, "_renderer", None), "hold_text_scales", None)
@@ -2262,11 +2665,13 @@ class ResultsViewerWidget(QWidget):
 
     def _advance_frame(self) -> None:
         if self._viewer is not None:
-            next_path = self._viewer.next_path(loop=self.loop.isChecked())
+            next_path = self._viewer.next_path(
+                loop=self.loop.isChecked(), index=self._active
+            )
             if next_path is None:
                 self._pause_playback()
                 return
-            self._open_dump(next_path, pause_playback=False)
+            self._open_dump(next_path, pause_playback=False, index=self._active)
             return
         next_index = self.dump_combo.currentIndex() + 1
         if next_index >= self.dump_combo.count():
@@ -2281,25 +2686,40 @@ class ResultsViewerWidget(QWidget):
     def _save_figure(self) -> None:
         if self._session.dump_info is None:
             return
-        default = "{}_{}.pdf".format(
+        dialog = SaveFigureDialog(self, self._save_defaults)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        options = dialog.options()
+        self._save_defaults = options
+        extension = options["format"]
+        movie = extension in {"mp4", "gif"}
+        default = "{}_{}.{}".format(
             self._session.dump_info.path.stem,
             self.variable.currentText().replace(".", "_"),
+            extension,
         )
         filename, _ = QFileDialog.getSaveFileName(
             self,
-            "Save figure or movie",
+            "Save movie" if movie else "Save figure",
             str(self._session.dump_info.path.parent / default),
-            "PDF (*.pdf);;SVG (*.svg);;PNG (*.png);;MP4 movie (*.mp4);;"
-            "Animated GIF (*.gif)",
+            "{} (*.{});;All files (*)".format(extension.upper(), extension),
         )
         if not filename:
             return
-        if Path(filename).suffix.lower() in {".mp4", ".gif"}:
+        if Path(filename).suffix.lower() != "." + extension:
+            filename += "." + extension
+        if movie:
             self._export_movie(filename)
             return
         try:
             save_publication_figure(
-                self._rshow, self._renderer, self.figure, Path(filename)
+                self._rshow,
+                self._renderer,
+                self.figure,
+                Path(filename),
+                dpi=options["dpi"],
+                quality=options["quality"] if extension == "jpg" else None,
+                transparent=options["transparent"],
             )
             self.status_label.setText("Saved {}".format(filename))
         except Exception as exc:
@@ -2346,17 +2766,14 @@ class ResultsViewerWidget(QWidget):
             QApplication.processEvents()
 
         try:
-            comparison_paths = (
-                self._viewer.comparison_paths_for(paths)
-                if self._viewer is not None
-                else None
-            )
             export_options = {
                 "on_progress": update,
                 "is_cancelled": progress.wasCanceled,
             }
             if self._viewer is not None:
-                export_options["comparison_paths"] = comparison_paths
+                paths, extra_paths, labels = self._viewer.movie_plan()
+                export_options["extra_paths"] = extra_paths
+                export_options["run_labels"] = labels
             self._rshow.export_movie(
                 paths,
                 Path(filename),
@@ -2392,19 +2809,24 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     from PySide6.QtWidgets import QMainWindow
 
     parser = argparse.ArgumentParser(description="Interactive PHDF plot viewer (Qt)")
-    parser.add_argument("phdf", nargs="?")
-    parser.add_argument("comparison_phdf", nargs="?")
+    parser.add_argument(
+        "phdf",
+        nargs="*",
+        help="dumps to open: the first is the main dataset, the others are added",
+    )
     args = parser.parse_args(argv)
     application = QApplication.instance() or QApplication(sys.argv[:1])
     application.setApplicationName("rshow")
     application.setOrganizationName("riot")
     window = QMainWindow()
     window.setWindowTitle("PHDF Plot Viewer")
-    viewer = ResultsViewerWidget(Path(args.phdf) if args.phdf else None, parent=window)
+    viewer = ResultsViewerWidget(
+        Path(args.phdf[0]) if args.phdf else None,
+        parent=window,
+        extra_dumps=[Path(path) for path in args.phdf[1:]],
+    )
     window.setCentralWidget(viewer)
     window.resize(1300, 920)
-    if args.comparison_phdf:
-        viewer.open_comparison(Path(args.comparison_phdf))
     window.show()
     result = application.exec()
     viewer.shutdown()

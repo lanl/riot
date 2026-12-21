@@ -3,7 +3,7 @@ Rshow PHDF plot viewer
 
 ``rshow.py`` is an interactive viewer for one-, two-, and three-dimensional
 Parthenon PHDF output. It supports multiple plot panels, dump playback,
-side-by-side run comparison, publication-quality figure output, and MP4 or GIF
+several open dump series side by side, publication-quality figure output, and MP4 or GIF
 movie export. Three-dimensional output can be viewed as a selected planar
 slice or as one or more physical slices in an interactive three-dimensional
 scene.
@@ -68,12 +68,12 @@ or open a particular dump immediately::
 
    python path/to/rshow.py path/to/problem.out0.00000.phdf
 
-Pass a second dump to start with two runs in comparison mode::
+Pass several dumps to start with several dump series open at once::
 
    python path/to/rshow.py path/to/runA.out0.00000.phdf path/to/runB.out0.00000.phdf
 
 Both front ends open an empty window when no dump is given; load one with
-**Open dump...**.
+**Open...** in the **Datasets** section.
 
 Opening a dump also discovers frames from the same Parthenon output series in
 the directory. They become available in the **Dump** selector, through **Previous**
@@ -156,7 +156,7 @@ and **+ cell** to position the line. A position on the shared edge of two mesh
 blocks selects one side consistently, so cells are not duplicated.
 
 The lineout is drawn with the one-dimensional plot machinery, so log scale,
-**Fast AMR rendering**, block outlines, multiple panels, run comparison, still
+**Fast AMR rendering**, block outlines, multiple panels, several datasets, still
 images, and movie export all work. The plotted position appears in the title.
 The panel's **Plot limits** apply to the line (``x min``/``x max`` to the coordinate and
 ``y min``/``y max`` to the plotted value). Playback keeps the lineout position
@@ -171,7 +171,7 @@ domain, for example to show both sides of the ``r = 0`` axis of an ``(r, z)``
 cylindrical run. Select more than one boundary to build up a larger picture;
 reflecting across one x and one y boundary also fills the diagonal quadrant.
 Mirrored copies reuse the original data and meshes, so fast rendering, block
-outlines, colorbars and comparison work as usual, and **Auto ranges** widen the
+outlines, colorbars and several datasets work as usual, and **Auto ranges** widen the
 limits to include the mirrored region. In lineout mode a boundary along the
 line direction extends the line across the boundary; a boundary on the held
 axis has no effect.
@@ -180,28 +180,53 @@ Reflection mirrors scalar values only. Vector components that change sign
 across the boundary (such as a radial velocity) are drawn with the original
 sign. Reflection is available for two-dimensional dumps.
 
-Run comparison
---------------
+Open datasets
+-------------
 
-Use **Open run B...** to add run B. For one-dimensional dumps (and
-one-dimensional lineouts of two-dimensional dumps) run B's line is drawn on the
-same axes as run A's, with a legend identifying the runs and shared limits that
-fit both. For two-dimensional and three-dimensional dumps every selected
-variable is shown as an A/B panel pair with common spatial and value ranges. By default, each
-run-B frame is matched to the run-A frame nearest in simulation time. Choose
-**Match by output index** in the matching selector to pair frames by index
-instead. Matching tolerates different output cadences and clamps at the final
-available run-B frame. Clear **Show side-by-side** to hide run B and return to
-a single-run display without closing run B; check it again to restore the
-A/B panels. **Clear** closes run B.
+Any number of dump series can be open at once. The **Datasets** list, like the
+**Panels** list, has one row per open dataset: **Hide** keeps it open but removes
+it from the plots, **Link** (on by default) makes it move together with the other
+linked datasets, and the row's name selects it. **Open...** adds another dump
+series (the first one opened is simply the first dataset) and **Close** closes the
+selected one; when the first dataset is closed the next one takes its place.
 
-Run comparison applies during playback, still-image saving, and movie export.
+Datasets are named by the shortest name that tells them apart. A dump's series
+name is used on its own (``triple.out1`` for ``triple.out1.00000.phdf``), and
+directory names are added only when two open series would otherwise share a name,
+such as ``runA/triple.out1`` and ``runB/triple.out1``.
 
-Run B must have the same dimensionality as run A and contain the variables being
-plotted; otherwise it is rejected with an explanatory message. If you later open a
-different result as run A that no longer matches run B (for example moving from a
-two-dimensional to a one-dimensional dump), run B is closed automatically and the
-status line says so, instead of the open failing.
+You can rename a dataset: double-click its name in the list (Qt edits it in
+place, Tk asks in a small dialog). The name you give is used everywhere the dataset
+is named, in the panel headers, the line-plot legends and the information line.
+Clearing the name restores the automatic one, and a name stays with its dataset
+when other datasets are closed.
+
+The selected dataset is the one the **Dump** selector shows. **Previous**,
+**Next**, **Play** and the dump selector change its dump, and every linked
+dataset follows. By default linked datasets are matched by simulation time: each
+follows to the dump nearest in time to the one that changed, which tolerates
+different output cadences and clamps at a series' last dump. Choose **Match by
+output index** in the matching selector to pair dumps by index instead. Unlink a
+dataset to decouple it: it keeps its own dump, and while it is the selected
+dataset the stepping controls move only it. Linking it again snaps it to the
+others.
+
+Every panel is drawn for every shown dataset. For one-dimensional dumps (and
+one-dimensional lineouts of two-dimensional dumps) the datasets' lines are drawn on
+the same axes, with a legend naming them and shared limits that fit all of them.
+For two-dimensional and three-dimensional dumps each dataset gets its own axes for
+a panel, headed by its name, with common spatial and value ranges and one
+colorbar.
+
+Open datasets apply during playback, still-image saving, and movie export; a movie
+steps through the first dataset's series, and linked datasets follow it. Unlinked
+datasets stay on their current dump.
+
+A dataset must have the same dimensionality as the first one and contain the
+variables being plotted; otherwise it is rejected with an explanatory message. If
+you later change the first dataset so that another no longer matches (for example
+moving from a two-dimensional to a one-dimensional result), that dataset is closed
+automatically and the status line says so, instead of the change failing.
 
 Plot controls
 -------------
@@ -225,6 +250,27 @@ the list. **Reverse colormap** uses the reversed variant of the selected map.
 (in the selected-panel settings) overrides that panel's label; leave it blank
 for the automatic label.
 
+**Display name** sits under the **Variable** selector and starts as the variable
+name. Edit it to label that variable's colorbar or line-plot axis (and its entry
+in the panel list) with something nicer. The name belongs to the variable, not
+the panel: every panel showing the variable uses it, and the viewer remembers it
+for the rest of the session, so switching a panel to another variable and back
+restores both names. Clearing the box returns to the variable name. The name
+understands LaTeX-style math: ``\alpha_0`` shows a Greek alpha with a subscript
+0, ``T_e [K]`` a subscripted T followed by ordinary text, and ``x^{2}`` a
+superscript. Bare commands and sub/superscripts are recognised automatically;
+for anything more elaborate put the math between ``$`` signs, as in Matplotlib
+(``Density [g/cm$^{3}$]``, ``$\frac{\rho}{\rho_0}$``). Text between ``$`` signs
+is never altered. The same rules apply to **Y-axis label**. Names work in every
+text-rendering mode, including LaTeX.
+
+The **Show** options of the selected panel switch off its **Colorbar**, **Axis
+labels** (the x and y labels; a colorbar keeps its label), **Tick labels** (the
+numbers, on the axes and the colorbar), and **Ticks** (the tick marks). They are
+per panel and follow **Apply changes to all panels** like the other panel
+settings, which makes clean figures of several panels easy, for example numbers
+only on the outer panels.
+
 **Text rendering** selects how plot text is typeset, for publication-quality
 figures:
 
@@ -247,10 +293,9 @@ type into **Y-axis label** is passed through unchanged, so you can write
 ``$T$ [K]`` or ``$\rho$ [g\,cm$^{-3}$]``.
 
 Plot titles are kept to a minimum. The dump name and time, the slice or lineout
-position, and (during a comparison) both run names and times appear in an
-information line above the plot instead; panels of a comparison are headed only
-``Run A`` and ``Run B`` (and one-dimensional overlays use a ``Run A``/``Run B``
-legend). Turn on **Show info in figure title** to also put that description in
+position, and (with several datasets) each dataset's name, dump and time appear in
+an information line above the plot instead; panels are headed only by the
+dataset's short name (and one-dimensional overlays use a legend of the names). Turn on **Show info in figure title** to also put that description in
 the figure itself, which is useful for saved figures and for movies where the time
 should be visible in every frame.
 
@@ -277,9 +322,20 @@ The image is regenerated at the current screen or output resolution after
 zooming, resizing, or saving. Disable it when individual Matplotlib mesh
 artists are required.
 
-Use **Auto ranges** to restore data and cell-edge coordinate limits. **Save
-figure...** writes PDF, SVG, PNG, MP4, or GIF; PDF and SVG are preferable for
-publication figures.
+Use **Auto ranges** to restore data and cell-edge coordinate limits.
+
+**Save figure...** first asks for the **Format**, which defaults to PNG (also PDF,
+SVG, JPEG, TIFF, and the MP4 and animated-GIF movies), and the options that apply
+to it: **Resolution** in dpi (default 300; vector formats use it only for the
+raster content they embed, and movies use their own), **JPEG quality** (1-100,
+default 95) for JPEG, and **Transparent background** where the format allows it.
+It then asks for the file name. Your last choices are remembered between
+sessions. PDF and SVG are preferable for publication figures.
+
+Saved figures and movies contain only the plot: the image is trimmed to the panels
+with their labels and colorbars (with a small margin, or none when the plots run
+edge to edge) rather than the whole window. Movie frames are sized to the plot's
+shape the same way, measured on the first dump, so every frame has the same size.
 
 Multiple panels
 ---------------
@@ -295,7 +351,7 @@ Controls are split into two sections:
 
 * **Selected panel** holds everything that belongs to one panel: its variable
   and selector indices, colormap and reversal, log scale, block outlines, equal
-  aspect, 2-D lineout and reflection, plot limits, Y-axis label, and **Auto
+  aspect, 2-D lineout and reflection, plot limits, Y-axis label, the **Show** options, and **Auto
   ranges**. Choose a panel in the list to see and change its settings.
   Check **Apply changes to all panels** to make each change you make reach every
   panel (variables, hidden state, labels and color ranges are never copied this
@@ -311,9 +367,26 @@ Controls are split into two sections:
 window and for the shape of the data: equal-aspect images use the shape of the
 domain (including any reflection or axis limits you set), so tall, narrow
 domains go side by side and wide domains are stacked; line plots, which can take
-any shape, follow the window. During a run comparison the A/B panels follow the same selector: **Left-right** puts all of them
-in one row, **Top-bottom** in one column, and **Auto** uses the same largest-plot rule, restricted to grids whose rows hold whole A/B pairs (a single pair
-is placed side by side or stacked).
+any shape, follow the window. With several datasets the per-dataset panels follow the same selector: **Left-right** puts all of them
+in one row, **Top-bottom** in one column, and **Auto** uses the same largest-plot rule, restricted to grids whose rows hold a panel's datasets together (a single
+panel's datasets are placed side by side or stacked).
+
+Borders around the plots
+------------------------
+
+Panels are fitted automatically so they fill the window without overlapping
+labels. The border shrinks and grows with what is drawn: with colorbars, labels,
+tick labels, or ticks switched off the plots come closer to the window edge, and
+when none of them is present at all the plots run edge to edge with no border.
+
+To set the borders yourself, use the toolbar's **Configure subplots** button
+(left, right, bottom, top, and the spacing between panels). Your change is kept as
+an adjustment to the automatic border, so it still makes sense when colorbars or
+labels are added or removed. It applies to every dump you step or play through, to
+other result series opened in the same session, and to saved figures and movies
+(separately for 1-D, 2-D, and 3-D plots), but it is not remembered when you close
+the viewer. Press **Auto borders** on the toolbar to return to fully automatic
+fitting.
 
 Playback and movie export
 -------------------------
@@ -339,7 +412,7 @@ Both front ends remember their settings between sessions in
 ``~/.rshow/preferences.json``: playback FPS and looping, colormap (and
 reversal), theme, panel layout, base font size, font scale, text rendering, figure-title option, log floor,
 block outlines, equal aspect, auto-scaled styling, fast rendering, locked value
-scale, and run-comparison matching. The file is written when the viewer closes.
+scale, and dataset matching (time or index). The file is written when the viewer closes.
 Set ``RSHOW_HOME`` to use a different directory. A missing, unreadable, or
 corrupt file is ignored and defaults are used; an unknown stored colormap falls
 back to the default. Applications that embed the Qt widget share the same file
@@ -359,7 +432,7 @@ complete viewer, and ``rshowlib.qt_app.main`` is the standalone window used by
    from rshowlib.qt_app import ResultsViewerWidget
 
    viewer = ResultsViewerWidget(dump_path, parent=parent)
-   viewer.open_comparison(other_dump_path)   # optional
+   viewer.open_result(other_dump_path)   # optional: replace the dump
    viewer.dump_changed.connect(on_dump_changed)  # signal carrying the file name
    ...
    viewer.shutdown()    # on close: stops playback, saves preferences, closes files
@@ -379,8 +452,8 @@ Non-Qt frontends use the toolkit-independent API below.
 
 ``rshowlib.RshowViewer`` is the toolkit-independent state and orchestration
 API. Frontends should use it instead of reproducing the behavior of the Tk
-or Qt applications. It owns the primary and comparison sessions, field selections,
-three-dimensional slice state, comparison frame matching, persistent value
+or Qt applications. It owns the open dataset sessions, field selections,
+three-dimensional slice state, dataset frame matching, persistent value
 ranges, plot request construction, and renderer handoff. Scheduling playback,
 dialogs, progress reporting, and widget synchronization remain frontend
 responsibilities.
@@ -422,8 +495,8 @@ For example::
        rshowlib.SliceSpec(rshowlib.SlicePlane.YZ, position=0.0),
        opacity=0.7,
    )
-   viewer.open_comparison(other_dump_path)
-   viewer.set_comparison_mode(rshowlib.ComparisonMode.TIME)
+   viewer.add_dataset(other_dump_path)
+   viewer.set_match_mode(rshowlib.MatchMode.TIME)
    viewer.configure(
        style=rshowlib.PlotStyle(fast_render=True),
        limits=rshowlib.AxisLimits(),
@@ -437,10 +510,20 @@ Use ``viewer.slice_state`` to populate and step slice controls,
 two-dimensional mode,
 ``viewer.suggested_ranges()`` for automatic limit controls,
 ``viewer.next_path(loop=True)`` from a frontend timer, and
-``viewer.comparison_paths_for(viewer.dump_info.neighboring_dumps)`` when
-calling ``rshowlib.export_movie``. ``viewer.session`` and
-``viewer.comparison_session`` remain available for incremental migration of
-existing integrations that already use ``RshowSession``.
+``viewer.movie_plan()`` (``(paths, extra_paths, labels)``) when calling
+``rshowlib.export_movie(..., extra_paths=..., run_labels=...)``.
+``viewer.session`` (the first dataset) remains available for incremental migration
+of existing integrations that already use ``RshowSession``.
+
+Open datasets (capability ``datasets_v1``): ``viewer.datasets`` lists them as
+``DatasetEntry`` objects (``label``, ``path``, ``paths``, ``dump_index``, ``time``,
+``hidden``, ``linked``, ``default_label``); ``viewer.add_dataset(path)``, ``close_dataset(index)``,
+``set_dataset_hidden(index, hidden)``, ``set_dataset_name(index, name)``,
+``set_dataset_linked(index, linked)`` and ``set_match_mode(MatchMode.TIME or INDEX)`` manage them; ``viewer.step(amount,
+index=0)``, ``viewer.open_in(index, path)`` and ``viewer.next_path(loop,
+index=0)`` move one dataset (linked ones follow). ``viewer.open(path)`` replaces the
+first dataset's dump. ``RshowRenderer.render`` takes ``extra_datasets`` and
+``run_labels`` to draw several datasets.
 
 For a three-dimensional dataset, ``viewer.open()`` guarantees that
 ``viewer.scene_slices`` contains at least the normalized default slice, even

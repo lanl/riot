@@ -79,9 +79,21 @@ class PrefetchTests(unittest.TestCase):
         prefetcher.request(self.paths[1])
         self.assertIsNone(prefetcher.take(self.paths[2]))
         prefetcher.request(self.paths[1])
-        prefetcher._pending[1].result()
+        next(iter(prefetcher._pending.values())).result()
         self.paths[1].write_bytes(b"changed contents")
         self.assertIsNone(prefetcher.take(self.paths[1]))
+        prefetcher.close()
+
+    def test_several_slots_keep_several_dumps_loading_and_take_leaves_the_rest(self):
+        prefetcher = DumpPrefetcher(self.factory, slots=3)
+        prefetcher.want([self.paths[1], self.paths[2]])
+        first = prefetcher.take(self.paths[2])
+        self.assertEqual(first.path, self.paths[2])
+        self.assertIn(self.paths[1].resolve(), prefetcher._pending)  # still wanted
+        first.close()
+        # a new wanted set drops loads that are no longer needed
+        prefetcher.want([self.paths[0]])
+        self.assertEqual(list(prefetcher._pending), [self.paths[0].resolve()])
         prefetcher.close()
 
     def test_worker_errors_are_swallowed(self):
@@ -104,6 +116,48 @@ class PrefetchTests(unittest.TestCase):
             [name for name, _thread in self.log].count("run.out1.00001.phdf"), 1
         )
         self.assertEqual(viewer.dump_info.path, self.paths[1])
+        viewer.close()
+
+    def test_playing_loads_the_next_frames_of_every_linked_dataset(self):
+        other = [self.directory / f"other.out1.{i:05d}.phdf" for i in range(3)]
+        for path in other:
+            path.write_bytes(b"x")
+        viewer = RshowViewer(self.factory, time_reader=lambda _path: 0.0)
+        viewer.open(self.paths[0])
+        viewer.select_primary("rho", (0,))
+        viewer.add_dataset(other[0])
+        viewer.set_match_mode("index")
+        self.log.clear()
+        viewer.prefetch_next(index=0, depth=2)
+        wanted = set(viewer._prefetcher._pending)
+        for future in list(viewer._prefetcher._pending.values()):
+            future.result()
+        expected = {
+            p.resolve() for p in (self.paths[1], self.paths[2], other[1], other[2])
+        }
+        self.assertEqual(wanted, expected)
+        # stepping now adopts every prefetched dump instead of reading it again
+        viewer.step(1)
+        names = [name for name, _thread in self.log]
+        self.assertEqual(names.count("run.out1.00001.phdf"), 1)
+        self.assertEqual(names.count("other.out1.00001.phdf"), 1)
+        self.assertEqual(
+            [e.path for e in viewer.datasets],
+            [self.paths[1].resolve(), other[1].resolve()],
+        )
+        viewer.close()
+
+    def test_unlinked_datasets_are_not_prefetched_for_the_playing_one(self):
+        other = [self.directory / f"other.out1.{i:05d}.phdf" for i in range(3)]
+        for path in other:
+            path.write_bytes(b"x")
+        viewer = RshowViewer(self.factory, time_reader=lambda _path: 0.0)
+        viewer.open(self.paths[0])
+        viewer.select_primary("rho", (0,))
+        viewer.add_dataset(other[0])
+        viewer.set_dataset_linked(1, False)
+        viewer.prefetch_next(index=0, depth=1)
+        self.assertEqual(set(viewer._prefetcher._pending), {self.paths[1].resolve()})
         viewer.close()
 
     def test_prefetch_without_selection_or_for_current_dump_is_a_no_op(self):

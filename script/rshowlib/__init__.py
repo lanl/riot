@@ -16,7 +16,7 @@
 RSHOW_API_VERSION = 1
 RSHOW_CAPABILITIES = frozenset(
     {
-        "comparison_v1",
+        "datasets_v1",
         "viewer_orchestration_v1",
         "fast_amr_rendering_v1",
         "plot_appearance_v1",
@@ -52,6 +52,8 @@ from .models import (
     AxisLimits,
     CameraState,
     ComparisonMode,
+    DatasetEntry,
+    MatchMode,
     DumpInfo,
     FieldSelection,
     GridStyle,
@@ -113,6 +115,8 @@ __all__ = [
     "AxisLimits",
     "CameraState",
     "ComparisonMode",
+    "DatasetEntry",
+    "MatchMode",
     "DumpDataset",
     "DumpInfo",
     "FieldSelection",

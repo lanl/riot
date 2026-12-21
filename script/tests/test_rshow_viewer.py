@@ -20,7 +20,7 @@ import numpy as np
 from rshowlib import (
     AxisLimits,
     CameraState,
-    ComparisonMode,
+    MatchMode,
     DumpOpenError,
     FieldSelection,
     PlotStyle,
@@ -75,9 +75,30 @@ class CapturingRenderer:
     def __init__(self):
         self.call = None
 
-    def render(self, figure, dataset, request, canvas_size, comparison_dataset=None):
-        self.call = (figure, dataset, request, canvas_size, comparison_dataset)
+    def render(
+        self,
+        figure,
+        dataset,
+        request,
+        canvas_size,
+        comparison_dataset=None,
+        extra_datasets=(),
+        run_labels=(),
+    ):
+        self.call = (
+            figure,
+            dataset,
+            request,
+            canvas_size,
+            comparison_dataset,
+            tuple(extra_datasets),
+            tuple(run_labels),
+        )
         return "rendered"
+
+    def render_message(self, figure, text):
+        self.call = (figure, None, None, None, None, (), ())
+        return "message"
 
 
 class ViewerTests(unittest.TestCase):
@@ -257,21 +278,157 @@ class ViewerTests(unittest.TestCase):
             self.assertEqual(len(viewer.scene_slices), 1)
             self.assertEqual(viewer.scene_slices[0].spec, viewer.slice_state.spec)
 
-    def test_comparison_can_match_by_time_or_index(self):
+    def test_datasets_match_by_time_or_index(self):
         primary = self.add_series("run.out0", (0.0, 10.0, 20.0))
-        comparison = self.add_series("other.out0", (0.0, 18.0))
+        other = self.add_series("other.out0", (0.0, 18.0))
         with self.viewer() as viewer:
             viewer.open(primary[1])
-            viewer.open_comparison(comparison[0])
-            viewer.sync_comparison()
-            self.assertEqual(viewer.comparison_info.path, comparison[1])
-            viewer.set_comparison_mode(ComparisonMode.INDEX)
-            self.assertEqual(viewer.comparison_info.path, comparison[1])
+            viewer.add_dataset(other[0])
+            # the new series is matched to the primary's time (10 is nearer 18)
+            self.assertEqual(viewer.datasets[1].path, other[1])
+            viewer.set_match_mode(MatchMode.INDEX)
+            self.assertEqual(viewer.datasets[1].path, other[1])
             viewer.open(primary[0])
-            self.assertEqual(viewer.comparison_info.path, comparison[0])
+            self.assertEqual(viewer.datasets[1].path, other[0])
+            self.assertEqual(viewer.movie_plan()[1], ((other[0], other[1], other[1]),))
+
+    def test_linked_datasets_step_together_and_unlinked_ones_stay(self):
+        first = self.add_series("run.out0", (0.0, 1.0, 2.0))
+        second = self.add_series("other.out0", (0.0, 1.0, 2.0))
+        with self.viewer() as viewer:
+            viewer.open(first[0])
+            viewer.add_dataset(second[0])
+            viewer.step(1)
+            self.assertEqual(viewer.datasets[1].path, second[1])
+            viewer.set_dataset_linked(1, False)
+            viewer.step(1)
+            self.assertEqual(viewer.datasets[0].path, first[2])
+            self.assertEqual(viewer.datasets[1].path, second[1])
+            # stepping the unlinked series moves only it
+            viewer.step(1, index=1)
+            self.assertEqual(viewer.datasets[0].path, first[2])
+            self.assertEqual(viewer.datasets[1].path, second[2])
+            # relinking snaps it back to the others by time
+            viewer.step(-2)
+            viewer.set_dataset_linked(1, True)
+            self.assertEqual(viewer.datasets[1].path, second[0])
+
+    def test_stepping_a_secondary_dataset_moves_the_primary_too(self):
+        first = self.add_series("run.out0", (0.0, 1.0, 2.0))
+        second = self.add_series("other.out0", (0.0, 1.0, 2.0))
+        with self.viewer() as viewer:
+            viewer.open(first[0])
+            session = viewer.session
+            viewer.add_dataset(second[0])
+            viewer.step(1, index=1)
+            self.assertIs(viewer.session, session)
+            self.assertEqual([e.path for e in viewer.datasets], [first[1], second[1]])
+
+    def test_reload_applies_to_the_chosen_dataset_only(self):
+        first = self.add_series("run.out0", (0.0,))
+        second = self.add_series("other.out0", (0.0,), 100.0)
+        with self.viewer() as viewer:
+            viewer.open(first[0])
+            viewer.add_dataset(second[0])
+            before = [viewer.session_for(i).dataset for i in (0, 1)]
+            viewer.reload(1)
+            after = [viewer.session_for(i).dataset for i in (0, 1)]
+            self.assertIs(after[0], before[0])
+            self.assertIsNot(after[1], before[1])
+            viewer.reload()
+            self.assertIsNot(viewer.session_for(0).dataset, before[0])
+
+    def test_hidden_datasets_are_not_rendered_but_stay_open(self):
+        first = self.add_series("run.out0", (0.0,))
+        second = self.add_series("other.out0", (0.0,), 100.0)
+        with self.viewer() as viewer:
+            viewer.open(first[0])
+            viewer.add_dataset(second[0])
+            viewer.select_primary("rho")
+            renderer = CapturingRenderer()
+            viewer.render(renderer, object(), (640, 480))
+            self.assertEqual(len(renderer.call[5]), 1)
+            self.assertEqual(renderer.call[6], ("run.out0", "other.out0"))
+            viewer.set_dataset_hidden(0, True)
+            viewer.render(renderer, object(), (640, 480))
+            self.assertIs(renderer.call[1], viewer.session_for(1).dataset)
+            self.assertEqual(renderer.call[5], ())
+            self.assertEqual(renderer.call[6], ("other.out0",))
+            viewer.set_dataset_hidden(1, True)
+            self.assertEqual(viewer.visible_datasets(), ())
+            self.assertEqual(len(viewer.datasets), 2)
+
+    def test_datasets_can_be_renamed_and_the_name_reaches_the_renderer(self):
+        first = self.add_series("run.out0", (0.0,))
+        second = self.add_series("other.out0", (0.0,), 100.0)
+        with self.viewer() as viewer:
+            viewer.open(first[0])
+            viewer.add_dataset(second[0])
+            viewer.select_primary("rho")
+            viewer.set_dataset_name(1, "  my   baseline ")
+            entries = viewer.datasets
+            self.assertEqual([e.label for e in entries], ["run.out0", "my baseline"])
+            self.assertEqual(entries[1].default_label, "other.out0")
+            renderer = CapturingRenderer()
+            viewer.render(renderer, object(), (640, 480))
+            self.assertEqual(renderer.call[6], ("run.out0", "my baseline"))
+            viewer.set_dataset_name(1, "")  # blank restores the automatic name
+            self.assertEqual(viewer.datasets[1].label, "other.out0")
+            viewer.set_dataset_name(1, "kept")
+            viewer.close_dataset(0)  # the renamed dataset becomes the primary
+            self.assertEqual(viewer.datasets[0].label, "kept")
+
+    def test_datasets_can_be_renamed_and_the_name_reaches_the_renderer(self):
+        first = self.add_series("run.out0", (0.0,))
+        second = self.add_series("other.out0", (0.0,), 100.0)
+        with self.viewer() as viewer:
+            viewer.open(first[0])
+            viewer.add_dataset(second[0])
+            viewer.select_primary("rho")
+            viewer.set_dataset_name(1, "  my   baseline ")
+            entries = viewer.datasets
+            self.assertEqual([e.label for e in entries], ["run.out0", "my baseline"])
+            self.assertEqual(entries[1].default_label, "other.out0")
+            renderer = CapturingRenderer()
+            viewer.render(renderer, object(), (640, 480))
+            self.assertEqual(renderer.call[6], ("run.out0", "my baseline"))
+            viewer.set_dataset_name(1, "")  # blank restores the automatic name
+            self.assertEqual(viewer.datasets[1].label, "other.out0")
+            viewer.set_dataset_name(1, "kept")
+            viewer.close_dataset(0)  # the renamed dataset becomes the primary
+            self.assertEqual(viewer.datasets[0].label, "kept")
+
+    def test_closing_datasets_promotes_the_next_one(self):
+        first = self.add_series("run.out0", (0.0,))
+        second = self.add_series("other.out0", (0.0,), 100.0)
+        with self.viewer() as viewer:
+            viewer.open(first[0])
+            viewer.add_dataset(second[0])
+            session = viewer.session
+            viewer.close_dataset(0)
+            self.assertIs(viewer.session, session)  # the primary slot is kept
+            self.assertEqual([entry.path for entry in viewer.datasets], [second[0]])
+            viewer.close_dataset(0)
+            self.assertIsNone(viewer.dataset)
+            self.assertEqual(viewer.datasets, ())
+
+    def test_series_are_named_by_the_shortest_unambiguous_path(self):
+        first = self.add_series("run.out0", (0.0,))
+        sub = self.directory / "other"
+        sub.mkdir()
+        twin = sub / "run.out0.00000.phdf"
+        twin.touch()
+        self.times[twin] = 0.0
+        self.offsets[twin] = 0.0
+        self.variables[twin] = ("rho", "velocity")
+        self.dimensions[twin] = 3
+        with self.viewer() as viewer:
+            viewer.open(first[0])
+            self.assertEqual(viewer.datasets[0].label, "run.out0")
+            viewer.add_dataset(twin)
             self.assertEqual(
-                viewer.comparison_paths_for(primary),
-                (comparison[0], comparison[1], comparison[1]),
+                [entry.label for entry in viewer.datasets],
+                [self.directory.name + "/run.out0", "other/run.out0"],
             )
 
     def test_open_drops_panels_missing_from_the_new_dump(self):
@@ -284,7 +441,7 @@ class ViewerTests(unittest.TestCase):
             self.assertEqual(viewer.additional_panels, ())
             self.assertEqual(viewer.plot_request().additional_panels, ())
 
-    def test_failed_comparison_open_preserves_previous_state(self):
+    def test_failed_dataset_open_preserves_previous_state(self):
         primary = self.add_series("run.out0", (0.0,))
         valid = self.add_series("valid.out0", (0.0,))
         incompatible = self.add_series("incompatible.out0", (0.0, 1.0))
@@ -292,46 +449,33 @@ class ViewerTests(unittest.TestCase):
             self.dimensions[path] = 1
         with self.viewer() as viewer:
             viewer.open(primary[0])
-            viewer.open_comparison(valid[0])
-            previous_dataset = viewer.comparison_dataset
+            viewer.add_dataset(valid[0])
             with self.assertRaises(DumpOpenError):
-                viewer.open_comparison(incompatible[0])
-            self.assertTrue(viewer.comparison_enabled)
-            self.assertIs(viewer.comparison_dataset, previous_dataset)
-            self.assertEqual(viewer.comparison_info.path, valid[0])
+                viewer.add_dataset(incompatible[0])
+            self.assertEqual(
+                [entry.path for entry in viewer.datasets], [primary[0], valid[0]]
+            )
 
-    def test_failed_initial_comparison_open_leaves_comparison_disabled(self):
-        primary = self.add_series("run.out0", (0.0,))
-        incompatible = self.add_series("incompatible.out0", (0.0,))
-        self.dimensions[incompatible[0]] = 1
+    def test_dataset_that_stops_matching_is_closed_with_a_notice(self):
+        primary = self.add_series("run.out0", (0.0, 1.0))
+        other = self.add_series("other.out0", (0.0, 1.0))
         with self.viewer() as viewer:
             viewer.open(primary[0])
-            with self.assertRaises(DumpOpenError):
-                viewer.open_comparison(incompatible[0])
-            self.assertFalse(viewer.comparison_enabled)
-            self.assertIsNone(viewer.comparison_info)
-
-    def test_failed_comparison_sync_preserves_current_dataset(self):
-        primary = self.add_series("run.out0", (0.0,))
-        comparison = self.add_series("other.out0", (0.0, 1.0))
-        with self.viewer() as viewer:
-            viewer.open(primary[0])
-            viewer.open_comparison(comparison[0])
-            previous_dataset = viewer.comparison_dataset
-            for path in comparison:
+            viewer.add_dataset(other[0])
+            for path in other:
                 self.dimensions[path] = 1
-            with self.assertRaises(DumpOpenError):
-                viewer.sync_comparison()
-            self.assertTrue(viewer.comparison_active)
-            self.assertIs(viewer.comparison_dataset, previous_dataset)
-            self.assertEqual(viewer.comparison_info.path, comparison[0])
+            viewer.step(1)
+            self.assertEqual(len(viewer.datasets), 1)
+            self.assertTrue(
+                any("other.out0" in text for text in viewer.consume_notices())
+            )
 
-    def test_request_and_render_share_locked_ranges_across_runs(self):
+    def test_request_and_render_share_locked_ranges_across_datasets(self):
         primary = self.add_series("run.out0", (0.0,))
-        comparison = self.add_series("other.out0", (0.0,), 100.0)
+        other = self.add_series("other.out0", (0.0,), 100.0)
         with self.viewer() as viewer:
             viewer.open(primary[0])
-            viewer.open_comparison(comparison[0])
+            viewer.add_dataset(other[0])
             viewer.select_primary("rho")
             viewer.configure(
                 limits=AxisLimits(x_min=-1.0), style=PlotStyle(fast_render=True)
@@ -344,7 +488,7 @@ class ViewerTests(unittest.TestCase):
             self.assertGreater(request.value_ranges[0][2], 100.0)
             renderer = CapturingRenderer()
             self.assertEqual(viewer.render(renderer, object(), (640, 480)), "rendered")
-            self.assertIs(renderer.call[4], viewer.comparison_dataset)
+            self.assertIs(renderer.call[5][0], viewer.session_for(1).dataset)
 
 
 if __name__ == "__main__":

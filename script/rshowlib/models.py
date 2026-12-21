@@ -60,9 +60,14 @@ class PanelLayout(Enum):
     VERTICAL = "vertical"
 
 
-class ComparisonMode(Enum):
+class MatchMode(Enum):
+    """How open dump series that move together are matched to one another."""
+
     TIME = "time"
     INDEX = "index"
+
+
+ComparisonMode = MatchMode  # earlier name, kept for existing imports
 
 
 class ResultTransition(Enum):
@@ -339,7 +344,11 @@ class PanelSettings:
     Everything a panel can set independently of the others lives here; options that
     apply to the whole figure (theme, fonts, layout, log floor, fast rendering, ...)
     stay in :class:`PlotStyle`. ``colormap`` is a matplotlib name (``_r`` reverses).
-    ``y_label`` overrides the automatic y-axis label when nonempty. ``lineout`` only
+    ``name`` replaces the variable name in the colorbar or line-plot label when
+    nonempty (LaTeX-style math allowed, see ``texfonts.custom_text``).
+    ``y_label`` overrides the automatic y-axis label when nonempty. The ``show_*``
+    flags switch off the colorbar, the x/y axis labels, the tick labels (also the
+    colorbar's), and the tick marks of this panel. ``lineout`` only
     matters for 2-D dumps and only when ``as_lineout`` is set.
     """
 
@@ -353,6 +362,11 @@ class PanelSettings:
     reflection: Reflection = field(default_factory=Reflection)
     limits: AxisLimits = field(default_factory=AxisLimits)
     y_label: str = ""
+    name: str = ""
+    show_colorbar: bool = True
+    show_axis_labels: bool = True
+    show_tick_labels: bool = True
+    show_ticks: bool = True
 
 
 @dataclass(frozen=True)
@@ -393,6 +407,29 @@ class VariableInfo:
     name: str
     shape: tuple[int, ...]
     selectable_shape: tuple[int, ...]
+
+
+@dataclass(frozen=True)
+class DatasetEntry:
+    """One open dataset (dump series) as the viewer presents it.
+
+    ``label`` is the name shown for the series: the one the user gave it, else the
+    shortest name that tells the open series apart (usually the series name, with
+    enough of its directory to be unambiguous; see ``default_label``). ``linked``
+    series move together under the previous/next/play controls; ``hidden`` ones
+    stay open but are not drawn.
+    """
+
+    index: int
+    label: str
+    path: Path
+    paths: tuple[Path, ...]
+    dump_index: int
+    time: float | None
+    hidden: bool
+    linked: bool
+    default_label: str = ""
+    """The automatic name; ``label`` is this unless the user renamed the dataset."""
 
 
 @dataclass(frozen=True)

@@ -78,23 +78,22 @@ class RobustnessTests(unittest.TestCase):
         viewer = self.viewer()
         viewer.open(self.dump("one.out1.00000.phdf"))
         viewer.select_primary("rho", (0,))
-        viewer.open_comparison(self.dump("one.out2.00000.phdf"))
-        self.assertTrue(viewer.comparison_active)
+        viewer.add_dataset(self.dump("one.out2.00000.phdf"))
+        self.assertEqual(len(viewer.datasets), 2)
         info = viewer.open(self.dump("two.out1.00000.phdf"))  # must not raise
         self.assertIs(info.dimension, PlotDimension.TWO_D)
-        self.assertFalse(viewer.comparison_active)
-        self.assertIsNone(viewer.comparison_info)
+        self.assertEqual(len(viewer.datasets), 1)
         (notice,) = viewer.consume_notices()
-        self.assertIn("Run B was closed", notice)
+        self.assertIn("one.out2 was closed", notice)
         self.assertEqual(viewer.consume_notices(), [])
 
     def test_comparison_is_kept_when_it_still_matches(self):
         viewer = self.viewer()
         viewer.open(self.dump("two.out1.00000.phdf"))
         viewer.select_primary("rho", (0,))
-        viewer.open_comparison(self.dump("two.out2.00000.phdf"))
+        viewer.add_dataset(self.dump("two.out2.00000.phdf"))
         viewer.open(self.dump("two.out1.00001.phdf"))
-        self.assertTrue(viewer.comparison_active)
+        self.assertEqual(len(viewer.datasets), 2)
         self.assertEqual(viewer.consume_notices(), [])
 
     def test_run_b_must_contain_the_plotted_variables(self):
@@ -102,11 +101,13 @@ class RobustnessTests(unittest.TestCase):
         viewer.open(self.dump("two_extra.out1.00000.phdf"))
         viewer.select_primary("extra", (0,))
         with self.assertRaises(Exception) as caught:
-            viewer.open_comparison(self.dump("two.out2.00000.phdf"))
+            viewer.add_dataset(self.dump("two.out2.00000.phdf"))
         self.assertIn("extra", str(caught.exception))
-        self.assertIsNone(viewer.comparison_info)  # run B was not half-installed
+        self.assertEqual(
+            len(viewer.datasets), 1
+        )  # the new dataset was not half-installed
         viewer.select_primary("rho", (0,))
-        viewer.open_comparison(self.dump("two.out2.00000.phdf"))
+        viewer.add_dataset(self.dump("two.out2.00000.phdf"))
         with self.assertRaises((InvalidSelectionError, UnknownVariableError)):
             viewer.select_primary("extra", (0,))
         self.assertEqual(viewer.primary_selection.variable, "rho")
@@ -155,7 +156,7 @@ class RobustnessTests(unittest.TestCase):
         viewer.open(self.dump("one_extra.out1.00000.phdf"))
         viewer.select_primary("rho", (0,))
         viewer.set_additional_panels([FieldSelection("extra", (0,))])
-        viewer.open_comparison(self.dump("one_extra.out2.00000.phdf"))
+        viewer.add_dataset(self.dump("one_extra.out2.00000.phdf"))
         figure = Figure(figsize=(8, 5))
         FigureCanvasAgg(figure)
         result = viewer.render(RshowRenderer(), figure, (800, 500))
@@ -178,7 +179,7 @@ class RobustnessTests(unittest.TestCase):
         viewer = self.viewer()
         viewer.open(self.dump("two_extra.out1.00000.phdf"))
         viewer.select_primary("rho", (0,))
-        viewer.open_comparison(self.dump("two_extra.out2.00000.phdf"))
+        viewer.add_dataset(self.dump("two_extra.out2.00000.phdf"))
         viewer.set_additional_panels([FieldSelection("extra", (0,))])
 
         def geometry(layout, panels, size=(10, 5)):
@@ -205,7 +206,7 @@ class RobustnessTests(unittest.TestCase):
         self.assertEqual(geometry(PanelLayout.HORIZONTAL, 2)[:2], (4, (1, 4)))
         count, grid, titles = geometry(PanelLayout.VERTICAL, 2)
         self.assertEqual((count, grid), (4, (4, 1)))
-        self.assertTrue(all(title.startswith("Run ") for title in titles))
+        self.assertTrue(all(title.startswith("two_extra.out") for title in titles))
         # in the paired layout only the top row carries the run headers
         _count, _grid, titles = geometry(PanelLayout.AUTO, 2)
         self.assertEqual([bool(title) for title in titles], [True, True, False, False])
@@ -224,12 +225,12 @@ class RobustnessTests(unittest.TestCase):
         viewer = self.viewer()
         viewer.open(self.dump(f"two_extra.{long_name}.00000.phdf"))
         viewer.select_primary("rho", (0,))
-        viewer.open_comparison(self.dump(f"two_extra.{long_name}.00001.phdf"))
+        viewer.add_dataset(self.dump(f"two_extra.{long_name}.00001.phdf"))
         viewer.set_additional_panels([FieldSelection("extra", (0,))])
 
         def render(fit):
             viewer.configure(
-                style=PlotStyle(panel_layout=PanelLayout.HORIZONTAL, font_scale=2.5)
+                style=PlotStyle(panel_layout=PanelLayout.HORIZONTAL, font_scale=1.5)
             )
             renderer = RshowRenderer()
             if not fit:
@@ -324,7 +325,7 @@ class RobustnessTests(unittest.TestCase):
         viewer = self.viewer()
         viewer.open(self.dump("two.out1.00000.phdf"))
         viewer.select_primary("rho", (0,))
-        viewer.open_comparison(self.dump("two.out2.00000.phdf"))
+        viewer.add_dataset(self.dump("two.out2.00000.phdf"))
 
         def grid(aspect_edges):
             dataset = viewer.dataset
@@ -369,11 +370,13 @@ class RobustnessTests(unittest.TestCase):
         figure, result = render(True)
         self.assertIn("two.out1.00000.phdf", figure._suptitle.get_text())
 
-        viewer.open_comparison(self.dump("two.out2.00000.phdf"))
+        viewer.add_dataset(self.dump("two.out2.00000.phdf"))
         figure, result = render(False)
-        self.assertEqual([axis.get_title() for axis in figure.axes], ["Run A", "Run B"])
-        self.assertIn("A: two.out1.00000.phdf", result.title)
-        self.assertIn("B: two.out2.00000.phdf", result.title)
+        self.assertEqual(
+            [axis.get_title() for axis in figure.axes], ["two.out1", "two.out2"]
+        )
+        self.assertIn("two.out1: two.out1.00000.phdf", result.title)
+        self.assertIn("two.out2: two.out2.00000.phdf", result.title)
 
     def test_free_band_above_the_panels_is_used_when_there_is_no_figure_title(self):
         import matplotlib
@@ -408,7 +411,7 @@ class RobustnessTests(unittest.TestCase):
         viewer = self.viewer()
         viewer.open(self.dump("two.out1.00000.phdf"))
         viewer.select_primary("rho", (0,))
-        viewer.open_comparison(self.dump("two.out2.00000.phdf"))
+        viewer.add_dataset(self.dump("two.out2.00000.phdf"))
         figure = Figure(figsize=(8, 5))
         FigureCanvasAgg(figure)
         result = viewer.render(RshowRenderer(), figure, (800, 500))
@@ -426,7 +429,7 @@ class RobustnessTests(unittest.TestCase):
         viewer = self.viewer()
         viewer.open(self.dump("two.out1.00000.phdf"))
         viewer.select_primary("rho", (0,))
-        viewer.open_comparison(self.dump("two.out2.00000.phdf"))
+        viewer.add_dataset(self.dump("two.out2.00000.phdf"))
         viewer.set_render_mode("lineout_1d")
         figure = Figure(figsize=(8, 5))
         FigureCanvasAgg(figure)
@@ -441,7 +444,7 @@ class RobustnessTests(unittest.TestCase):
         for index in range(60):
             self.dump(f"one.out2.{index:05d}.phdf")
         with self.assertRaises(Exception) as caught:
-            viewer.open_comparison(self.root / "one.out2.00000.phdf")
+            viewer.add_dataset(self.root / "one.out2.00000.phdf")
         message = str(caught.exception)
         self.assertIn("different dimensionality", message)
         self.assertIn("tried 60 dumps", message)

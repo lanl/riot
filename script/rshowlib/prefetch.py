@@ -32,19 +32,29 @@ def file_signature(path: Path) -> Optional[tuple[int, int]]:
 
 
 class DumpPrefetcher:
-    """Open one dump ahead on a worker thread and warm its field cache.
+    """Open dumps ahead on a worker thread and warm their field caches.
 
     A prefetched dataset is owned by the worker until :meth:`take` hands it to the
     caller, so no dataset is ever shared between threads. Results that are no longer
     wanted, or whose file changed on disk after the prefetch started, are closed and
     ignored; failures are swallowed because the caller simply opens the dump itself
     and reports the error in the normal way.
+
+    With one slot (the default) a new request replaces the pending one. With several
+    slots, :meth:`want` keeps a whole set of dumps loading in the order given, so
+    playback of several datasets at once can have the next frames of all of them
+    ready.
     """
 
-    def __init__(self, reader_factory: PhdfReaderFactory = default_reader_factory):
+    def __init__(
+        self,
+        reader_factory: PhdfReaderFactory = default_reader_factory,
+        slots: int = 1,
+    ):
         self._reader_factory = reader_factory
+        self._slots = max(1, int(slots))
         self._executor: ThreadPoolExecutor | None = None
-        self._pending: tuple[Path, Future] | None = None
+        self._pending: dict[Path, Future] = {}
 
     def _load(self, path: Path, selections: Sequence[FieldSelection]):
         signature = file_signature(path)
@@ -69,34 +79,53 @@ class DumpPrefetcher:
 
         future.add_done_callback(close_result)
 
-    def request(self, path: Path, selections: Sequence[FieldSelection] = ()) -> None:
-        path = Path(path).expanduser().resolve()
-        if self._pending is not None:
-            pending_path, future = self._pending
-            if pending_path == path:
-                return
-            self._pending = None
+    def _drop(self, path: Path) -> None:
+        future = self._pending.pop(path, None)
+        if future is not None:
             future.cancel()
             self._discard(future)
+
+    def _submit(self, path: Path, selections: Sequence[FieldSelection]) -> None:
         if self._executor is None:
             self._executor = ThreadPoolExecutor(
                 max_workers=1, thread_name_prefix="rshow-prefetch"
             )
-        self._pending = (
-            path,
-            self._executor.submit(self._load, path, tuple(selections)),
-        )
+        self._pending[path] = self._executor.submit(self._load, path, tuple(selections))
+
+    def request(self, path: Path, selections: Sequence[FieldSelection] = ()) -> None:
+        """Also load ``path``; the oldest request is dropped when out of slots."""
+        path = Path(path).expanduser().resolve()
+        if path in self._pending:
+            return
+        while len(self._pending) >= self._slots:
+            self._drop(next(iter(self._pending)))
+        self._submit(path, selections)
+
+    def want(self, paths, selections: Sequence[FieldSelection] = ()) -> None:
+        """Make ``paths`` (nearest first, at most the slot count) the loading set.
+
+        Loads already under way for wanted dumps are kept; any others are dropped.
+        """
+        wanted = []
+        for path in paths:
+            path = Path(path).expanduser().resolve()
+            if path not in wanted:
+                wanted.append(path)
+        wanted = wanted[: self._slots]
+        for path in [path for path in self._pending if path not in wanted]:
+            self._drop(path)
+        for path in wanted:
+            if path not in self._pending:
+                self._submit(path, selections)
 
     def take(self, path: Path) -> DumpDataset | None:
         """Return the prefetched dataset for ``path`` or ``None`` (never raises)."""
-        if self._pending is None:
-            return None
         path = Path(path).expanduser().resolve()
-        pending_path, future = self._pending
-        self._pending = None
-        if pending_path != path:
-            future.cancel()
-            self._discard(future)
+        future = self._pending.pop(path, None)
+        if future is None:
+            if self._slots == 1:  # a single-slot prefetch is useless once missed
+                for other in list(self._pending):
+                    self._drop(other)
             return None
         try:
             dataset, signature = future.result()
@@ -108,11 +137,8 @@ class DumpPrefetcher:
         return dataset
 
     def close(self) -> None:
-        if self._pending is not None:
-            _path, future = self._pending
-            self._pending = None
-            future.cancel()
-            self._discard(future)
+        for path in list(self._pending):
+            self._drop(path)
         if self._executor is not None:
             self._executor.shutdown(wait=True)
             self._executor = None

@@ -117,7 +117,7 @@ class TkFrontendTest(unittest.TestCase):
             for name in (
                 "theme_combo",
                 "cmap_combo",
-                "comparison_mode_combo",
+                "match_mode_combo",
                 "scene_opacity_spin",
                 "scene_reset_button",
                 "lineout_frame",

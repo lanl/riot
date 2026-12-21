@@ -202,9 +202,12 @@ class AppearanceTests(unittest.TestCase):
         self.assertTrue(np.allclose(figure.get_facecolor(), to_rgba("white")))
         self.assertTrue(np.allclose(axis.get_facecolor(), to_rgba("white")))
         self.assertAlmostEqual(axis.spines["left"].get_linewidth(), 1.1)
-        grid = axis.get_subplotspec().get_gridspec()
-        self.assertAlmostEqual(grid.left, 0.11)
-        self.assertAlmostEqual(grid.right, 0.96)
+        # The margins are a starting point; tight layout then fits the panel to its
+        # labels, so the axes must fill most of the figure.
+        position = axis.get_position()
+        self.assertGreater(position.x0, 0.0)
+        self.assertLess(position.x0, 0.25)
+        self.assertGreater(position.x1, 0.9)
 
     def test_distinctive_appearance_and_artifacts(self):
         appearances = []
@@ -377,13 +380,17 @@ class AppearanceTests(unittest.TestCase):
         )
         grabbed_colors = []
 
+        drawn_on = []
+
         class Writer:
-            def saving(self, *_args, **_kwargs):
+            def saving(self, frame_figure, *_args, **_kwargs):
+                drawn_on.append(frame_figure)
                 return nullcontext()
 
             def grab_frame(self):
+                frame_figure = drawn_on[0]
                 grabbed_colors.append(
-                    (figure.get_facecolor(), figure.axes[0].get_facecolor())
+                    (frame_figure.get_facecolor(), frame_figure.axes[0].get_facecolor())
                 )
 
         with (
@@ -404,8 +411,15 @@ class AppearanceTests(unittest.TestCase):
                 request,
                 renderer,
             )
-        self.assertEqual(len(customized_frames), 2)
+        # one measuring render of the first dump (to size the frames), then the frames
+        self.assertEqual(len(customized_frames), 3)
         self.assertEqual(len(grabbed_colors), 2)
+        # the window's own figure is never touched by an export
+        self.assertIsNot(drawn_on[0], figure)
+        self.assertEqual(figure.axes, [])
+        self.assertEqual(
+            tuple(figure.get_size_inches()), tuple(make_figure().get_size_inches())
+        )
         for figure_color, axes_color in grabbed_colors:
             self.assertTrue(np.allclose(figure_color, to_rgba("#101010")))
             self.assertTrue(np.allclose(axes_color, to_rgba("#202020")))

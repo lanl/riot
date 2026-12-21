@@ -27,10 +27,11 @@ Python installations on macOS.
 from __future__ import annotations
 
 from dataclasses import replace
+import json
 import importlib
 from pathlib import Path
 import tkinter as tk
-from tkinter import filedialog, messagebox, ttk
+from tkinter import filedialog, messagebox, simpledialog, ttk
 
 import matplotlib
 
@@ -57,13 +58,18 @@ from .appearance import (
 )
 from .errors import ExportCancelled, brief
 from .exporting import (
+    DEFAULT_FIGURE_DPI,
+    DEFAULT_FIGURE_FORMAT,
+    DEFAULT_JPEG_QUALITY,
+    FIGURE_FORMATS,
+    MOVIE_FORMATS,
     export_movie as export_movie_file,
     save_figure as save_figure_file,
 )
 from .models import (
     AxisLimits,
     CameraState,
-    ComparisonMode,
+    MatchMode,
     LineoutDirection,
     FieldSelection,
     LineoutSpec,
@@ -77,6 +83,8 @@ from .models import (
     ResultTransition,
     SlicePlane,
 )
+from .applyall import propagate_changes
+from .names import DisplayNames
 from .preferences import Preferences
 from .texfonts import (
     DEFAULT_TEXT_RENDERING,
@@ -89,10 +97,10 @@ from .ranges import parse_indices
 from .rendering import RshowRenderer
 from .viewer import RshowViewer
 
-PUBLICATION_SAVE_DPI = 600.0
+PUBLICATION_SAVE_DPI = 300.0
 
 SETTINGS_PREFIX = "visualization"
-COMPARISON_MODE_LABELS = (
+MATCH_MODE_LABELS = (
     ("time", "Match by simulation time"),
     ("index", "Match by output index"),
 )
@@ -110,9 +118,25 @@ def optional_float(text: str) -> float | None:
 
 
 class RshowNavigationToolbar(NavigationToolbar2Tk):
-    def __init__(self, *args, view_changed, **kwargs):
+    def __init__(
+        self, *args, view_changed, auto_borders=None, save_figure=None, **kwargs
+    ):
         self._view_changed = view_changed
+        self._save_callback = save_figure
         super().__init__(*args, **kwargs)
+        if auto_borders is not None:
+            self._auto_borders_button = ttk.Button(
+                self, text="Auto borders", command=auto_borders
+            )
+            self._auto_borders_button.pack(side=tk.LEFT, padx=(8, 0))
+
+    def save_figure(self, *args):
+        # The toolbar's save icon uses the same format and quality options as the
+        # **Save figure** button.
+        if self._save_callback is not None:
+            self._save_callback()
+        else:
+            super().save_figure(*args)
 
     def home(self, *args):
         super().home(*args)
@@ -158,7 +182,9 @@ class RshowNavigationToolbar(NavigationToolbar2Tk):
 
 class PhdfPlotGui(tk.Tk):
     def __init__(
-        self, initial_file: str | None = None, compare_file: str | None = None
+        self,
+        initial_file: str | None = None,
+        extra_files: "str | list[str] | tuple[str, ...] | None" = None,
     ) -> None:
         super().__init__()
         self.title("PHDF Plot Viewer")
@@ -201,12 +227,25 @@ class PhdfPlotGui(tk.Tk):
         self.equal_aspect_var = tk.BooleanVar(value=True)
         self.fast_render_var = tk.BooleanVar(value=True)
         self.lock_colorscale_var = tk.BooleanVar(value=False)
-        self.compare_var = tk.BooleanVar(value=False)
-        self.comparison_mode_var = tk.StringVar(
-            value=dict(COMPARISON_MODE_LABELS)["time"]
-        )
+        self.match_mode_var = tk.StringVar(value=dict(MATCH_MODE_LABELS)["time"])
+        self.dataset_sel_var = tk.IntVar(value=0)
+        self._active = 0
+        self._dataset_hidden_vars: list[tk.BooleanVar] = []
+        self._dataset_linked_vars: list[tk.BooleanVar] = []
         self.theme_var = tk.StringVar(value=dict(THEMES)[DEFAULT_THEME])
         self.y_label_var = tk.StringVar()
+        self.name_var = tk.StringVar()
+        self._save_defaults: dict = {}
+        self._names = DisplayNames()
+        self.show_vars = {
+            name: tk.BooleanVar(value=True)
+            for name in (
+                "show_colorbar",
+                "show_axis_labels",
+                "show_tick_labels",
+                "show_ticks",
+            )
+        }
         self.apply_all_var = tk.BooleanVar(value=False)
         self.sel_var = tk.IntVar(value=0)
         self._panels: list[PanelSpec] = []
@@ -224,7 +263,6 @@ class PhdfPlotGui(tk.Tk):
             name: tk.BooleanVar(value=False)
             for name in ("x_min", "x_max", "y_min", "y_max")
         }
-        self.comparison_label_var = tk.StringVar(value="Run B: (none)")
         self.slice_plane_var = tk.StringVar(value="xy")
         self.slice_swap_var = tk.BooleanVar(value=False)
         self.slice_position_var = tk.DoubleVar(value=0.0)
@@ -251,12 +289,14 @@ class PhdfPlotGui(tk.Tk):
 
         self.protocol("WM_DELETE_WINDOW", self.close)
         if initial_file:
-            self.after(50, lambda: self._startup(initial_file, compare_file))
+            if isinstance(extra_files, (str, Path)):
+                extra_files = [extra_files]
+            self.after(50, lambda: self._startup(initial_file, list(extra_files or ())))
 
-    def _startup(self, initial_file: str, compare_file: str | None) -> None:
-        if compare_file:
-            self._open_comparison(Path(compare_file), replot=False)
+    def _startup(self, initial_file: str, extra_files) -> None:
         self.load_dump(Path(initial_file))
+        for extra in extra_files:
+            self._add_dataset(Path(extra))
 
     def _build_controls(self) -> None:
         self.controls_frame = ttk.Frame(self)
@@ -282,12 +322,33 @@ class PhdfPlotGui(tk.Tk):
         panel.columnconfigure(1, weight=1)
 
         row = 0
-        ttk.Button(panel, text="Open dump…", command=self.choose_dump).grid(
-            row=row, column=0, sticky="ew", padx=2, pady=2
+        datasets = ttk.LabelFrame(panel, text="Datasets", padding=4)
+        datasets.grid(row=row, column=0, columnspan=2, sticky="ew", pady=(2, 2))
+        datasets.columnconfigure((0, 1, 2), weight=1)
+        self.dataset_rows_frame = ttk.Frame(datasets)
+        self.dataset_rows_frame.grid(row=0, column=0, columnspan=3, sticky="ew")
+        ttk.Button(datasets, text="Open…", command=self.choose_dataset).grid(
+            row=1, column=0, sticky="ew", padx=(0, 2), pady=(3, 0)
         )
-        ttk.Button(panel, text="Reload", command=self.reload_dump).grid(
-            row=row, column=1, sticky="ew", padx=2, pady=2
+        self.close_dataset_button = ttk.Button(
+            datasets, text="Close", command=self.close_dataset
         )
+        self.close_dataset_button.grid(
+            row=1, column=1, sticky="ew", padx=2, pady=(3, 0)
+        )
+        ttk.Button(datasets, text="Reload", command=self.reload_dump).grid(
+            row=1, column=2, sticky="ew", padx=(2, 0), pady=(3, 0)
+        )
+        self.match_mode_combo = ttk.Combobox(
+            datasets,
+            textvariable=self.match_mode_var,
+            values=[label for _, label in MATCH_MODE_LABELS],
+            state="readonly",
+        )
+        self.match_mode_combo.grid(
+            row=2, column=0, columnspan=3, sticky="ew", pady=(3, 0)
+        )
+        self.match_mode_combo.bind("<<ComboboxSelected>>", self._match_mode_changed)
         row += 1
 
         ttk.Label(panel, text="Dump").grid(row=row, column=0, sticky="w", pady=(8, 2))
@@ -328,36 +389,6 @@ class PhdfPlotGui(tk.Tk):
         ).grid(row=0, column=2, padx=(0, 5))
         ttk.Checkbutton(playback, text="Loop", variable=self.loop_var).grid(
             row=0, column=3
-        )
-        row += 1
-
-        comparison = ttk.LabelFrame(panel, text="Comparison run", padding=4)
-        comparison.grid(row=row, column=0, columnspan=2, sticky="ew", pady=(8, 2))
-        comparison.columnconfigure((0, 1), weight=1)
-        ttk.Button(comparison, text="Open run B…", command=self.choose_comparison).grid(
-            row=0, column=0, sticky="ew", padx=(0, 2)
-        )
-        ttk.Button(comparison, text="Clear", command=self.clear_comparison).grid(
-            row=0, column=1, sticky="ew", padx=(2, 0)
-        )
-        ttk.Label(
-            comparison, textvariable=self.comparison_label_var, wraplength=260
-        ).grid(row=1, column=0, columnspan=2, sticky="w", pady=(3, 0))
-        ttk.Checkbutton(
-            comparison,
-            text="Show side-by-side",
-            variable=self.compare_var,
-            command=self._comparison_toggled,
-        ).grid(row=2, column=0, columnspan=2, sticky="w")
-        self.comparison_mode_combo = ttk.Combobox(
-            comparison,
-            textvariable=self.comparison_mode_var,
-            values=[label for _, label in COMPARISON_MODE_LABELS],
-            state="readonly",
-        )
-        self.comparison_mode_combo.grid(row=3, column=0, columnspan=2, sticky="ew")
-        self.comparison_mode_combo.bind(
-            "<<ComboboxSelected>>", self._comparison_toggled
         )
         row += 1
 
@@ -407,6 +438,12 @@ class PhdfPlotGui(tk.Tk):
         self.variable_combo.grid(row=row, column=0, columnspan=2, sticky="ew", pady=2)
         self.variable_combo.bind("<<ComboboxSelected>>", self._variable_selected)
         row += 1
+        ttk.Label(panel, text="Display name").grid(row=row, column=0, sticky="w")
+        name_entry = ttk.Entry(panel, textvariable=self.name_var, width=17)
+        name_entry.grid(row=row, column=1, sticky="ew", padx=2, pady=2)
+        name_entry.bind("<Return>", self._name_edited)
+        name_entry.bind("<FocusOut>", self._name_edited)
+        row += 1
 
         ttk.Label(panel, textvariable=self.shape_var, wraplength=260).grid(
             row=row, column=0, columnspan=2, sticky="w", pady=2
@@ -450,6 +487,15 @@ class PhdfPlotGui(tk.Tk):
             variable=self.equal_aspect_var,
             command=self.plot,
         ).pack(anchor="w")
+        for name, label in (
+            ("show_colorbar", "Show colorbar"),
+            ("show_axis_labels", "Show axis labels"),
+            ("show_tick_labels", "Show tick labels"),
+            ("show_ticks", "Show ticks"),
+        ):
+            ttk.Checkbutton(
+                checks, text=label, variable=self.show_vars[name], command=self.plot
+            ).pack(anchor="w")
         row += 1
         self.lineout_frame = ttk.LabelFrame(panel, text="2-D lineout", padding=4)
         self.lineout_frame.grid(
@@ -880,6 +926,8 @@ class PhdfPlotGui(tk.Tk):
             right,
             pack_toolbar=False,
             view_changed=self._view_changed,
+            auto_borders=self._auto_borders,
+            save_figure=self.save_figure,
         )
         self.toolbar.update()
         self.toolbar.pack(fill=tk.X)
@@ -888,6 +936,12 @@ class PhdfPlotGui(tk.Tk):
         ttk.Label(right, textvariable=self.status_var, anchor="w", width=1).pack(
             fill=tk.X, padx=5
         )
+
+    def _auto_borders(self) -> None:
+        """Forget borders set with Configure subplots and fit them automatically."""
+        self.renderer.reset_manual_layout()
+        if self.session.dataset is not None:
+            self._replot_fresh()
 
     def _canvas_resized(self, _event=None) -> None:
         """Debounce resize events before recalculating responsive layout."""
@@ -902,14 +956,17 @@ class PhdfPlotGui(tk.Tk):
         ):
             self.plot()
 
-    def choose_dump(self) -> None:
+    def choose_dataset(self) -> None:
+        """Open another dump series (or the first one) next to those already open."""
         self.pause_playback()
         filename = filedialog.askopenfilename(
             title="Open a PHDF dump",
             filetypes=(("PHDF dumps", "*.phdf"), ("All files", "*")),
         )
         if filename:
-            self.load_dump(Path(filename))
+            self._add_dataset(Path(filename))
+
+    choose_dump = choose_dataset
 
     def _dump_selected(self, _event=None) -> None:
         self.pause_playback()
@@ -924,8 +981,8 @@ class PhdfPlotGui(tk.Tk):
         if self.viewer.dump_info is None:
             return
         try:
-            info = self.viewer.step(amount)
-            self._display_open_dump(info)
+            self.viewer.step(amount, index=self._active)
+            self._display_open_dump()
         except Exception as exc:
             self._show_error("Could not step dump", exc)
 
@@ -970,12 +1027,12 @@ class PhdfPlotGui(tk.Tk):
         if not self.playing or self.viewer.dump_info is None:
             return
         try:
-            path = self.viewer.next_path(loop=self.loop_var.get())
+            path = self.viewer.next_path(loop=self.loop_var.get(), index=self._active)
             if path is None:
                 self.pause_playback()
                 return
-            info = self.viewer.open(path)
-            self._display_open_dump(info)
+            self.viewer.open_in(self._active, path)
+            self._display_open_dump()
             # Idle callbacks (the canvas repaint) only run when no timer is due, so
             # paint now or slow frames would advance without ever being drawn.
             self.update_idletasks()
@@ -989,80 +1046,202 @@ class PhdfPlotGui(tk.Tk):
         if self.viewer.dump_info is None:
             return
         try:
-            info = self.viewer.reload()
-            self._display_open_dump(info)
+            self.viewer.reload(self._active)
+            self._display_open_dump()
         except Exception as exc:
             self._show_error("Could not reload dump", exc)
 
-    def choose_comparison(self) -> None:
-        self.pause_playback()
-        filename = filedialog.askopenfilename(
-            title="Open comparison PHDF dump (run B)",
-            filetypes=(("PHDF dumps", "*.phdf"), ("All files", "*")),
-        )
-        if filename:
-            self._open_comparison(Path(filename), replot=True)
+    def _match_mode(self) -> MatchMode:
+        labels = {label: key for key, label in MATCH_MODE_LABELS}
+        return MatchMode(labels.get(self.match_mode_var.get(), "time"))
 
-    def _comparison_mode(self) -> ComparisonMode:
-        labels = {label: key for key, label in COMPARISON_MODE_LABELS}
-        return ComparisonMode(labels.get(self.comparison_mode_var.get(), "time"))
-
-    def _open_comparison(self, path: Path, replot: bool) -> None:
-        try:
-            self.viewer.set_comparison_mode(self._comparison_mode())
-            info = self.viewer.open_comparison(path)
-            self.compare_var.set(True)
-            self.comparison_label_var.set(f"Run B: {info.path.name}")
-            if self.session.dataset is not None:
-                if replot:
-                    self.auto_ranges(redraw=False)
-                    self.plot()
-        except Exception as exc:
-            self._show_error("Could not open comparison run", exc)
-
-    def clear_comparison(self) -> None:
-        self.pause_playback()
-        self.viewer.clear_comparison()
-        self.compare_var.set(False)
-        self.comparison_label_var.set("Run B: (none)")
-        if self.session.dataset is not None:
-            self.auto_ranges(redraw=False)
-            self.plot()
-
-    def _comparison_toggled(self, _event=None) -> None:
-        if self.session.dataset is None:
-            return
-        try:
-            self.viewer.set_comparison_mode(self._comparison_mode())
-            self.viewer.set_comparison_enabled(self.compare_var.get())
-            if self.viewer.comparison_info is not None:
-                self.comparison_label_var.set(
-                    f"Run B: {self.viewer.comparison_info.path.name}"
-                )
-            self.auto_ranges(redraw=False)
-            self.plot()
-        except Exception as exc:
-            self._show_error("Could not update comparison", exc)
-
-    def load_dump(self, path: Path) -> None:
+    def _add_dataset(self, path: Path) -> None:
+        """Open ``path`` as another dataset (as the first one if none is open)."""
         try:
             path = Path(path).expanduser().resolve()
             self.status_var.set(f"Loading {path.name}…")
             self.configure(cursor="watch")
             self.update_idletasks()
-            info = self.viewer.open(path)
-            self._display_open_dump(info)
+            first = self.viewer.dataset is None
+            self.viewer.set_match_mode(self._match_mode())
+            self.viewer.add_dataset(path)
+            if first:
+                self._active = 0
+                self._display_open_dump()
+            else:
+                self._refresh_datasets()
+                self.auto_ranges(redraw=False, all_panels=True, preserve_spatial=True)
+                self.plot()
+                self._show_notices()
+        except Exception as exc:
+            self._show_error("Could not open dataset", exc)
+        finally:
+            self.configure(cursor="")
+
+    def _show_notices(self) -> None:
+        notices = self.viewer.consume_notices()
+        if notices:
+            self.status_var.set(notices[-1])
+
+    def close_dataset(self) -> None:
+        """Close the active dataset."""
+        self.pause_playback()
+        if self.viewer.dataset is None:
+            return
+        try:
+            self.viewer.close_dataset(self._active)
+        except Exception as exc:
+            self._show_error("Could not close dataset", exc)
+            return
+        self._active = max(0, min(self._active, len(self.viewer.datasets) - 1))
+        if self.viewer.dataset is None:
+            self._show_nothing_open()
+        else:
+            self._display_open_dump()
+
+    def _show_nothing_open(self) -> None:
+        self.dump_path = None
+        self.dump_paths = []
+        self.dump_combo["values"] = []
+        self.dump_var.set("")
+        self._refresh_datasets()
+        self.figure.clear()
+        self.canvas.draw_idle()
+        self.info_var.set("")
+        self.status_var.set("Choose a PHDF dump to begin")
+
+    def _refresh_datasets(self) -> None:
+        """Rebuild the dataset rows and point the dump selector at the active one."""
+        entries = self.viewer.datasets
+        self._active = max(0, min(self._active, len(entries) - 1))
+        for child in self.dataset_rows_frame.winfo_children():
+            child.destroy()
+        self.dataset_rows_frame.columnconfigure(2, weight=1)
+        self._dataset_hidden_vars, self._dataset_linked_vars = [], []
+        self.dataset_sel_var.set(self._active)
+        for entry in entries:
+            hidden = tk.BooleanVar(value=entry.hidden)
+            linked = tk.BooleanVar(value=entry.linked)
+            self._dataset_hidden_vars.append(hidden)
+            self._dataset_linked_vars.append(linked)
+            ttk.Checkbutton(
+                self.dataset_rows_frame,
+                text="Hide",
+                variable=hidden,
+                command=lambda i=entry.index: self._dataset_hidden_toggled(i),
+            ).grid(row=entry.index, column=0, sticky="w")
+            ttk.Checkbutton(
+                self.dataset_rows_frame,
+                text="Link",
+                variable=linked,
+                command=lambda i=entry.index: self._dataset_linked_toggled(i),
+            ).grid(row=entry.index, column=1, sticky="w", padx=(4, 0))
+            name_button = ttk.Radiobutton(
+                self.dataset_rows_frame,
+                text=entry.label,
+                variable=self.dataset_sel_var,
+                value=entry.index,
+                command=lambda i=entry.index: self._select_dataset(i),
+            )
+            name_button.grid(row=entry.index, column=2, sticky="w", padx=(6, 0))
+            name_button.bind(
+                "<Double-Button-1>", lambda _e, i=entry.index: self._rename_dataset(i)
+            )
+        self.close_dataset_button.configure(state="normal" if entries else "disabled")
+        self._install_controls_scroll_tag(self.dataset_rows_frame)
+        if entries:
+            active = entries[self._active]
+            self.dump_path = active.path
+            self.dump_paths = list(active.paths)
+            self.dump_combo["values"] = [path.name for path in self.dump_paths]
+            self.dump_var.set(active.path.name)
+
+    def _rename_dataset(self, index: int) -> None:
+        """Ask for a new name for a dataset (blank restores the automatic one)."""
+        entries = self.viewer.datasets
+        if not 0 <= index < len(entries):
+            return
+        entry = entries[index]
+        name = simpledialog.askstring(
+            "Rename dataset",
+            "Name shown for this dataset (blank restores '{}'):".format(
+                entry.default_label
+            ),
+            initialvalue=entry.label,
+            parent=self,
+        )
+        if name is None:
+            return
+        self.viewer.set_dataset_name(index, name)
+        self._refresh_datasets()
+        if self.session.dataset is not None:
+            self._replot_fresh()
+
+    def _select_dataset(self, index: int) -> None:
+        self.pause_playback()
+        self._active = index
+        self._refresh_datasets()
+
+    def _dataset_hidden_toggled(self, index: int) -> None:
+        try:
+            self.viewer.set_dataset_hidden(
+                index, self._dataset_hidden_vars[index].get()
+            )
+            self.auto_ranges(redraw=False, all_panels=True, preserve_spatial=True)
+            self.plot()
+        except Exception as exc:
+            self._show_error("Could not hide dataset", exc)
+
+    def _dataset_linked_toggled(self, index: int) -> None:
+        self.pause_playback()
+        try:
+            self.viewer.set_dataset_linked(
+                index, self._dataset_linked_vars[index].get()
+            )
+            self._display_open_dump()
+        except Exception as exc:
+            self._show_error("Could not link dataset", exc)
+
+    def _match_mode_changed(self, _event=None) -> None:
+        if self.viewer.dataset is None:
+            return
+        self.pause_playback()
+        try:
+            self.viewer.set_match_mode(self._match_mode())
+            self._display_open_dump()
+        except Exception as exc:
+            self._show_error("Could not match datasets", exc)
+
+    def load_dump(self, path: Path) -> None:
+        """Open ``path`` in the active dataset (or as the first dataset)."""
+        try:
+            path = Path(path).expanduser().resolve()
+            self.status_var.set(f"Loading {path.name}…")
+            self.configure(cursor="watch")
+            self.update_idletasks()
+            if self.viewer.dataset is None:
+                self.viewer.set_match_mode(self._match_mode())
+                self._active = 0
+                self.viewer.open(path)
+            else:
+                self.viewer.open_in(self._active, path)
+            self._display_open_dump()
         except Exception as exc:
             self._show_error("Could not load dump", exc)
         finally:
             self.configure(cursor="")
 
-    def _display_open_dump(self, info) -> None:
+    def _display_open_dump(self, info=None) -> None:
+        """Bring every control in line with the datasets the viewer has open."""
+        info = self.viewer.dump_info
+        if info is None:
+            self._show_nothing_open()
+            return
         if self.playing:
-            # Read the following frame on a worker thread while this one renders.
-            self.viewer.prefetch(self.viewer.next_path(loop=self.loop_var.get()))
-        self.dump_path = info.path
-        self.dump_paths = list(info.neighboring_dumps)
+            # Read the following frames of every linked dataset on a worker thread
+            # while this one renders.
+            self.viewer.prefetch_next(loop=self.loop_var.get(), index=self._active)
+        self._refresh_datasets()
         failure = None
 
         def attempt(step, *args, **kwargs):
@@ -1075,8 +1254,6 @@ class PhdfPlotGui(tk.Tk):
                 failure = failure or exc
 
         def populate():
-            self.dump_combo["values"] = [path.name for path in self.dump_paths]
-            self.dump_var.set(info.path.name)
             self.variable_combo["values"] = [
                 variable.name for variable in info.variables
             ]
@@ -1090,11 +1267,6 @@ class PhdfPlotGui(tk.Tk):
             self._update_slice_range,
             reset=not same_series or not self._slice_initialized,
         )
-        comparison = self.viewer.comparison_info
-        self.comparison_label_var.set(
-            "Run B: (none)" if comparison is None else f"Run B: {comparison.path.name}"
-        )
-        self.compare_var.set(self.viewer.comparison_active)
         notices = self.viewer.consume_notices()
         if failure is not None:
             self._show_error("Could not load dump", failure)
@@ -1110,7 +1282,25 @@ class PhdfPlotGui(tk.Tk):
         if notices:
             self.status_var.set(notices[-1])
 
+    def _custom_name(self) -> str:
+        text = self.name_var.get().strip()
+        return "" if text == self.variable_var.get() else text
+
+    def _name_edited(self, _event=None) -> None:
+        """Remember the display name for the variable, for every panel showing it."""
+        if not self._panels or self.viewer.dataset is None:
+            return
+        variable = self._panels[self._sel].selection.variable
+        if self.name_var.get().strip() == self._names.get(variable):
+            return
+        self._names.set(variable, self.name_var.get())
+        self._panels = self._names.apply(self._panels, variable)
+        self.name_var.set(self._names.get(variable))
+        self._refresh_panel_list()
+        self.plot()
+
     def _variable_selected(self, _event=None) -> None:
+        self.name_var.set(self._names.get(self.variable_var.get()))
         self.load_variable()
         self.auto_ranges(redraw=False)
         self._refresh_panel_list()
@@ -1406,9 +1596,10 @@ class PhdfPlotGui(tk.Tk):
     # -- panels ------------------------------------------------------------------
 
     @staticmethod
-    def _panel_label(selection: FieldSelection) -> str:
+    def _panel_label(selection: FieldSelection, name: str = "") -> str:
         indices = ",".join(str(index) for index in selection.indices)
-        return f"{selection.variable} [{indices}]" if indices else selection.variable
+        text = name or selection.variable
+        return f"{text} [{indices}]" if indices else text
 
     def _sync_panels_from_viewer(self) -> None:
         """Adopt the viewer's panels (it drops ones that do not fit a new dump)."""
@@ -1442,7 +1633,7 @@ class PhdfPlotGui(tk.Tk):
             ).grid(row=index, column=0, sticky="w")
             ttk.Radiobutton(
                 self.panel_rows_frame,
-                text=self._panel_label(panel.selection),
+                text=self._panel_label(panel.selection, panel.settings.name),
                 variable=self.sel_var,
                 value=index,
                 command=lambda i=index: self._select_panel(i),
@@ -1497,6 +1688,9 @@ class PhdfPlotGui(tk.Tk):
         ):
             variable.set("" if value is None else f"{value:.8g}")
         self.y_label_var.set(settings.y_label)
+        self.name_var.set(settings.name or panel.selection.variable)
+        for name, variable in self.show_vars.items():
+            variable.set(getattr(settings, name))
         if self.viewer.dataset is not None:
             self.load_variable()
             self._sync_lineout_controls()
@@ -1518,6 +1712,8 @@ class PhdfPlotGui(tk.Tk):
                 optional_float(self.vmax_var.get()),
             ),
             y_label=self.y_label_var.get().strip(),
+            name=self._custom_name(),
+            **{name: variable.get() for name, variable in self.show_vars.items()},
         )
         if self.viewer.lineout_state_for(LineoutSpec()) is not None:
             settings = replace(
@@ -1540,31 +1736,15 @@ class PhdfPlotGui(tk.Tk):
         self._panels[self._sel] = PanelSpec(selection, new)
         if not self.apply_all_var.get():
             return
-        changed = {}
-        for group in (
-            ("colormap",),
-            ("logarithmic",),
-            ("show_block_outlines",),
-            ("equal_aspect",),
-            ("as_lineout", "lineout"),
-            ("reflection",),
-        ):
-            if any(getattr(new, name) != getattr(old.settings, name) for name in group):
-                changed.update({name: getattr(new, name) for name in group})
-        limit_changes = {
-            name: getattr(new.limits, name)
-            for name in ("x_min", "x_max", "y_min", "y_max", "value_min", "value_max")
-            if getattr(new.limits, name) != getattr(old.settings.limits, name)
-        }
+        one_dimensional = self.viewer.dump_info.dimension is PlotDimension.ONE_D
         for index, panel in enumerate(self._panels):
-            if index == self._sel:
-                continue
-            settings = replace(panel.settings, **changed)
-            if limit_changes:
-                settings = replace(
-                    settings, limits=replace(settings.limits, **limit_changes)
+            if index != self._sel:
+                self._panels[index] = replace(
+                    panel,
+                    settings=propagate_changes(
+                        old.settings, new, panel.settings, one_dimensional
+                    ),
                 )
-            self._panels[index] = replace(panel, settings=settings)
 
     def copy_to_all_panels(self) -> None:
         """Copy the selected panel's look to every panel (not its field or labels)."""
@@ -1584,6 +1764,7 @@ class PhdfPlotGui(tk.Tk):
                     source,
                     hidden=target.hidden,
                     y_label=target.y_label,
+                    name=target.name,
                     limits=replace(
                         source.limits,
                         value_min=target.limits.value_min,
@@ -1667,12 +1848,21 @@ class PhdfPlotGui(tk.Tk):
                     variable.get(), parse_indices(indices.get(), selector_count)
                 )
                 if editing:
+                    current = self._panels[panel_index]
                     self._panels[panel_index] = replace(
-                        self._panels[panel_index], selection=updated
+                        current,
+                        selection=updated,
+                        settings=replace(
+                            current.settings, name=self._names.stored(updated.variable)
+                        ),
                     )
                     target = panel_index
                 else:
-                    template = replace(self._panels[self._sel].settings, hidden=False)
+                    template = replace(
+                        self._panels[self._sel].settings,
+                        hidden=False,
+                        name=self._names.stored(updated.variable),
+                    )
                     self._panels.append(PanelSpec(updated, template))
                     target = len(self._panels) - 1
                 self._sel = target
@@ -1814,15 +2004,21 @@ class PhdfPlotGui(tk.Tk):
         self.fast_render_var.set(self._as_bool(self._pref("fastRender", True)))
         self.figure_title_var.set(self._as_bool(self._pref("figureTitle", False)))
         self.lock_colorscale_var.set(self._as_bool(self._pref("lockValueScale", False)))
-        mode = str(self._pref("comparisonMode", "time"))
-        self.comparison_mode_var.set(
-            dict(COMPARISON_MODE_LABELS).get(mode, COMPARISON_MODE_LABELS[0][1])
+        try:
+            self._save_defaults = dict(
+                json.loads(self._pref("saveFigureOptions", "{}"))
+            )
+        except Exception:
+            self._save_defaults = {}
+        mode = str(self._pref("matchMode", self._pref("comparisonMode", "time")))
+        self.match_mode_var.set(
+            dict(MATCH_MODE_LABELS).get(mode, MATCH_MODE_LABELS[0][1])
         )
         self._apply_canvas_theme()
 
     def _save_preferences(self) -> None:
         layouts = {label: key for key, label in PANEL_LAYOUT_CHOICES}
-        modes = {label: key for key, label in COMPARISON_MODE_LABELS}
+        modes = {label: key for key, label in MATCH_MODE_LABELS}
         values = {
             "fps": self.fps_var.get(),
             "loop": self.loop_var.get(),
@@ -1840,7 +2036,8 @@ class PhdfPlotGui(tk.Tk):
             "fastRender": self.fast_render_var.get(),
             "figureTitle": self.figure_title_var.get(),
             "lockValueScale": self.lock_colorscale_var.get(),
-            "comparisonMode": modes.get(self.comparison_mode_var.get(), "time"),
+            "saveFigureOptions": json.dumps(self._save_defaults, sort_keys=True),
+            "matchMode": modes.get(self.match_mode_var.get(), "time"),
         }
         for key, value in values.items():
             self.prefs.setValue(f"{SETTINGS_PREFIX}/{key}", value)
@@ -2075,35 +2272,141 @@ class PhdfPlotGui(tk.Tk):
         except Exception as exc:
             self._show_error("Could not plot field", exc)
 
+    def _ask_save_options(self) -> dict | None:
+        """Ask for the format and quality of a saved figure (``None`` if cancelled)."""
+        defaults = self._save_defaults
+        formats = [*FIGURE_FORMATS, *MOVIE_FORMATS]
+        labels = [f"{label} (.{ext})" for ext, label in formats]
+        wanted = defaults.get("format", DEFAULT_FIGURE_FORMAT)
+        format_var = tk.StringVar(
+            value=next(
+                (text for (ext, _), text in zip(formats, labels) if ext == wanted),
+                labels[0],
+            )
+        )
+        dpi_var = tk.StringVar(
+            value=f"{float(defaults.get('dpi', DEFAULT_FIGURE_DPI)):g}"
+        )
+        quality_var = tk.StringVar(
+            value=str(int(defaults.get("quality", DEFAULT_JPEG_QUALITY)))
+        )
+        transparent_var = tk.BooleanVar(value=bool(defaults.get("transparent", False)))
+        result: dict = {}
+
+        dialog = tk.Toplevel(self)
+        dialog.title("Save figure")
+        dialog.transient(self)
+        dialog.resizable(False, False)
+        frame = ttk.Frame(dialog, padding=10)
+        frame.pack(fill=tk.BOTH, expand=True)
+        frame.columnconfigure(1, weight=1)
+        ttk.Label(frame, text="Format").grid(row=0, column=0, sticky="w")
+        combo = ttk.Combobox(
+            frame, textvariable=format_var, values=labels, state="readonly", width=26
+        )
+        combo.grid(row=0, column=1, sticky="ew", padx=(8, 0), pady=2)
+        ttk.Label(frame, text="Resolution (dpi)").grid(row=1, column=0, sticky="w")
+        dpi_entry = ttk.Entry(frame, textvariable=dpi_var, width=10)
+        dpi_entry.grid(row=1, column=1, sticky="w", padx=(8, 0), pady=2)
+        quality_label = ttk.Label(frame, text="JPEG quality (1-100)")
+        quality_entry = ttk.Entry(frame, textvariable=quality_var, width=10)
+        transparent_check = ttk.Checkbutton(
+            frame, text="Transparent background", variable=transparent_var
+        )
+        note = ttk.Label(
+            frame,
+            text="A movie renders every dump of the series at screen size.",
+            wraplength=300,
+        )
+
+        def extension() -> str:
+            return formats[labels.index(format_var.get())][0]
+
+        def refresh(_event=None) -> None:
+            ext = extension()
+            movie = ext in {name for name, _ in MOVIE_FORMATS}
+            dpi_entry.configure(state="disabled" if movie else "normal")
+            for widget in (quality_label, quality_entry, transparent_check, note):
+                widget.grid_remove()
+            if ext == "jpg":
+                quality_label.grid(row=2, column=0, sticky="w")
+                quality_entry.grid(row=2, column=1, sticky="w", padx=(8, 0), pady=2)
+            if ext in {"png", "pdf", "svg", "tiff"}:
+                transparent_check.grid(row=3, column=0, columnspan=2, sticky="w")
+            if movie:
+                note.grid(row=4, column=0, columnspan=2, sticky="w", pady=(4, 0))
+
+        def accept(_event=None) -> None:
+            try:
+                dpi = float(dpi_var.get())
+                quality = int(quality_var.get())
+                if not 30 <= dpi <= 2400:
+                    raise ValueError("Resolution must be between 30 and 2400 dpi")
+                if not 1 <= quality <= 100:
+                    raise ValueError("JPEG quality must be between 1 and 100")
+            except ValueError as exc:
+                messagebox.showerror("Save figure", str(exc), parent=dialog)
+                return
+            result.update(
+                format=extension(),
+                dpi=dpi,
+                quality=quality,
+                transparent=transparent_var.get(),
+            )
+            dialog.destroy()
+
+        buttons = ttk.Frame(frame)
+        buttons.grid(row=5, column=0, columnspan=2, sticky="e", pady=(10, 0))
+        ttk.Button(buttons, text="Cancel", command=dialog.destroy).pack(
+            side=tk.LEFT, padx=(0, 4)
+        )
+        ttk.Button(buttons, text="OK", command=accept).pack(side=tk.LEFT)
+        combo.bind("<<ComboboxSelected>>", refresh)
+        dialog.bind("<Return>", accept)
+        dialog.bind("<Escape>", lambda _event: dialog.destroy())
+        refresh()
+        dialog.grab_set()
+        combo.focus_set()
+        self.wait_window(dialog)
+        return dict(result) if result else None
+
     def save_figure(self) -> None:
         if self.dump_path is None:
             return
+        options = self._ask_save_options()
+        if options is None:
+            return
+        self._save_defaults = options
+        extension = options["format"]
         suggested = (
-            f"{self.dump_path.stem}_{self.variable_var.get().replace('.', '_')}.pdf"
+            f"{self.dump_path.stem}_{self.variable_var.get().replace('.', '_')}"
+            f".{extension}"
         )
         filename = filedialog.asksaveasfilename(
-            title="Save figure or movie",
+            title="Save figure",
             initialfile=suggested,
-            defaultextension=".pdf",
-            filetypes=(
-                ("PDF vector figure", "*.pdf"),
-                ("SVG vector figure", "*.svg"),
-                ("PNG image", "*.png"),
-                ("MP4 movie", "*.mp4"),
-                ("Animated GIF", "*.gif"),
-                ("All files", "*"),
-            ),
+            defaultextension=f".{extension}",
+            filetypes=((extension.upper(), f"*.{extension}"), ("All files", "*")),
         )
-        if filename:
-            if Path(filename).suffix.lower() in {".mp4", ".gif"}:
-                self.export_movie(filename)
-                return
-            try:
-                self.renderer.refresh_rasters(self.figure, dpi=PUBLICATION_SAVE_DPI)
-                save_figure_file(self.figure, Path(filename), dpi=PUBLICATION_SAVE_DPI)
-                self.status_var.set(f"Saved {filename}")
-            except Exception as exc:
-                self._show_error("Could not save figure", exc)
+        if not filename:
+            return
+        if Path(filename).suffix.lower() != f".{extension}":
+            filename += f".{extension}"
+        if extension in {name for name, _ in MOVIE_FORMATS}:
+            self.export_movie(filename)
+            return
+        try:
+            self.renderer.refresh_rasters(self.figure, dpi=options["dpi"])
+            save_figure_file(
+                self.figure,
+                Path(filename),
+                dpi=options["dpi"],
+                quality=options["quality"] if extension == "jpg" else None,
+                transparent=options["transparent"],
+            )
+            self.status_var.set(f"Saved {filename}")
+        except Exception as exc:
+            self._show_error("Could not save figure", exc)
 
     def export_movie(self, filename: str | None = None) -> None:
         """Render all dumps in the selected directory to MP4 or animated GIF."""
@@ -2133,16 +2436,17 @@ class PhdfPlotGui(tk.Tk):
         self._export_cancelled = False
         self._export_dialog = self._open_export_dialog()
         try:
-            comparison_paths = self.viewer.comparison_paths_for(self.dump_paths)
+            frames, extra_paths, run_labels = self.viewer.movie_plan()
             export_movie_file(
-                self.dump_paths,
+                frames,
                 Path(filename),
                 fps,
                 self.figure,
                 self._plot_request_from_controls(),
                 self.renderer,
                 on_progress=self._movie_progress,
-                comparison_paths=comparison_paths,
+                extra_paths=extra_paths,
+                run_labels=run_labels,
                 is_cancelled=lambda: self._export_cancelled,
             )
             self.status_var.set(f"Saved movie: {filename}")
@@ -2202,10 +2506,13 @@ def main(argv=None) -> int:
     import argparse
 
     parser = argparse.ArgumentParser(description="Interactive PHDF plot viewer")
-    parser.add_argument("phdf", nargs="?")
-    parser.add_argument("comparison_phdf", nargs="?")
+    parser.add_argument(
+        "phdf",
+        nargs="*",
+        help="dump files to open (the first, then each further series next to it)",
+    )
     args = parser.parse_args(argv)
-    app = PhdfPlotGui(args.phdf, args.comparison_phdf)
+    app = PhdfPlotGui(args.phdf[0] if args.phdf else None, args.phdf[1:])
     app.mainloop()
     return 0
 

@@ -61,6 +61,11 @@ class RshowSession:
             current = 0
         return self.open(paths[max(0, min(len(paths) - 1, current + amount))])
 
+    def release(self):
+        """Give up the open dataset without closing it (the caller now owns it)."""
+        dataset, self._dataset = self._dataset, None
+        return dataset
+
     def close(self):
         dataset, self._dataset = self._dataset, None
         if dataset is not None:
