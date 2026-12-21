@@ -56,11 +56,10 @@ void Closure::ApplyIdealGasClosure(MeshData<Real> *md, IndexDomain domain) {
   const Real &vfrac_thr = hydro->Param<Real>("vol_frac_thresh");
 
   // Packing and indexing
-  auto v =
-      riot::MakePack<ccmat::rho, ccmat::internal_energy, ccmat::volume_fraction,
-                     cm::ionization_zbar, ccbulk::internal_energy, ccbulk::rho,
-                     ccbulk::pressure, ccbulk::temperature, cm::lr_cache, cm::lT_cache>(
-          md, matlist);
+  auto v = riot::MakePack<ccmat::rho, ccmat::internal_energy, ccmat::volume_fraction,
+                          cm::ionization_zbar, ccbulk::internal_energy, ccbulk::rho,
+                          ccbulk::pressure, ccbulk::temperature, cm::lr_cache,
+                          cm::lT_cache, cm::abar_cache, cm::znuc_cache>(md, matlist);
   const int nblocks = v.GetNBlocks();
   if (nblocks == 0) return;
 

@@ -535,14 +535,9 @@ void FillDerived(MeshData<Real> *md) {
   auto num_reactions = tnburn->Param<int>("num_reactions");
   auto num_reactions_per_mat = tnburn->Param<ParArray1D<int>>("num_reactions_per_mat");
 
-  auto &materials = pm->packages.Get("materials");
-  const int max_array_size = materials->Param<int>("max_array_size");
-  const auto &nphase = materials->Param<parthenon::ParArray1D<int>>("d.nphase");
-  PARTHENON_REQUIRE(max_array_size <= MAX_MATERIALS,
-                    "Number of materials exceeds MAX_MATERIALS compile-time limit");
+  Materials::FillIsotopeFractions(md);
 
-  auto v = riot::MakePack<ccmat::rho, ccmat::phase_rho_sum, ccmat::iso, cm::iso,
-                          cm::phase_fraction, ccmat::tn_reaction_density,
+  auto v = riot::MakePack<ccmat::phase_rho_sum, ccmat::tn_reaction_density,
                           cm::tn_specific_reactions>(md);
 
   const int nblocks = md->NumBlocks();
@@ -553,62 +548,7 @@ void FillDerived(MeshData<Real> *md) {
                                      parthenon::TopologicalElement::CC);
   RiotLoop::outer(
       idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
-        // sparse_id -> dense material index; identical for every cell of the block, so
-        // it lives on the stack (bounded by MAX_MATERIALS) rather than in team scratch.
-        std::array<int, MAX_MATERIALS> mat_map;
         const int nmat = v.GetSize(b, ccmat::phase_rho_sum());
-        const int niso = v.GetSize(b, ccmat::iso());
-
-        // TODO(JMM): Should the phases stuff be its own fill
-        // derived? I think for now it belongs in TN. But if we were
-        // able to add ordering to the per-package fill derived
-        // calls... maybe phases should be their own thing.
-
-        // Fill in phase rho sum
-        int iphase = 0;
-        for (int m = 0; m < nmat; m++) {
-          const int sparse_id = v(b, ccmat::rho(iphase)).sparse_id;
-          mat_map[sparse_id] = m;
-          auto phase_rho_sum =
-              RiotLoop::make_var_view(idx_range, v, ccmat::phase_rho_sum(m));
-          auto phase_rho = RiotLoop::make_var_view(idx_range, v, ccmat::rho(iphase));
-          RiotLoop::inner(idx_range,
-                          [&](const auto kji) { phase_rho_sum(kji) = phase_rho(kji); });
-          iphase++;
-          idx_range.TeamBarrier();
-          // if the material is multiphase, add in those as well
-          for (int p = 1; p < nphase(m); p++) {
-            idx_range.TeamBarrier(); // Should only need the barrier in multiphase
-            auto phase_rho_p = RiotLoop::make_var_view(idx_range, v, ccmat::rho(iphase));
-            RiotLoop::inner(idx_range, [&](const auto kji) {
-              phase_rho_sum(kji) += phase_rho_p(kji);
-            });
-            iphase++;
-            idx_range.TeamBarrier();
-          }
-        }
-
-        // Now fill in phase fractions
-        for (int p = 0; p < nmat; p++) {
-          const int m = mat_map[v(b, ccmat::rho(p)).sparse_id];
-          auto cons = RiotLoop::make_var_view(idx_range, v, ccmat::rho(p));
-          auto prim = RiotLoop::make_var_view(idx_range, v, cm::phase_fraction(p));
-          auto rho = RiotLoop::make_var_view(idx_range, v, ccmat::phase_rho_sum(m));
-          RiotLoop::inner(idx_range, [&](const auto kji) {
-            prim(kji) = cons(kji) * (rho(kji) > 0.0 ? 1.0 / rho(kji) : 0.0);
-          });
-        }
-
-        // Fill in isotopic information
-        for (int iso = 0; iso < niso; iso++) {
-          const int m = mat_map[v(b, ccmat::iso(iso)).sparse_id];
-          auto cons = RiotLoop::make_var_view(idx_range, v, ccmat::iso(iso));
-          auto prim = RiotLoop::make_var_view(idx_range, v, cm::iso(iso));
-          auto rho = RiotLoop::make_var_view(idx_range, v, ccmat::phase_rho_sum(m));
-          RiotLoop::inner(idx_range, [&](const auto kji) {
-            prim(kji) = cons(kji) * (rho(kji) > 0.0 ? 1.0 / rho(kji) : 0.0);
-          });
-        }
 
         // Fill in TN specific data
         // TODO: would it be better to just loop over the tn_specific_reactions space

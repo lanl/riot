@@ -62,11 +62,12 @@ void ProblemGenerator(MeshBlock *pmb, ParameterInput *pin) {
   IndexRange jb = pmb->cellbounds.GetBoundsJ(IndexDomain::entire, te);
   IndexRange kb = pmb->cellbounds.GetBoundsK(IndexDomain::entire, te);
   static auto desc = MakePackDescriptor<
-      cm::lT_cache, cm::lr_cache, cm::rho, ccmat::rho, ccmat::internal_energy,
-      ccmat::volume_fraction, ccbulk::total_material_energy, ccbulk::momentum,
-      ccbulk::temperature, ccbulk::electron_temperature, ccbulk::electron_internal_energy,
-      ccbulk::electron_pressure, ccbulk::pressure, ccbulk::electron_number_density,
-      cm::ionization_zbar>((pmb->resolved_packages).get());
+      cm::lT_cache, cm::lr_cache, cm::abar_cache, cm::znuc_cache, cm::rho, ccmat::rho,
+      ccmat::internal_energy, ccmat::volume_fraction, ccbulk::total_material_energy,
+      ccbulk::momentum, ccbulk::temperature, ccbulk::electron_temperature,
+      ccbulk::electron_internal_energy, ccbulk::electron_pressure, ccbulk::pressure,
+      ccbulk::electron_number_density, cm::ionization_zbar>(
+      (pmb->resolved_packages).get());
   auto pack = desc.GetPack(rc.get());
 
   constexpr int mat_id = 0;

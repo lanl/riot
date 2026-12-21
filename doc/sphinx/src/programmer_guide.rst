@@ -382,6 +382,38 @@ in RIOT, to inject the ionization state :math:`\bar Z`). RIOT probes
 ``eos.NeedsLambda<...>()`` at initialization to decide whether those
 cache fields must be allocated at all.
 
+The lambda also carries the composition :math:`(\bar A,\bar Z)` for
+EOSs that read it per cell (``Helmholtz``, see Section
+:ref:`sec:helmholtz-eos`):
+
+* The cache fields ``cm::abar_cache`` and ``cm::znuc_cache`` are allocated
+  for *all* materials when any EOS needs them. Allocating them only for
+  the materials that need them would misalign the slots of
+  ``make_sparse_pack_view``, which assumes every fixed-size sparse field
+  in a pack has one entry per material.
+* They are filled at the start of ``FillInteriorDerived`` (interior,
+  before the PTE closure) and ``PostCommsFillDerived`` (entire domain,
+  before the EOS evaluation), from the isotopes or the EOS default. The
+  fill reads ``ccmat::iso``, which is communicated, from a separate pack
+  (``ccmat::iso`` is only allocated for materials with isotopes, so it
+  must not be in a pack used with ``make_sparse_pack_view``).
+* ``LambdaIndexerSingle`` and ``LambdaIndexerSingleCoord`` (and thus the
+  ``Multi`` indexers) return the caches by value; the EOS cannot write
+  them. ``LambdaIndexerSimple`` has no composition, so EOS calls with it
+  (or with no lambda) use the EOS default composition.
+  ``LambdaIndexerAZ`` passes an explicit composition (used by the region
+  problem generator).
+* **Every pack used to build a ``Single``/``SingleCoord``/``Multi``
+  indexer must contain** ``cm::abar_cache`` **and** ``cm::znuc_cache``,
+  even where Helmholtz never occurs at runtime: the EOS variant compiles
+  every model for every indexer. A missing field is a compile error
+  ("Type must be in pack view type list" or "no matching function for
+  call to object of type 'const parthenon::SparsePack'").
+* An EOS call made outside the fill-derived cycle reads the caches from
+  the last fill (e.g. ``GuessCellVolumeFractions``). The values in the
+  cache may be stale and care needs to be taken to ensure that up-to-date
+  abar and znuc values are passed to the EOS.
+
 .. list-table::
    :class: wraptable
    :header-rows: 1

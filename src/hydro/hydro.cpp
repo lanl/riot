@@ -519,9 +519,11 @@ TaskStatus GuessCellVolumeFractions(MeshData<Real> *md) {
       materials->Param<parthenon::ParArray1D<int>>("d.EOS_from_matid");
   const bool do_ionization = riot->Param<bool>("do_ionization");
 
-  auto v = riot::MakePack<ccmat::rho, ccmat::volume_fraction, cm::rho, ccbulk::pressure,
-                          ccbulk::electron_pressure, ccbulk::temperature, cm::lr_cache,
-                          cm::lT_cache, cm::ionization_zbar>(md);
+  auto v =
+      riot::MakePack<ccmat::rho, ccmat::volume_fraction, cm::rho, ccbulk::pressure,
+                     ccbulk::electron_pressure, ccbulk::temperature, cm::lr_cache,
+                     cm::lT_cache, cm::abar_cache, cm::znuc_cache, cm::ionization_zbar>(
+          md);
   const int nblocks = v.GetNBlocks();
   if (nblocks == 0) return TaskStatus::complete;
 

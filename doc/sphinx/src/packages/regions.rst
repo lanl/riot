@@ -68,6 +68,8 @@ A region’s thermodynamic state is set by providing *two* independent thermodyn
 
 When ionization is active, the electron temperature may be set independently (``c_c_bulk_electron_temperature``) or placed in equilibrium with the ions. The bulk velocity is set with ``c_c_bulk_velocity`` (a three-vector). Passive scalars are tagged in a region with ``passive_scalars``. In multi-material regions, per-material state is given by suffixing the material label (e.g. ``c_m_rho_Tungsten``), and volume fractions default such that each material fills its region.
 
+For materials with isotopes, ``c_m_iso`` sets the isotope mass fractions in the region (one value per isotope, in the order of ``isotope``\ :math:`K`; default: the material's ``isotope``\ :math:`K`\ ``_mfrac``). It can vary in space through the python interface. For EOSs that take the composition per cell (``Helmholtz``), the density/temperature, density/pressure, and pressure/temperature initializations evaluate the EOS with each cell's composition, so the initial state is consistent with the first PTE solve. Overlapping regions with different compositions of the same material are the exception (Section :ref:`sec:helmholtz-eos`).
+
 Input Parameters
 ----------------
 
