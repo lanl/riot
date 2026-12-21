@@ -25,6 +25,7 @@ import importlib
 import json
 import inspect
 import math
+import os
 import re
 import sys
 import time
@@ -60,7 +61,7 @@ from .texfonts import (
     available_text_rendering,
     normalize_text_rendering,
 )
-from PySide6.QtCore import Qt, QTimer, Signal, Slot
+from PySide6.QtCore import QLoggingCategory, Qt, QTimer, Signal, Slot
 from PySide6.QtGui import QValidator
 from PySide6.QtWidgets import (
     QApplication,
@@ -247,6 +248,19 @@ class ScientificDoubleSpinBox(QDoubleSpinBox):
         return "{:.15g}".format(value)
 
 
+def quiet_accessibility_warnings() -> None:
+    """Silence Qt's "Cell requested for row 0 is out of bounds" accessibility notes.
+
+    Assistive-technology clients (on macOS even when none is in use) ask every
+    list for its first cell. Qt answers correctly for an empty list but logs a
+    warning each time, which floods the terminal while the Datasets and Panels
+    lists have no rows yet. Only that one category is switched off, and nothing
+    is changed when the user set their own ``QT_LOGGING_RULES``.
+    """
+    if not os.environ.get("QT_LOGGING_RULES"):
+        QLoggingCategory.setFilterRules("qt.accessibility.table.warning=false")
+
+
 class RshowNavigationToolbar(NavigationToolbar2QT):
     def __init__(
         self,
@@ -404,6 +418,7 @@ class ResultsViewerWidget(QWidget):
         extra_dumps: Sequence[Path] = (),
     ) -> None:
         super().__init__(parent)
+        quiet_accessibility_warnings()
         rshow = rshow if rshow is not None else importlib.import_module(__package__)
         self._rshow = rshow
         self._settings = settings if settings is not None else Preferences()
@@ -2815,6 +2830,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         help="dumps to open: the first is the main dataset, the others are added",
     )
     args = parser.parse_args(argv)
+    quiet_accessibility_warnings()
     application = QApplication.instance() or QApplication(sys.argv[:1])
     application.setApplicationName("rshow")
     application.setOrganizationName("riot")

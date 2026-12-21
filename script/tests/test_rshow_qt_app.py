@@ -960,6 +960,22 @@ class DatasetControlsTest(unittest.TestCase):
         widget._refresh_panels()
         self.assertEqual(widget.panels.height(), one_panel)
 
+    def test_empty_list_accessibility_warnings_are_silenced_unless_the_user_asks(self):
+        from PySide6.QtCore import QLoggingCategory
+
+        from rshowlib.qt_app import quiet_accessibility_warnings
+
+        def enabled():
+            return QLoggingCategory("qt.accessibility.table").isWarningEnabled()
+
+        with patch.dict(os.environ, {"QT_LOGGING_RULES": ""}):
+            quiet_accessibility_warnings()
+            self.assertFalse(enabled())
+        QLoggingCategory.setFilterRules("qt.accessibility.table.warning=true")
+        with patch.dict(os.environ, {"QT_LOGGING_RULES": "qt.accessibility.table.warning=true"}):
+            quiet_accessibility_warnings()  # the user's own rules win
+            self.assertTrue(enabled())
+
     def test_lists_start_with_room_for_a_single_row(self):
         import rshowlib
         from rshowlib.qt_app import ResultsViewerWidget
