@@ -270,6 +270,8 @@ if(RIOT_BUILD_PARTHENON)
   set(PARTHENON_ENABLE_INIT_PACKING ON CACHE BOOL "" FORCE)
   set(PARTHENON_LINT_DEFAULT OFF CACHE BOOL "" FORCE)
   set(PARTHENON_DISABLE_EXAMPLES ON CACHE BOOL "" FORCE)
+  # Riot labels use "." (e.g. c.m.rho); Parthenon sanitizes them for openPMD, so skip the warning
+  set(PARTHENON_WARN_NONSTANDARD_OPENPMD_NAMES OFF CACHE BOOL "" FORCE)
   set(BUILD_TESTING OFF CACHE BOOL "" FORCE)
   add_subdirectory(external/parthenon parthenon)
   if (RIOT_ENABLE_WARNINGS)
