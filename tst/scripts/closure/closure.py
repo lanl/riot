@@ -337,10 +337,12 @@ def check(name, kind, out):
 
 # Analyze outputs
 def analyze():
+    import importlib
     import sys
     import scripts.utils.riot as riot
 
     sys.path.insert(0, riot.singularity_path)
+    importlib.invalidate_caches()
     logger.debug("Analyzing test " + __name__)
     # Volume fractions relative to their excursion for rate, energies relative to the
     # total. Rate errors are first order in dt / tau.
