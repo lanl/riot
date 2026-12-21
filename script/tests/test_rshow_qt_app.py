@@ -972,7 +972,9 @@ class DatasetControlsTest(unittest.TestCase):
             quiet_accessibility_warnings()
             self.assertFalse(enabled())
         QLoggingCategory.setFilterRules("qt.accessibility.table.warning=true")
-        with patch.dict(os.environ, {"QT_LOGGING_RULES": "qt.accessibility.table.warning=true"}):
+        with patch.dict(
+            os.environ, {"QT_LOGGING_RULES": "qt.accessibility.table.warning=true"}
+        ):
             quiet_accessibility_warnings()  # the user's own rules win
             self.assertTrue(enabled())
 

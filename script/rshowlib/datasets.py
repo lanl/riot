@@ -43,9 +43,7 @@ def unambiguous_names(paths) -> list[str]:
             # Series with exactly the same path are told apart by a number below,
             # so only genuinely different series constrain the name.
             if all(
-                tuple(other[:depth]) != candidate
-                for other in parts
-                if other != own
+                tuple(other[:depth]) != candidate for other in parts if other != own
             ):
                 chosen = candidate
                 break

@@ -45,6 +45,7 @@ class Fake2D(_Fake2D):
     def __exit__(self, *_args):
         self.close()
 
+
 F = FieldSelection("f")
 
 
@@ -57,9 +58,7 @@ def canvas(size=(10, 6)):
 class NameTests(unittest.TestCase):
     def test_unique_series_use_just_the_series_name(self):
         self.assertEqual(
-            unambiguous_names(
-                ["/a/run/t.out1.00000.phdf", "/a/run/u.out2.00001.phdf"]
-            ),
+            unambiguous_names(["/a/run/t.out1.00000.phdf", "/a/run/u.out2.00001.phdf"]),
             ["t.out1", "u.out2"],
         )
 
@@ -123,7 +122,9 @@ class ManyDatasetRenderTests(unittest.TestCase):
         figure, result = self.render([PanelSpec(F, line)], 3)
         self.assertEqual(result.panel_count, 1)
         legend = figure.axes[0].get_legend()
-        self.assertEqual([t.get_text() for t in legend.get_texts()], ["one", "two", "three"])
+        self.assertEqual(
+            [t.get_text() for t in legend.get_texts()], ["one", "two", "three"]
+        )
 
     def test_panels_times_datasets_fill_the_grid(self):
         figure, result = self.render([PanelSpec(F), PanelSpec(F)], 3)
@@ -153,11 +154,15 @@ class MovieDatasetTests(unittest.TestCase):
 
         class Recording(RshowRenderer):
             def render(self, fig, dataset, request, size=None, **kwargs):
-                seen.append((len(kwargs.get("extra_datasets", ())), kwargs.get("run_labels")))
+                seen.append(
+                    (len(kwargs.get("extra_datasets", ())), kwargs.get("run_labels"))
+                )
                 return super().render(fig, dataset, request, size, **kwargs)
 
         with (
-            patch("rshowlib.exporting.animation.writers.is_available", return_value=True),
+            patch(
+                "rshowlib.exporting.animation.writers.is_available", return_value=True
+            ),
             patch("rshowlib.exporting.animation.PillowWriter", return_value=Writer()),
             patch("rshowlib.exporting.DumpDataset", side_effect=lambda *_a: Fake2D()),
         ):
@@ -178,7 +183,9 @@ class MovieDatasetTests(unittest.TestCase):
         from rshowlib.errors import ExportDependencyError
 
         with (
-            patch("rshowlib.exporting.animation.writers.is_available", return_value=True),
+            patch(
+                "rshowlib.exporting.animation.writers.is_available", return_value=True
+            ),
             patch("rshowlib.exporting.animation.PillowWriter"),
         ):
             with self.assertRaises(ExportDependencyError):

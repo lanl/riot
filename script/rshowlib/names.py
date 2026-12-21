@@ -48,8 +48,15 @@ class DisplayNames:
         Only panels showing ``variable`` change when it is given.
         """
         return [
-            replace(panel, settings=replace(panel.settings, name=self.stored(panel.selection.variable)))
-            if variable is None or panel.selection.variable == variable
-            else panel
+            (
+                replace(
+                    panel,
+                    settings=replace(
+                        panel.settings, name=self.stored(panel.selection.variable)
+                    ),
+                )
+                if variable is None or panel.selection.variable == variable
+                else panel
+            )
             for panel in panels
         ]
