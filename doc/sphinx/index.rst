@@ -45,6 +45,7 @@ block-adaptive, performance portable multi-material radiation hydrodynamics
    src/packages/levelsets
    src/packages/scalars
    src/packages/gravity
+   src/packages/self_gravity
    src/packages/prescribed_sources
    src/packages/tracers
    src/packages/mix

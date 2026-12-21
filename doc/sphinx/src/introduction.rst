@@ -133,6 +133,10 @@ chapter.
      - bool
      - ``false``
      - Enable a constant gravitational acceleration.
+   * - self_gravity
+     - bool
+     - ``false``
+     - Enable self-gravity.
    * - prescribed_sources
      - bool
      - ``false``
