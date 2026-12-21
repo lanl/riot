@@ -105,6 +105,8 @@ using a BiCGSTAB linear solve. In a mixed cell the effective conductivity is a v
 
 and the per-material ion conductivity :math:`\kappa_{i,m}` to the Braginskii form. Either may instead be set to a constant.
 
+The step is linearized, with :math:`\kappa` and :math:`c_v` frozen at :math:`T^n`. The generalized Ohm's law package has a nonlinear electron conduction step, which iterates to the backward-Euler solution and conserves energy to round-off (``generalized_ohm/electron_conduction``, Chapter :ref:`chap:mhd`); it replaces ``electron_thermal_conduction``, and the two cannot both be enabled.
+
 Plasma Viscosity
 ~~~~~~~~~~~~~~~~
 

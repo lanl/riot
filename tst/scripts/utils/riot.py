@@ -22,7 +22,9 @@
 import logging
 import sys
 import os
+import re
 import subprocess
+import numpy as np
 from timeit import default_timer as timer
 from .log_pipe import LogPipe
 
@@ -153,6 +155,18 @@ def mpirun(nproc, input_filename, arguments):
     finally:
         out_log.close()
         os.chdir(current_dir)
+
+
+# The history of a run in the build directory, as a dict of the columns by name. The
+# columns of the packages are ordered by package name, so they are found by name rather
+# than position.
+def history(problem_id):
+    path = "build/src/" + problem_id + ".out0.hst"
+    with open(path) as f:
+        f.readline()
+        names = re.findall(r"\[\d+\]=(\S+)", f.readline())
+    data = np.loadtxt(path, ndmin=2)
+    return {name: data[:, c] for c, name in enumerate(names)}
 
 
 # General exception class for these functions

@@ -84,11 +84,11 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin,
       PARTHENON_THROW("Unknown reconstruction " + recon_name);
     }
     auto recon_tag = RiotReconstruction::NAME_MAP.at(recon_name);
-    int stencil_width = RiotReconstruction::STENCIL_WIDTH.at(recon_tag);
-    stencil_width += (do_ionization && do_plasma_viscosity);
-    // CT corner EMFs need face EMFs from one transverse ghost row. MHD is incompatible
-    // with ionization (below), so this never stacks with the viscosity ghost.
-    stencil_width += do_mhd;
+    // The fluxes are computed on one ghost row of faces beyond the interior for plasma
+    // viscosity (face velocities of the strain rate) and for MHD (face EMFs of the CT
+    // corner EMFs), so either adds one ghost and both together still add one
+    const int stencil_width = RiotReconstruction::STENCIL_WIDTH.at(recon_tag) +
+                              ((do_ionization && do_plasma_viscosity) || do_mhd);
     PARTHENON_REQUIRE(nghost > stencil_width,
                       "Must have enough ghosts for reconstruction stencil " + recon_name);
     return std::make_pair(stencil_width, recon_tag);

@@ -158,8 +158,22 @@ VARIABLE_SCALAR(c.c.bulk, laser_tau_max, false);
 // face_variables::face_averaged::bulk::bfield) and its divergence.
 VARIABLE_VECTOR(c.c.bulk, bfield, false, 3);
 VARIABLE_SCALAR(c.c.bulk, divb, false);
-// Resistivity: magnetic diffusivity D_eta from the resistivity model
+// Resistivity: magnetic diffusivity D_eta from the resistivity model (D_par with the
+// braginskii model), and for that model the anisotropic part (D_perp - D_par)
+// (I - bhat bhat) of the tensor diffusivity, stored as (xx, yy, zz, yz, zx, xy), and
+// the EMF in the cells of its correction and the Seebeck EMF, a scratch field of the
+// resistive operator
 VARIABLE_SCALAR(c.c.bulk, Deta, false);
+VARIABLE_VECTOR(c.c.bulk, Deta_aniso, false, 6);
+VARIABLE_VECTOR(c.c.bulk, resistive_cell_emf, false, 3);
+// Thermoelectric coupling of the braginskii model: chi k_B beta = thermoelectric_perp I +
+// s s^T, with s = thermoelectric_aniso = sqrt(chi k_B (beta_par - beta_perp)) bhat
+VARIABLE_SCALAR(c.c.bulk, thermoelectric_perp, false);
+VARIABLE_VECTOR(c.c.bulk, thermoelectric_aniso, false, 3);
+// Nernst effect of the braginskii model: nernst_coefficient = (beta_wedge / x_e) k_B
+// tau_e / m_e, and the Nernst velocity -nernst_coefficient grad_perp T_e in the cells
+VARIABLE_SCALAR(c.c.bulk, nernst_coefficient, false);
+VARIABLE_VECTOR(c.c.bulk, nernst_velocity, false, 3);
 } // namespace bulk
 
 namespace mat {
@@ -348,6 +362,23 @@ VARIABLE_SCALAR(ion, delta, false);
 VARIABLE_SCALAR(ion, temperature_old, false);
 VARIABLE_SCALAR(ion, temp_tstep_criterion, false);
 } // namespace Ionization
+
+namespace GeneralizedOhm {
+namespace ConductionVars {
+VARIABLE_FACE(gol, D, false);
+VARIABLE_SCALAR(gol, Dcell, false);
+VARIABLE_SCALAR(gol, dDcell_dT, false);
+VARIABLE_SCALAR(gol, diag_loc, false);
+VARIABLE_SCALAR(gol, delta, false);
+VARIABLE_SCALAR(gol, temperature_old, false);
+VARIABLE_SCALAR(gol, temp_tstep_criterion, false);
+VARIABLE_SCALAR(gol, heat_flux_ratio, false);
+VARIABLE_VECTOR(gol, Daniso, false, 6);
+VARIABLE_VECTOR(gol, peltier, false, 3);
+VARIABLE_VECTOR(gol, righi_leduc, false, 3);
+VARIABLE_FACE(gol, righi_leduc_velocity, false);
+} // namespace ConductionVars
+} // namespace GeneralizedOhm
 
 namespace Levelsets {
 VARIABLE_SCALAR(levelset, levelset, false);

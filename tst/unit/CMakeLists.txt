@@ -23,6 +23,7 @@ add_executable(
   test_riemann.cpp
   test_reconstruction.cpp
   test_laser_path.cpp
+  test_transport_coefficients.cpp
 )
 
 target_link_libraries(riot_unit_tests PRIVATE

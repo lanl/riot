@@ -126,13 +126,14 @@ def analyze():
     analyze_status = True
     errors = {}
     for problem_id, _, max_err in RUNS:
-        # time, dt, cycle, nbtotal, ME, max_divB_dx
-        hst = np.loadtxt("build/src/" + problem_id + ".out0.hst", ndmin=2)
-        if np.isnan(hst).any():
+        hst = riot.history(problem_id)
+        if any(np.isnan(c).any() for c in hst.values()):
             logger.warning(problem_id + ": NaN encountered")
             analyze_status = False
             continue
-        time, nblocks, me, divb = hst[:, 0], hst[:, 3], hst[:, 4], hst[:, 5]
+        time, nblocks, me, divb = (
+            hst[c] for c in ("time", "nbtotal", "ME", "max_divB_dx")
+        )
         if abs(time[-1] - TLIM) > 1.0e-2:
             logger.warning(
                 "{0}: final history time {1:g} != {2:g}".format(
@@ -168,12 +169,9 @@ def analyze():
             logger.warning("Convergence order {0:g} < {1:g}".format(order, MIN_ORDER))
             analyze_status = False
 
-    # time, dt, cycle, nbtotal, ME, max_divB_dx, resistivity_iterations
-    hst_exp = np.loadtxt("build/src/" + RUNS[0][0] + ".out0.hst", ndmin=2)
-    hst_imp = np.loadtxt("build/src/" + IMPLICIT[0] + ".out0.hst", ndmin=2)
-    diff = abs(
-        (hst_imp[-1, 4] / hst_imp[0, 4]) / (hst_exp[-1, 4] / hst_exp[0, 4]) - 1.0
-    )
+    me_exp = riot.history(RUNS[0][0])["ME"]
+    me_imp = riot.history(IMPLICIT[0])["ME"]
+    diff = abs((me_imp[-1] / me_imp[0]) / (me_exp[-1] / me_exp[0]) - 1.0)
     if not diff <= MAX_IMPLICIT_DIFF:
         logger.warning(
             "Implicit and explicit decay differ by {0:g} > {1:g}".format(
@@ -196,8 +194,11 @@ def analyze():
             analyze_status = False
 
     for problem_id, _, max_iters in STIFF_RUNS:
-        hst = np.loadtxt("build/src/" + problem_id + ".out0.hst", ndmin=2)
-        time, nblocks, me, divb, iters = (hst[:, c] for c in (0, 3, 4, 5, 6))
+        hst = riot.history(problem_id)
+        time, nblocks, me, divb, iters = (
+            hst[c]
+            for c in ("time", "nbtotal", "ME", "max_divB_dx", "resistivity_iterations")
+        )
         ratio = me[-1] / me[0]
         if abs(time[-1] - STIFF_TLIM) > 1.0e-6 or np.isnan(ratio):
             logger.warning(problem_id + ": did not reach the final time")

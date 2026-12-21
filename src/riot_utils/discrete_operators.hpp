@@ -13,11 +13,12 @@
 // This file was made in part with generative AI.
 //
 // Discrete operators on the staggered mesh, used by the constrained-transport kernels
-// (hydro/ct.cpp) and resistivity (resistivity/). Directions d, n, p, q are 0-based; for
-// an edge or face along n, p = (n+1)%3 and q = (n+2)%3 are the transverse directions. The
-// unit offsets dp, dq, ... come from IndexSpace::GetDelta and are zero along collapsed
-// directions, so differences along those directions vanish without any dimensionality
-// branching. The same offsets shift the cell indices used for the geometry.
+// (hydro/ct.cpp) and resistivity (generalized_ohm/). Directions d, n, p, q are 0-based;
+// for an edge or face along n, p = (n+1)%3 and q = (n+2)%3 are the transverse directions.
+// The unit offsets dp, dq, ... come from IndexSpace::GetDelta and are zero along
+// collapsed directions, so differences along those directions vanish without any
+// dimensionality branching. The same offsets shift the cell indices used for the
+// geometry.
 //
 // Curl maps edge EMFs to faces by Stokes. Its adjoint, DualCurl, is
 // J = V_e^-1 C^T V_f B, the circulation of B around the dual face of an edge (the loop
@@ -97,6 +98,37 @@ KOKKOS_FORCEINLINE_FUNCTION Real EdgeControlVolume(const Coords_t &coords,
   const Index3 oq = KJI(dq);
   return 0.25 * (Measure<TE::CC>(coords, c) + Measure<TE::CC>(coords, c - op) +
                  Measure<TE::CC>(coords, c - oq) + Measure<TE::CC>(coords, c - op - oq));
+}
+
+//----------------------------------------------------------------------------------------
+//! \brief Cell-centred value of component d of the face field var_t in cell c, with ci
+//!        its index into pv and dd the unit offset along d, interpolated linearly from
+//!        the two F_d faces to the cell centroid (the midpoint except, e.g., for the
+//!        radial direction of curvilinear coordinates). Components in collapsed
+//!        directions are uniform across the cell and copied. This assumes an orthogonal
+//!        grid, where the normal face field of direction d is the d component of B; a
+//!        non-orthogonal (e.g. patched) mesh would need the face fluxes mapped through
+//!        the metric. This is the cell field of the total energy (Hydro::FaceToCellB).
+template <int d, typename var_t, typename Coords_t, typename View_t, typename Idx_t,
+          typename Off_t>
+KOKKOS_FORCEINLINE_FUNCTION Real CellFaceComponent(const Coords_t &coords,
+                                                   const Index3 &c, const View_t &pv,
+                                                   const Idx_t ci, const Off_t dd) {
+  constexpr TE te = FaceTE(d);
+  // dd is zero along collapsed directions, where both faces are the same and the
+  // interpolation returns it exactly
+  const Real blo = pv(te, var_t(), ci);
+  const Real bhi = pv(te, var_t(), ci + dd);
+  if constexpr (parthenon::IsCoord<parthenon::UniformCartesian>()) {
+    return 0.5 * (blo + bhi);
+  } else {
+    constexpr auto dir = Dir(d);
+    const int n = (d == 0) ? c.i : ((d == 1) ? c.j : c.k);
+    const Real xlo = coords.template Xf<dir>(n);
+    const Real xhi = coords.template Xf<dir>(n + 1);
+    const Real xc = coords.template Xc<dir>(n);
+    return blo + (xc - xlo) / (xhi - xlo) * (bhi - blo);
+  }
 }
 
 //----------------------------------------------------------------------------------------
@@ -186,6 +218,82 @@ KOKKOS_FORCEINLINE_FUNCTION Real GradDiv(const Coords_t &coords, const Index3 &c
   const Real div_hi = Divergence<var_t>(coords, c, pv, f, d1, d2, d3);
   const Real div_lo = Divergence<var_t>(coords, c - KJI(dd), pv, f - dd, d1, d2, d3);
   return (div_hi - div_lo) / h;
+}
+
+//----------------------------------------------------------------------------------------
+// Cell-centred operators of the anisotropic transport of the generalized Ohm's law. G is
+// the cell gradient of a cell field and P the cell current of a face field; their
+// adjoints in the volume-weighted inner products, G^T to the faces and P^T to the edges,
+// make the operators of a positive semi-definite cell tensor W, G^T W G and P^T W P,
+// symmetric and positive semi-definite.
+
+//! Index of the component (a, b) of a symmetric tensor stored as (xx, yy, zz, yz, zx, xy)
+KOKKOS_FORCEINLINE_FUNCTION constexpr int Voigt(const int a, const int b) {
+  return (a == b) ? a : 6 - a - b;
+}
+
+//! \brief (G v)_d, component d of the gradient of the cell field v (called as v(ci)) in
+//!        cell c, the mean of the one-sided differences across its two F_d faces over
+//!        the distances between the cell centers; dd is the unit offset along d, and the
+//!        component vanishes along collapsed directions
+template <int d, typename Coords_t, typename View_t, typename Idx_t, typename Off_t>
+KOKKOS_FORCEINLINE_FUNCTION Real CellGradient(const Coords_t &coords, const Index3 &c,
+                                              const View_t &v, const Idx_t ci,
+                                              const Off_t dd) {
+  constexpr auto dir = Dir(d);
+  const Index3 ch = c + KJI(dd);
+  const Real vc = v(ci);
+  return 0.5 * ((v(ci + dd) - vc) / coords.template Dxc<dir>(ch.k, ch.j, ch.i) +
+                (vc - v(ci - dd)) / coords.template Dxc<dir>(c.k, c.j, c.i));
+}
+
+//! \brief G^T on the F_d face of cell c, the flux (V_L w_L + V_R w_R) / (2 A_d dx_d) of
+//!        component d of a cell vector field, w_R in R = c and w_L in L, the cell at
+//!        offset -dd, with dx_d the distance between their centers. Minus its divergence
+//!        is the adjoint of CellGradient. Zero on faces of zero area.
+template <int d, typename Coords_t, typename Off_t>
+KOKKOS_FORCEINLINE_FUNCTION Real CellGradientAdjoint(const Coords_t &coords,
+                                                     const Index3 &c, const Real w_r,
+                                                     const Real w_l, const Off_t dd) {
+  const Real area = Measure<FaceTE(d)>(coords, c);
+  const Real sum =
+      Measure<TE::CC>(coords, c) * w_r + Measure<TE::CC>(coords, c - KJI(dd)) * w_l;
+  return (area > 0.0) ? 0.5 * sum / (area * coords.template Dxc<Dir(d)>(c.k, c.j, c.i))
+                      : 0.0;
+}
+
+//! \brief (P B)_n, the cell current J_n of cell c, a quarter of the sum of the dual curl
+//!        of the face field var_t over its four E_n edges at offsets 0, dp, dq and
+//!        dp + dq (the same edge along collapsed directions)
+template <int n, typename var_t, typename Coords_t, typename View_t, typename Idx_t,
+          typename Off_t>
+KOKKOS_FORCEINLINE_FUNCTION Real CellCurrent(const Coords_t &coords, const Index3 &c,
+                                             const View_t &pv, const Idx_t ci,
+                                             const Off_t dp, const Off_t dq) {
+  const Index3 op = KJI(dp);
+  const Index3 oq = KJI(dq);
+  return 0.25 * (DualCurl<n, var_t>(coords, c, pv, ci, dp, dq) +
+                 DualCurl<n, var_t>(coords, c + op, pv, ci + dp, dp, dq) +
+                 DualCurl<n, var_t>(coords, c + oq, pv, ci + dq, dp, dq) +
+                 DualCurl<n, var_t>(coords, c + op + oq, pv, ci + dp + dq, dp, dq));
+}
+
+//! \brief P^T on the E_n edge e of cell c, the mean of the cell field u (called as u(ci))
+//!        over the four cells sharing the edge, weighted by their volumes, sum_c V_c u_c
+//!        / (4 V_e); dp and dq are the transverse unit offsets. Zero on edges of no
+//!        control volume.
+template <typename Coords_t, typename View_t, typename Idx_t, typename Off_t>
+KOKKOS_FORCEINLINE_FUNCTION Real EdgeCellMean(const Coords_t &coords, const Index3 &c,
+                                              const View_t &u, const Idx_t e,
+                                              const Off_t dp, const Off_t dq) {
+  const Index3 op = KJI(dp);
+  const Index3 oq = KJI(dq);
+  const Real vol = EdgeControlVolume(coords, c, dp, dq);
+  const Real sum = Measure<TE::CC>(coords, c) * u(e) +
+                   Measure<TE::CC>(coords, c - op) * u(e - dp) +
+                   Measure<TE::CC>(coords, c - oq) * u(e - dq) +
+                   Measure<TE::CC>(coords, c - op - oq) * u(e - dp - dq);
+  return (vol > 0.0) ? 0.25 * sum / vol : 0.0;
 }
 
 } // namespace DiscreteOperators

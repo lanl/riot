@@ -29,6 +29,7 @@
 #include <solvers/solver_base.hpp>
 
 // Local Includes
+#include "generalized_ohm/generalized_ohm.hpp"
 #include "gravity/gravity.hpp"
 #include "hydro/hydro.hpp"
 #include "ionization/ionization.hpp"
@@ -37,7 +38,6 @@
 #include "materials/materials.hpp"
 #include "mix/mix.hpp"
 #include "multiphysics/fill_shared_derived.hpp"
-#include "resistivity/resistivity.hpp"
 #include "riot_driver.hpp"
 #include "riot_utils/fpe_trap.hpp"
 #include "riot_utils/sparse_update.hpp"
@@ -113,8 +113,9 @@ RiotDriver::RiotDriver(ParameterInput *pin, ApplicationInput *app_in, Mesh *pm)
   sparse_dealloc = riot_pkg->Param<bool>("sparse_dealloc");
   use_general_pte = (do_hydro) ? mat_pkg->Param<bool>("use_general_pte") : false;
   do_mhd = (do_hydro) ? hydro_pkg->Param<bool>("do_mhd") : false;
-  do_explicit_resistivity = riot_pkg->Param<bool>("do_resistivity") &&
-                            !pm->packages.Get("resistivity")->Param<bool>("implicit");
+  do_explicit_resistivity =
+      riot_pkg->Param<bool>("do_generalized_ohm") &&
+      pm->packages.Get("generalized_ohm")->Param<bool>("explicit_resistivity");
 }
 
 //----------------------------------------------------------------------------------------
@@ -253,7 +254,7 @@ TaskCollection RiotDriver::RiotStepTasks() {
         // to the energy flux after the other tasks that add to it
         if (do_explicit_resistivity) {
           ct_emf = tl.AddTask(ct_emf | mix_flx | plasma_viscosity_flx,
-                              Resistivity::AddResistiveFluxes, mu0.get());
+                              GeneralizedOhm::AddResistiveFluxes, mu0.get());
         }
       }
 
@@ -313,6 +314,16 @@ TaskCollection RiotDriver::RiotStepTasks() {
             none, Ionization::CalculateElectronPDVWork, mu0.get(),
             RiotUtils::GetOrAddSubsetPartition(pmesh, ion_pkg, "dudt", i).get());
         // TODO(JMM): Add heat exchange sources
+        // the Ohmic heating of the explicit EMF goes to the electrons, with the eta that
+        // AddResistiveFluxes fills
+        if (do_explicit_resistivity) {
+          auto &res_pkg = pmesh->packages.Get("generalized_ohm");
+          ionization_source =
+              ionization_source |
+              tl.AddTask(
+                  ct_emf, GeneralizedOhm::AddOhmicHeating, mu0.get(),
+                  RiotUtils::GetOrAddSubsetPartition(pmesh, res_pkg, "dudt", i).get());
+        }
       }
 
       // receive and apply flux corrections

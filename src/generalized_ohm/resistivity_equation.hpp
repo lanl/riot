@@ -31,7 +31,7 @@
 
 #include "variables.hpp"
 
-namespace Resistivity {
+namespace GeneralizedOhm {
 
 class ResistiveEquation {
  public:
@@ -47,6 +47,10 @@ class ResistiveEquation {
   // Store the diagonal of A in md_diag. Exact apart from flux corrections.
   parthenon::TaskStatus SetDiagonal(std::shared_ptr<parthenon::MeshData<Real>> &md_mat,
                                     std::shared_ptr<parthenon::MeshData<Real>> &md_diag);
+
+  // Add tasks to the multigrid setup of the level of md, after its restriction
+  parthenon::TaskID AddSetupTasks(parthenon::TaskList &tl, parthenon::TaskID dependence,
+                                  std::shared_ptr<parthenon::MeshData<Real>> &md);
 };
 
 // Multigrid restriction is full weighting, since restricting face residuals by the face
@@ -57,6 +61,6 @@ using ResistiveSolver = parthenon::solvers::BiCGSTABSolver<
                                  parthenon::solvers::ProlongationBlockInteriorDefault,
                                  parthenon::solvers::RestrictionFullWeighting>>;
 
-} // namespace Resistivity
+} // namespace GeneralizedOhm
 
 #endif // RESISTIVITY_RESISTIVITY_EQUATION_HPP_
