@@ -84,7 +84,7 @@ def make_input():
 
     riot.input("parthenon/meshblock", nx1=args.nx // 4, nx2=1, nx3=1)
 
-    riot.input("materials", sparse_init=False, sparse_dealloc=False)
+    riot.input("materials", sparse_dealloc=False)
 
     riot.input(
         "material0",
@@ -112,7 +112,6 @@ def make_input():
         do_explicit=args.explicit,
         do_jacobi=not args.explicit,
         nlevel=1,
-        beta=5.0,
         coupling=True,
         affect_fluid=True,
         troot_tol=1.0e-6,
@@ -122,7 +121,7 @@ def make_input():
     else:
         riot.input(
             "radiation_transport/jacobi",
-            err_thr=1.0e-4,
+            err_thr_global=1.0e-4,
             niter_limit=200,
             dt_ratio_hyperbolic=1.0e4,
         )
