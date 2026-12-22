@@ -77,6 +77,9 @@ int main(int argc, char *argv[]) {
   driver.ReportBlockHistogram();
   driver.ReportMemUsage();
 
+  // Release the outputs before Kokkos is finalized
+  driver.pouts.reset();
+
   // call MPI_Finalize and Kokkos::finalize if necessary
   pman.ParthenonFinalize();
 
