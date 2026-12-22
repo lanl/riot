@@ -150,7 +150,6 @@ def generate_input():
 
     riot.input(
         "materials",
-        sparse_init=False,  # enable sparse material initialization
         sparse_dealloc=False,  # enable sparse material deallocation
         # frequency group structure (ngroups + bounds) discovered from the opacity table
     )

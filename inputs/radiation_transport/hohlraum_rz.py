@@ -70,7 +70,6 @@ riot.input(
 
 riot.input(
     "materials",
-    sparse_init=False,  # enable sparse material initialization
     sparse_dealloc=False,  # enable sparse material deallocation
 )
 
