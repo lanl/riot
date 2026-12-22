@@ -83,7 +83,7 @@ def make_input():
 
     riot.input("physics", hydro=True, mix=args.mix)
 
-    riot.input("hydro", recon="plm", cfl=0.8)
+    riot.input("hydro", recon="plm", cfl=0.8, temp_floor=1.0e-10)
 
     riot.input("mix", K0=args.K0, S0=args.S0)
 

@@ -37,7 +37,7 @@ def make_input():
             "c.c.mat.rho",
             "c.c.bulk.pressure",
             "c.c.volume_fraction",
-            "c.c.bulk.total_material_energy",
+            "c.c.bulk.total_energy",
             "c.c.bulk.electron_internal_energy",
             "c.c.bulk.electron_pressure",
             "c.c.mat.internal_energy",
@@ -119,6 +119,7 @@ def make_input():
 
     riot.input(
         "hydro",
+        temp_floor=1.0e-10,
         recon="plm",
         cfl=0.8,
         amr_interface=True,

@@ -22,10 +22,18 @@
 #include <vector>
 
 // Parthenon headers
+#include <bvals/comms/bvals_in_one.hpp>
+#include <interface/update.hpp>
+#include <parthenon/package.hpp>
+
+// Riot headers
+#include "closure/closure.hpp"
+#include "ionization/ionization.hpp"
+#include "materials/materials.hpp"
 #include "radiation_transport/angular_grids/geodesic_grid.hpp"
 #include "radiation_transport/angular_grids/latlon_grid.hpp"
 #include "radiation_transport/transport_utils/transport_utils.hpp"
-#include <parthenon/package.hpp>
+#include "riot_utils/riot_utils.hpp"
 
 using namespace parthenon::package::prelude;
 
@@ -36,6 +44,15 @@ using namespace parthenon::package::prelude;
 // params and fields.
 //----------------------------------------------------------------------------------------
 namespace RadiationShared {
+
+//----------------------------------------------------------------------------------------
+//! \brief Finish a radiation update before the next operator or subcycle. The feedback
+//! has deposited into E_m. The derived fill follows.
+template <class temperature>
+void AddFluidFeedbackTasks(parthenon::TaskList &tl, parthenon::TaskID feedback,
+                           std::shared_ptr<MeshData<Real>> &md) {
+  RiotUtils::AddOperatorSplitFinalizeTasks(tl, feedback, md, md);
+}
 
 //----------------------------------------------------------------------------------------
 //! \struct SharedParams
@@ -311,6 +328,38 @@ inline SharedParams AddSharedParams(ParameterInput *pin, StateDescriptor *materi
   shared.nangles = ConfigOption::AddAngularMesh(pin, params);
   shared.ngroups = ConfigOption::AddGroupStructure(materials, params);
   return shared;
+}
+
+//----------------------------------------------------------------------------------------
+//! \fn void AddMaterialFields
+//! \brief With separate temperatures every material absorbs and emits
+//! at its own temperature.  Registers the part of the cell absorption opacity from each
+//! material, ccrad::aam, and the material temperatures of the local solve,
+//! ccrad::material_temperature.
+inline void AddMaterialFields(StateDescriptor *materials, StateDescriptor *pkg,
+                              const int ngroups) {
+  namespace ccmat = cell_variables::cell_averaged::mat;
+  namespace ccrad = cell_variables::cell_averaged::rad;
+  using parthenon::SparsePool;
+  Params &params = pkg->AllParams();
+  if (!Materials::SeparateTemperatures(*materials)) return;
+
+  // The material opacities are evaluated, so they cannot be fixed by the pgen
+  PARTHENON_REQUIRE_THROWS(!params.Get<bool>("fixed_pgen_opac"),
+                           "Radiation: fixed_pgen_opac is not supported with separate "
+                           "material temperatures");
+  Metadata m({Metadata::Cell, Metadata::Derived, Metadata::OneCopy, Metadata::Sparse},
+             std::vector<int>({ngroups}));
+  auto aam = SparsePool::Make<ccrad::aam>(m, ccmat::rho::name());
+  m = Metadata({Metadata::Cell, Metadata::Derived, Metadata::OneCopy, Metadata::Sparse});
+  auto material_temperature =
+      SparsePool::Make<ccrad::material_temperature>(m, ccmat::rho::name());
+  for (const int matid : materials->Param<std::vector<int>>("matids")) {
+    aam.Add(matid, std::vector<int>{ngroups});
+    material_temperature.Add(matid);
+  }
+  pkg->AddSparsePool(aam);
+  pkg->AddSparsePool(material_temperature);
 }
 
 } // namespace RadiationShared

@@ -40,7 +40,7 @@ void ProblemGenerator(MeshBlock *pmb, ParameterInput *pin) {
 
   static auto desc = MakePackDescriptor<
       cm::lT_cache, cm::lr_cache, cm::rho, ccmat::rho, ccmat::internal_energy,
-      ccmat::volume_fraction, ccbulk::total_material_energy, ccbulk::momentum,
+      ccmat::volume_fraction, ccmat::total_material_energy, ccbulk::momentum,
       ccbulk::temperature, ccbulk::electron_temperature, ccbulk::electron_internal_energy,
       ccbulk::electron_pressure, ccbulk::pressure, ccbulk::electron_number_density,
       ccmat::ionization_zbar, cm::ionization_zbar>((pmb->resolved_packages).get());
@@ -116,7 +116,7 @@ void ProblemGenerator(MeshBlock *pmb, ParameterInput *pin) {
 
         // electron and total material energy
         v(0, ccbulk::electron_internal_energy(), k, j, i) = ue;
-        v(0, ccbulk::total_material_energy(), k, j, i) = ui + ue;
+        v(0, ccmat::total_material_energy(0), k, j, i) = ui;
 
         // electron and total pressure
         const Real pe = eose.PressureFromDensityTemperature(rho, Te, lambda[mat_id]);

@@ -37,6 +37,8 @@ void FillDerived(MeshData<Real> *md);
 TaskStatus SharedSources(MeshData<Real> *sourcein, MeshData<Real> *sourceout,
                          MeshData<Real> *state);
 Real IntegratedReactionCount(MeshData<Real> *md, const int mat, const int reaction);
+TaskStatus AddReactionEnergy(MeshData<Real> *umd, MeshData<Real> *src,
+                             const Real beta_dt);
 } // namespace TNBurn
 
 #endif

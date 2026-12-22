@@ -54,7 +54,8 @@ using ParArrayHost1D = typename parthenon::ParArray1D<T>::HostMirror;
 //----------------------------------------------------------------------------------------
 //! \fn  std::shared_ptr<StateDescriptor> Materials::Initialize
 //! \brief Adds material related quantities (e.g., EOS, opacity, etc.)
-std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
+std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin,
+                                            bool separate_temperatures) {
   namespace ccmat = cell_variables::cell_averaged::mat;
   namespace cm = cell_variables::material_averaged;
   using parthenon::Metadata;
@@ -70,6 +71,7 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
 
   auto materials = std::make_shared<StateDescriptor>("materials");
   Params &params = materials->AllParams();
+  params.Add("separate_temperatures", separate_temperatures);
 
   // Material IDs, AMR controls
   std::vector<int> matids;
@@ -181,11 +183,16 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
   m.SetSparseThresholds(1.e-30, 1.e-32, 0.0);
   auto ccmat_rho = SparsePool::Make<ccmat::rho>(m, control_field);
 
-  // Material Volume Fraction
-  m = Metadata({Metadata::Cell, Metadata::Intensive, Metadata::Sparse, Metadata::Derived,
-                Metadata::OneCopy, Metadata::FillGhost, Metadata::ForceRemeshComm,
+  // Material energy and volume, with the closure exchange as a stage source. Ghost
+  // energies come from the communicated temperatures.
+  m = Metadata({Metadata::Cell, Metadata::Independent, Metadata::Intensive,
+                Metadata::Conserved, Metadata::Sparse, Metadata::WithFluxes,
                 Metadata::Restart});
   m.SetSparseThresholds(0.0, 0.0, 0.0);
+  auto ccmat_energy = SparsePool::Make<ccmat::total_material_energy>(m, control_field);
+  m.Set(Metadata::FillGhost);
+  // In divergence-free kinematic tests the volume guess is a passive tracer.
+  m.Set(MetadataKinematicAdvected);
   auto ccmat_volume_fraction = SparsePool::Make<ccmat::volume_fraction>(m, control_field);
 
   // Material Volumetric Internal Energy
@@ -199,11 +206,16 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
   auto cm_sie = SparsePool::Make<cm::sie>(m, control_field);
   auto cm_internal_energy = SparsePool::Make<cm::internal_energy>(m, control_field);
 
-  // Material Temperature, Pressure, Bulk Modulus, and Specific Heat
-  m = Metadata({Metadata::Cell, Metadata::Sparse, Metadata::Derived, Metadata::OneCopy});
+  // Material Temperature and (ion) Pressure, communicated to rebuild the ghost states
+  m = Metadata({Metadata::Cell, Metadata::Sparse, Metadata::Derived, Metadata::OneCopy,
+                Metadata::FillGhost});
   m.SetSparseThresholds(0.0, 0.0, 0.0);
   auto cm_temperature = SparsePool::Make<cm::temperature>(m, control_field);
   auto cm_pressure = SparsePool::Make<cm::pressure>(m, control_field);
+
+  // Material Bulk Modulus and Specific Heat
+  m = Metadata({Metadata::Cell, Metadata::Sparse, Metadata::Derived, Metadata::OneCopy});
+  m.SetSparseThresholds(0.0, 0.0, 0.0);
   auto cm_bulk_modulus = SparsePool::Make<cm::bulk_modulus>(m, control_field);
   auto cm_cv = SparsePool::Make<cm::specific_heat>(m, control_field);
 
@@ -286,6 +298,7 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
   auto cm_sie_e = SparsePool::Make<cm::electron_sie>(m, control_field);
   auto cm_electron_internal_energy =
       SparsePool::Make<cm::electron_internal_energy>(m, control_field);
+  auto cm_electron_pressure = SparsePool::Make<cm::electron_pressure>(m, control_field);
 
   // -------------------------------------------------------------------------------------
   // Shared Memory
@@ -402,9 +415,7 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
 
   // -------------------------------------------------------------------------------------
   // Construct materials
-  bool use_general_pte = pin->GetOrAddBoolean(
-      "materials", "use_general_pte", false,
-      "Force the full PTE solver, even if an analytic (ideal gas) solver will do.");
+  bool all_materials_ideal = true;
   const bool do_ionization = pin->GetBoolean("physics", "ionization");
   const bool do_tn = pin->GetOrAddBoolean("physics", "tn", false);
   const bool do_thinc = pin->GetBoolean("physics", "thinc");
@@ -422,6 +433,8 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
     AddMatId(matid, phase_size, ccmat_rho, ccmat_volume_fraction, ccmat_internal_energy,
              cm_rho, cm_sie, cm_internal_energy, cm_temperature, cm_pressure,
              cm_bulk_modulus, cm_cv);
+    // Preserve scalar energy output for single-phase materials.
+    ccmat_energy.Add(matid, nph == 1 ? std::vector<int>{} : phase_size);
     if (do_thinc) AddMatId(matid, {6, nph}, ccmat_thinc_states);
 
     // Phases
@@ -439,6 +452,7 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
       AddMatId(matid, phase_size, cm_ue);
       AddMatId(matid, phase_size, cm_sie_e);
       AddMatId(matid, phase_size, cm_electron_internal_energy);
+      AddMatId(matid, phase_size, cm_electron_pressure);
     }
 
     // Strength
@@ -478,12 +492,11 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
     num_iso_per_mat.push_back(niso);
 
     // For adding EOS...
-    auto valid_eos_types = RiotEOS::GetEOSNames(RiotEOS::EOS());
     auto add_eos = [&](const std::string &eos_block) {
-      auto eos_type = pin->GetString(eos_block, "eos_type");
-      bool is_ideal = (eos_type.compare(singularity::IdealGas::EosType()) == 0) ||
-                      (eos_type.compare(singularity::IdealElectrons::EosType()) == 0);
-      if (!is_ideal) use_general_pte = true;
+      const auto eos_type = pin->GetString(eos_block, "eos_type");
+      if (eos_type != singularity::IdealGas::EosType() &&
+          eos_type != singularity::IdealElectrons::EosType())
+        all_materials_ideal = false;
 
       // NOTE(JMM): 1 rank stash pointers into params.  Anything output by HDF5 as an
       // attribute needs to be identical on every rank. This includes the ParameterInput
@@ -780,8 +793,9 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
            cm_rho, cm_sie, cm_internal_energy, cm_temperature, cm_pressure,
            cm_bulk_modulus, cm_cv, mat_stress, stress, mat_eps, eps, gmod, strength_j2,
            mat_iso, iso, phase_rho_sum, phase_fraction, ccmat_ionization_zbar,
-           cm_ionization_zbar, cm_ue, cm_sie_e, cm_electron_internal_energy, cm_lr_cache,
-           cm_lT_cache, ccmat_thinc_states);
+           cm_ionization_zbar, cm_ue, cm_sie_e, cm_electron_internal_energy,
+           cm_electron_pressure, cm_lr_cache, cm_lT_cache, ccmat_thinc_states,
+           ccmat_energy);
 
   // Instantiate device ParArray1D of EOS and Opacity objects, setup PTE list vector
   const int num_eos = eos_host.size();
@@ -872,6 +886,11 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
   params.Add("nummat", nummat);
   params.Add("all_mats", all_mats);
   params.Add("matids", matids);
+  const bool use_general_pte =
+      pin->GetOrAddBoolean(
+          "materials", "use_general_pte", false,
+          "Force the full PTE solver, even if an analytic (ideal gas) solver will do.") ||
+      !all_materials_ideal;
   params.Add("use_general_pte", use_general_pte);
 
   // Isotope data configuration

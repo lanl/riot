@@ -91,8 +91,8 @@ def analyze():
         data = phdf("build/src/" + problem_id + ".out1.final.phdf")
         x, u0 = along_x(data0, "c.c.bulk.internal_energy")
         _, u1 = along_x(data, "c.c.bulk.internal_energy")
-        _, e0 = along_x(data0, "c.c.bulk.total_material_energy")
-        _, e1 = along_x(data, "c.c.bulk.total_material_energy")
+        _, e0 = along_x(data0, "c.c.bulk.total_energy")
+        _, e1 = along_x(data, "c.c.bulk.total_energy")
         heating = ohmic_heating(x, data.Time, ETA, B1)
         err = np.abs(u1 - u0 - heating).max() / heating.max()
         if not err <= max_err:

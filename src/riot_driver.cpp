@@ -29,6 +29,7 @@
 #include <solvers/solver_base.hpp>
 
 // Local Includes
+#include "closure/closure.hpp"
 #include "gravity/gravity.hpp"
 #include "hydro/hydro.hpp"
 #include "ionization/ionization.hpp"
@@ -103,7 +104,6 @@ RiotDriver::RiotDriver(ParameterInput *pin, ApplicationInput *app_in, Mesh *pm)
   if (do_mix) mix_pkg = pm->packages.Get("mix").get();
   if (do_levelsets) lset_pkg = pm->packages.Get("levelsets").get();
   if (do_tn) tn_pkg = pm->packages.Get("TNBurn").get();
-  if (do_lasers) laser_pkg = pm->packages.Get("laser").get();
   if (do_gravity) gravity_pkg = pm->packages.Get("gravity").get();
   if (do_strength) strength_pkg = pm->packages.Get("strength").get();
   if (do_ionization) ion_pkg = pm->packages.Get("ionization").get();
@@ -111,7 +111,6 @@ RiotDriver::RiotDriver(ParameterInput *pin, ApplicationInput *app_in, Mesh *pm)
   plugins.DriverParams(pin, app_in, pm);
 
   sparse_dealloc = riot_pkg->Param<bool>("sparse_dealloc");
-  use_general_pte = (do_hydro) ? mat_pkg->Param<bool>("use_general_pte") : false;
   do_mhd = (do_hydro) ? hydro_pkg->Param<bool>("do_mhd") : false;
   do_explicit_resistivity = riot_pkg->Param<bool>("do_resistivity") &&
                             !pm->packages.Get("resistivity")->Param<bool>("implicit");
@@ -165,8 +164,87 @@ TaskListStatus RiotDriver::Step() {
   }
 
   status = RiotPostStepTasks().Execute();
+  if (do_hydro && Closure::OncePerCycle(pmesh)) {
+    pmesh->packages.Get("closure")->UpdateParam("cycle_dt", integrator->dt);
+  }
 
   return status;
+}
+
+//----------------------------------------------------------------------------------------
+//! \fn  void RiotDriver::SetGlobalTimeStep
+//! \brief Parthenon sets the step dt after remesh and before outputs, and once before the
+//! loop.
+void RiotDriver::SetGlobalTimeStep() {
+  if (do_hydro && Closure::OncePerCycle(pmesh)) ApplyCycleClosureAndEstimateTimestep();
+  EvolutionDriver::SetGlobalTimeStep();
+}
+
+//----------------------------------------------------------------------------------------
+//! \fn  void RiotDriver::ApplyCycleClosureAndEstimateTimestep
+//! \brief The closure of the cycle over the step dt it has not yet closed, then the block
+//! timestep estimates from the closed state.
+void RiotDriver::ApplyCycleClosureAndEstimateTimestep() {
+  using namespace ::parthenon::Update;
+  for (auto const &pmb : pmesh->block_list) {
+    pmb->SetAllowedDt(std::numeric_limits<Real>::max());
+  }
+  auto &closure = pmesh->packages.Get("closure");
+  const Real dt = closure->Param<Real>("cycle_dt");
+  const int num_partitions = pmesh->DefaultNumPartitions();
+  TaskCollection tc;
+  TaskID none(0);
+  auto &reg = tc.AddRegion(num_partitions);
+  for (int i = 0; i < num_partitions; i++) {
+    auto &tl = reg[i];
+    auto &md = pmesh->mesh_data.GetOrAdd("base", i);
+    auto fill = tl.AddTask(none, Multiphysics::FillInteriorDerivedCycle, md.get(), dt);
+    auto set_bc = parthenon::AddBoundaryExchangeTasks(fill, tl, md, pmesh->multilevel);
+    auto derive = tl.AddTask(set_bc, FillDerived<MeshData<Real>>, md.get());
+    tl.AddTask(derive, EstimateTimestep<MeshData<Real>>, md.get());
+  }
+  PARTHENON_REQUIRE_THROWS(tc.Execute() == TaskListStatus::complete,
+                           "The cycle closure failed");
+  closure->UpdateParam("cycle_dt", Real(0.0));
+}
+
+// Called after Parthenon has resolved each package's dudt subset. The field
+// descriptors are common to all stages and partitions, including after remeshing.
+void RiotDriver::SelectStageFields() {
+  const auto &fluxes = riot_pkg->Param<Metadata::FlagCollection>("stage_fluxes");
+
+  // One group preserves Parthenon's field order for the cell_delta sum.
+  auto stage_field = [&](int, const parthenon::VarID &, const Metadata &md) {
+    return parthenon::MetadataUtils::MatchFlags(fluxes, md);
+  };
+  stage_fields.emplace(parthenon::impl::PackDescriptor(
+      pmesh->resolved_packages.get(), std::vector<std::string>{"stage"}, stage_field,
+      {parthenon::PDOpt::WithFluxes}));
+
+  if (!riot_pkg->Param<bool>("stage_sources")) return;
+  namespace ccbulk = cell_variables::cell_averaged::bulk;
+  const auto &fields = *pmesh->resolved_packages;
+  for (const auto &[label, pkg] : pmesh->packages.AllPackagesWithSubMeshData("dudt")) {
+    std::vector<parthenon::Uid_t> ids;
+    for (auto uid : pkg->GetAllMeshDataSubsets().at("dudt").GetUids()) {
+      const auto &id = fields.GetFieldVarID(uid);
+      // Burn uses the bulk field as a temporary deposition rate for its products.
+      // Only the resulting material increments enter the energy update. The bulk
+      // energy is derived from the E_m, so any other bulk energy source would be lost.
+      if (id.base_name == ccbulk::total_energy::name()) {
+        PARTHENON_REQUIRE_THROWS(label == "TNBurn",
+                                 "Package " + label +
+                                     " sources the bulk energy, which is derived from "
+                                     "the material energies; source "
+                                     "c.c.mat.total_material_energy instead");
+        continue;
+      }
+      ids.push_back(uid);
+    }
+    if (!ids.empty()) {
+      stage_sources.emplace_back(pkg.get(), parthenon::MakePackDescriptor(pmesh, ids));
+    }
+  }
 }
 
 //----------------------------------------------------------------------------------------
@@ -177,16 +255,34 @@ TaskCollection RiotDriver::RiotStepTasks() {
   // Return empty TaskCollection if hydro disabled
   if (!(do_hydro)) return tc;
 
-  if (fixed_fluid && do_lasers)
-    return Laser::LaserDepositionTasks(pmesh, integrator->dt);
-  else if (fixed_fluid)
+  // Without hydro, the step is the laser deposit and the material exchange over dt
+  if (fixed_fluid) {
+    if (!do_lasers && (!Closure::RelaxationMode(pmesh) || Closure::OncePerCycle(pmesh)))
+      return tc;
+    const Real dt = integrator->dt;
+    const int num_partitions = pmesh->DefaultNumPartitions();
+    auto &region = tc.AddRegion(num_partitions);
+    for (int i = 0; i < num_partitions; i++) {
+      auto &tl = region[i];
+      auto &md = RiotUtils::GetOrAddPartition(pmesh, container_names::u0, i);
+      TaskID ready(0);
+      if (do_lasers) {
+        ready = tl.AddTask(ready, Laser::UpdateMatEnergy, md.get(), dt);
+      }
+      RiotUtils::AddOperatorSplitFinalizeTasks(tl, ready, md, md, /*relaxation_dt=*/dt);
+    }
     return tc;
+  }
 
   using namespace ::parthenon::Update;
   namespace mdname = container_names;
   TaskID none(0);
   const auto any = parthenon::BoundaryType::any;
   const int num_partitions = pmesh->DefaultNumPartitions();
+  const bool do_plasma_viscosity =
+      do_ionization && ion_pkg->Param<bool>("plasma_viscosity");
+
+  if (!stage_fields) SelectStageFields();
 
   // first deep copy u1 <-- u0
   auto &init_region = tc.AddRegion(num_partitions);
@@ -204,7 +300,6 @@ TaskCollection RiotDriver::RiotStepTasks() {
     const Real gam0 = integrator->gam0[stage - 1];
     const Real gam1 = integrator->gam1[stage - 1];
     const Real dt = integrator->dt;
-    const Real stage_time = tm.time + integrator->c[stage - 1] * dt;
 
     TaskRegion &tr = tc.AddRegion(num_partitions);
     for (int i = 0; i < num_partitions; i++) {
@@ -225,6 +320,12 @@ TaskCollection RiotDriver::RiotStepTasks() {
         hydro_flx = tl.AddTask(thinc_states, Hydro::CalculateFluxes, mu0.get());
       }
 
+      auto strain_rate = none;
+      if (do_strength || do_plasma_viscosity) {
+        strain_rate = tl.AddTask(hydro_flx, Hydro::CalculateStrainRate, mu0.get(),
+                                 do_plasma_viscosity);
+      }
+
       // calculate mix fluxes (before doing flux correction)
       auto mix_flx = none;
       if (do_mix) {
@@ -239,14 +340,24 @@ TaskCollection RiotDriver::RiotStepTasks() {
       }
 
       TaskID plasma_viscosity_flx = none;
-      if (do_ionization) {
+      if (do_plasma_viscosity) {
         plasma_viscosity_flx = tl.AddTask(
-            hydro_flx | mix_flx, Ionization::ComputePlasmaViscousFluxes, mu0.get());
+            strain_rate | mix_flx, Ionization::ComputePlasmaViscousFluxes, mu0.get());
+      }
+
+      // compute ionization sources, if enabled
+      auto ionization_source = none;
+      if (do_ionization) {
+        ionization_source = tl.AddTask(
+            hydro_flx, Ionization::CalculateElectronPDVWork, mu0.get(),
+            RiotUtils::GetOrAddSubsetPartition(pmesh, ion_pkg, "dudt", i).get());
+        // TODO(JMM): Add heat exchange sources
       }
 
       // integrate the face EMFs from the Riemann solve to cell edges (constrained
       // transport); these are the edge fluxes of the face magnetic field
       auto ct_emf = none;
+      auto joule_source = none;
       if (do_mhd) {
         ct_emf = tl.AddTask(hydro_flx, Hydro::CalculateCornerEMF, mu0.get(), dt);
         // add the resistive EMF eta J to the ideal one, and the Poynting flux eta J x B
@@ -254,6 +365,16 @@ TaskCollection RiotDriver::RiotStepTasks() {
         if (do_explicit_resistivity) {
           ct_emf = tl.AddTask(ct_emf | mix_flx | plasma_viscosity_flx,
                               Resistivity::AddResistiveFluxes, mu0.get());
+          auto *dudt = RiotUtils::GetOrAddSubsetPartition(
+                           pmesh, pmesh->packages.Get("resistivity"), "dudt", i)
+                           .get();
+          auto *ion_dudt =
+              do_ionization
+                  ? RiotUtils::GetOrAddSubsetPartition(pmesh, ion_pkg, "dudt", i).get()
+                  : nullptr;
+          joule_source =
+              tl.AddTask(ct_emf | ionization_source, Resistivity::ExplicitCorrection,
+                         mu0.get(), dudt, ion_dudt);
         }
       }
 
@@ -265,7 +386,8 @@ TaskCollection RiotDriver::RiotStepTasks() {
       auto geom_source = none;
       if (curvilinear) {
         geom_source = tl.AddTask(
-            none, Hydro::CalculateGeometricSource, mu0.get(),
+            do_plasma_viscosity ? strain_rate : none, Hydro::CalculateGeometricSource,
+            mu0.get(),
             RiotUtils::GetOrAddSubsetPartition(pmesh, hydro_pkg, "dudt", i).get());
       }
 
@@ -273,7 +395,7 @@ TaskCollection RiotDriver::RiotStepTasks() {
       auto strength_source = none;
       if (do_strength) {
         strength_source = tl.AddTask(
-            hydro_flx | mix_flx, Strength::CalculateStrengthSource, mu0.get(),
+            strain_rate | mix_flx, Strength::CalculateStrengthSource, mu0.get(),
             RiotUtils::GetOrAddSubsetPartition(pmesh, strength_pkg, "dudt", i).get());
       }
 
@@ -306,47 +428,35 @@ TaskCollection RiotDriver::RiotStepTasks() {
             tl.AddTask(tn_source, TNBurn::SharedSources, pmdudt_tn, pmdudt_tn, mu0.get());
       }
 
-      // compute ionization sources, if enabled
-      auto ionization_source = none;
-      if (do_ionization) {
-        ionization_source = tl.AddTask(
-            none, Ionization::CalculateElectronPDVWork, mu0.get(),
-            RiotUtils::GetOrAddSubsetPartition(pmesh, ion_pkg, "dudt", i).get());
-        // TODO(JMM): Add heat exchange sources
-      }
-
       // receive and apply flux corrections
       auto recv_flx = tl.AddTask(start_flx_recv, parthenon::ReceiveFluxCorrections, mu0);
-      // (must not run before this block's own fluxes/EMFs are written)
-      auto set_flx =
-          tl.AddTask(recv_flx | hydro_flx | plasma_viscosity_flx | mix_flx | ct_emf,
-                     parthenon::SetFluxCorrections, mu0);
+      auto set_flx = tl.AddTask(send_flx | recv_flx, parthenon::SetFluxCorrections, mu0);
 
-      // one giant update kernel to rule them all
-      // JMM: UpdateToNextStage sums every source term in dudt_args into the state
-      // (weighted by beta*dt) as part of the update, so we hand it all the individual
-      // source MeshData objects directly rather than pre-accumulating them into a
-      // separate dudt_all object. Build the list generically from every package that
-      // registered a "dudt" SubMeshData subset. The UIDs were cached when the base
-      // driver allocated the subsets before this step; they are identical across
-      // partitions, so the cached value is valid for this partition i.
+      // update
       sparse_update::dudt_vec_t dudt_args;
-      for (auto &[label, pkg] : pmesh->packages.AllPackagesWithSubMeshData("dudt")) {
+      for (const auto &[pkg, fields] : stage_sources) {
         auto *smd = RiotUtils::GetOrAddSubsetPartition(pmesh, pkg, "dudt", i).get();
-        const auto &uids = pkg->GetAllMeshDataSubsets().at("dudt").GetUids();
-        dudt_args.emplace_back(smd, uids);
+        dudt_args.emplace_back(smd, &fields);
       }
-      auto update = tl.AddTask(hydro_flx | mix_flx | set_flx | geom_source |
-                                   strength_source | gravity_source | plugin_sources |
-                                   mix_source | tn_shared_source | ionization_source,
-                               sparse_update::UpdateToNextStage, mu0.get(), mu1.get(),
-                               gam0, gam1, beta * dt, dudt_args);
-
-      // constrained-transport update of the face magnetic field
-      auto update_b = none;
+      auto before_update = set_flx | geom_source | strength_source | gravity_source |
+                           plugin_sources | mix_source | tn_shared_source |
+                           ionization_source | joule_source;
       if (do_mhd) {
-        update_b = tl.AddTask(ct_emf | set_flx, Hydro::UpdateFaceFields, mu0.get(),
-                              mu1.get(), gam0, gam1, beta * dt);
+        before_update = tl.AddTask(before_update, Hydro::UpdateFaceFields, mu0.get(),
+                                   mu1.get(), gam0, gam1, beta * dt);
+      }
+      before_update = Closure::AddExchangeSourceTasks(
+          tl, before_update, mu0.get(), mu1.get(), i, gam0, gam1, beta * dt);
+      auto update =
+          tl.AddTask(before_update, sparse_update::UpdateToNextStage, mu0.get(),
+                     mu1.get(), gam0, gam1, beta * dt, &*stage_fields, dudt_args);
+      // Deposit the burn product energy, which depends on the updated masses
+      auto update_mat = update;
+      if (do_tn) {
+        update_mat =
+            tl.AddTask(update, TNBurn::AddReactionEnergy, mu0.get(),
+                       RiotUtils::GetOrAddSubsetPartition(pmesh, tn_pkg, "dudt", i).get(),
+                       beta * dt);
       }
 
       // Set maximum signal speeds
@@ -359,13 +469,7 @@ TaskCollection RiotDriver::RiotStepTasks() {
       }
 
       // execute radial return for calculations with material strength
-      // NOTE(@jonahm): Previously, we called this after FillInteriorDerived so that the
-      // volume fractions and temperatures associated with PTE at the advanced stage can
-      // inform the strength models. Following plastic work, PTE needed to be called again
-      // after radial return.  We now move the radial return call to right after update.
-      // This implies time-lagged (by 1 RK stage) primitive data, such as cm::rho, but
-      // saves us from having to do an additional PTE solve. It also allows us fuse the
-      // failure model with radial return.
+      // Runs right after update on the advanced partial density, before the closure
       auto radial_return = none;
       if (do_strength) { // && (stage == integrator->nstages)) {
         radial_return = tl.AddTask(update, Strength::RadialReturn, mu0.get());
@@ -382,18 +486,11 @@ TaskCollection RiotDriver::RiotStepTasks() {
                        mu0.get(), IndexDomain::interior);
       }
 
-      // set initial guesses for volume fractions for general PTE
-      auto set_vfrac = none;
-      if (use_general_pte) {
-        // need to get an initial guess for volume fractions
-        set_vfrac = tl.AddTask(update | radial_return | electron_entropy_to_energy,
-                               Hydro::GuessCellVolumeFractions, mu0.get());
-      }
-
-      // set required fields before communication
-      auto int_derived = tl.AddTask(update | update_b | radial_return |
-                                        electron_entropy_to_energy | set_vfrac,
-                                    PreCommFillDerived<MeshData<Real>>, mu0.get());
+      auto ready = update_mat | radial_return | electron_entropy_to_energy;
+      ready = Closure::AddStageTask(tl, ready, mu0.get(),
+                                    Closure::MakeStage(*integrator, stage));
+      auto int_derived =
+          tl.AddTask(ready, Multiphysics::FillInteriorDerived<false>, mu0.get());
 
       // communicate boundaries
       auto set_bc = parthenon::AddBoundaryExchangeTasks(int_derived | max_signal, tl, mu0,
@@ -414,13 +511,16 @@ TaskCollection RiotDriver::RiotPostStepTasks() {
   using namespace ::parthenon::Update;
   TaskCollection tc;
   TaskID none(0);
+  const bool cycle_closure = do_hydro && Closure::OncePerCycle(pmesh);
 
   const int num_partitions = pmesh->DefaultNumPartitions();
   auto &reg = tc.AddRegion(num_partitions);
   for (int i = 0; i < num_partitions; i++) {
     auto &tl = reg[i];
     auto &mu0 = pmesh->mesh_data.GetOrAdd("base", i);
-    auto timestep = tl.AddTask(none, EstimateTimestep<MeshData<Real>>, mu0.get());
+    auto timestep = cycle_closure
+                        ? none
+                        : tl.AddTask(none, EstimateTimestep<MeshData<Real>>, mu0.get());
     auto refine = timestep;
     if (pmesh->adaptive) {
       refine =

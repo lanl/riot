@@ -124,6 +124,7 @@ def make_input():
 
     riot.input(
         "hydro",
+        temp_floor=1.0e-10,
         recon="plm",
         riemann="hllc",
         cfl=0.8,

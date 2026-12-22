@@ -13,6 +13,7 @@
 // This file was made in part with generative AI.
 
 #include "laser.hpp"
+#include "ionization/ionization.hpp"
 #include "riot_utils/riot_utils.hpp"
 #include "variables.hpp"
 
@@ -317,9 +318,12 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
 
   laser->EstimateTimestepMesh = EstimateTimestepMesh;
 
-  laser->RegisterMeshDataSubset("dudt", RiotUtils::MakePackageDudtRequirements(
-                                            {ccbulk::total_material_energy::name(),
-                                             ccbulk::electron_internal_energy::name()}));
+  // The absorbed energy heats the electrons, and the energy deposited at the critical
+  // density heats the ions, shared among the E_m by ion heat capacity.
+  laser->RegisterMeshDataSubset(
+      "dudt", RiotUtils::MakePackageDudtRequirements(
+                  {cell_variables::cell_averaged::mat::total_material_energy::name(),
+                   ccbulk::electron_internal_energy::name()}));
 
   return laser;
 }
@@ -424,22 +428,6 @@ TaskCollection LaserUpdateTasks(Mesh *pm, const Real t0, const Real dt) {
   return tc;
 }
 
-TaskCollection LaserDepositionTasks(Mesh *pm, const Real dt) {
-  TaskID none;
-  const int num_partitions = pm->DefaultNumPartitions();
-  TaskCollection tc;
-  auto &reg = tc.AddRegion(num_partitions);
-  for (int i = 0; i < num_partitions; i++) {
-    auto &tl = reg[i];
-    auto &md_sp = pm->mesh_data.GetOrAdd("base", i);
-    auto md = md_sp.get();
-    auto update_mat_energies = tl.AddTask(none, UpdateMatEnergy, md, dt);
-    // probably don't need to send/recv _everything_
-    RiotUtils::AddOperatorSplitFinalizeTasks(tl, update_mat_energies, md_sp, md_sp);
-  }
-  return tc;
-}
-
 TaskStatus SetElectrons(MeshData<Real> *md) {
   auto node_interp_order =
       md->GetMeshPointer()->packages.Get("laser")->Param<int>("node_interp_order");
@@ -455,9 +443,7 @@ TaskStatus SetElectrons(MeshData<Real> *md) {
 TaskStatus UpdateMatEnergy(MeshData<Real> *md, const Real dt) {
   namespace ccbulk = cell_variables::cell_averaged::bulk;
   using TE = parthenon::TopologicalElement;
-  auto pm = md->GetMeshPointer();
-  auto v = riot::MakePack<ccbulk::total_material_energy, ccbulk::electron_internal_energy,
-                          ccbulk::laser_deposition>(md);
+  auto v = riot::MakePack<ccbulk::electron_internal_energy, ccbulk::laser_deposition>(md);
   if (v.GetNBlocks() == 0) return TaskStatus::complete;
 
   using lt = RiotUtils::LoopType<>;
@@ -467,13 +453,8 @@ TaskStatus UpdateMatEnergy(MeshData<Real> *md, const Real dt) {
       idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
         auto ue =
             RiotLoop::make_var_view(idx_range, v, ccbulk::electron_internal_energy());
-        auto Etot =
-            RiotLoop::make_var_view(idx_range, v, ccbulk::total_material_energy());
         auto laser_de = RiotLoop::make_var_view(idx_range, v, ccbulk::laser_deposition());
-        RiotLoop::inner(idx_range, [&](auto kji) {
-          ue(kji) += dt * laser_de(kji);
-          Etot(kji) += dt * laser_de(kji);
-        });
+        RiotLoop::inner(idx_range, [&](auto kji) { ue(kji) += dt * laser_de(kji); });
       });
 
   return TaskStatus::complete;
@@ -508,6 +489,23 @@ TaskStatus InitializeLaserSweep(MeshData<Real> *md, MeshData<Real> *md_dudt,
 
   auto v = riot::MakePack<ne_t, nen_t>(md);
 
+  // The sweep accumulates into the dudt E_m
+  namespace ccmat = cell_variables::cell_averaged::mat;
+  auto vd = riot::MakePack<ccmat::total_material_energy>(md_dudt);
+  if (vd.GetNBlocks() > 0) {
+    const IndexRange ib = md->GetBoundsI(IndexDomain::interior);
+    const IndexRange jb = md->GetBoundsJ(IndexDomain::interior);
+    const IndexRange kb = md->GetBoundsK(IndexDomain::interior);
+    parthenon::par_for(
+        DEFAULT_LOOP_PATTERN, PARTHENON_AUTO_LABEL, DevExecSpace(), 0,
+        vd.GetNBlocks() - 1, kb.s, kb.e, jb.s, jb.e, ib.s, ib.e,
+        KOKKOS_LAMBDA(const int b, const int k, const int j, const int i) {
+          for (int m = 0; m < vd.GetSize(b, ccmat::total_material_energy()); m++) {
+            vd(b, ccmat::total_material_energy(m), k, j, i) = 0.0;
+          }
+        });
+  }
+
   for (int b = 0; b < md->NumBlocks(); b++) {
     auto &mbd = md->GetBlockData(b);
     auto &mbd_dudt = md_dudt->GetBlockData(b);
@@ -516,7 +514,6 @@ TaskStatus InitializeLaserSweep(MeshData<Real> *md, MeshData<Real> *md_dudt,
     const IndexRange &ib = pmb->cellbounds.GetBoundsI(IndexDomain::interior);
     const IndexRange &jb = pmb->cellbounds.GetBoundsJ(IndexDomain::interior);
     const IndexRange &kb = pmb->cellbounds.GetBoundsK(IndexDomain::interior);
-    auto ldep_tot = mbd_dudt->Get(ccbulk::total_material_energy::name()).data;
     auto ldep_ue = mbd_dudt->Get(ccbulk::electron_internal_energy::name()).data;
 
     auto edens = mbd->Get(ccbulk::laser_energy_density::name()).data;
@@ -525,7 +522,6 @@ TaskStatus InitializeLaserSweep(MeshData<Real> *md, MeshData<Real> *md_dudt,
     parthenon::par_for(
         DEFAULT_LOOP_PATTERN, PARTHENON_AUTO_LABEL, DevExecSpace(), kb.s, kb.e, jb.s,
         jb.e, ib.s, ib.e, KOKKOS_LAMBDA(const int k, const int j, const int i) {
-          ldep_tot(k, j, i) = 0.0;
           ldep_ue(k, j, i) = 0.0;
           edens(k, j, i) = 0.0;
           ldep_src(k, j, i) = 0.0;
@@ -686,6 +682,8 @@ TaskStatus Update(MeshData<Real> *md, MeshData<Real> *md_dudt, const Real t0,
                   const Real dt) {
   namespace PL = particles::laser;
   namespace ccbulk = cell_variables::cell_averaged::bulk;
+  namespace ccmat = cell_variables::cell_averaged::mat;
+  namespace cm = cell_variables::material_averaged;
   using ne_t = ccbulk::electron_number_density;
   using nen_t = node_variables::electron_number_density;
   // using nen_d_t = node_variables::grad_ne;
@@ -701,11 +699,11 @@ TaskStatus Update(MeshData<Real> *md, MeshData<Real> *md_dudt, const Real t0,
   auto resolved_pkgs = pm->resolved_packages.get();
   auto v =
       riot::MakePack<ne_t, nen_t, ccbulk::electron_temperature, ccbulk::ionization_zbar,
-                     ccbulk::laser_energy_density, ccbulk::total_material_energy,
-                     ccbulk::laser_deposition, ccbulk::laser_tau_max>(md);
+                     ccbulk::laser_energy_density, ccbulk::laser_deposition,
+                     ccbulk::laser_tau_max, ccmat::rho, cm::specific_heat>(md);
 
   auto dudt =
-      riot::MakePack<ccbulk::total_material_energy, ccbulk::electron_internal_energy>(
+      riot::MakePack<ccmat::total_material_energy, ccbulk::electron_internal_energy>(
           md_dudt);
 
   static auto desc_ps =
@@ -748,9 +746,14 @@ TaskStatus Update(MeshData<Real> *md, MeshData<Real> *md_dudt, const Real t0,
 
           // just deposit energy if ne > ne_crit and move on
           if (ci.ne() >= ncrit) {
-            Kokkos::atomic_add(
-                &dudt(b, ccbulk::total_material_energy(), ci.k, ci.j, ci.i),
-                enable_laser_deposition * p.energy / (ci.volume() * dt));
+            std::array<Real, RiotLimits::MAX_MATERIALS> wi;
+            Ionization::IonShares(v, b, ci.k, ci.j, ci.i, wi);
+            const Real rate = enable_laser_deposition * p.energy / (ci.volume() * dt);
+            for (int m = 0; m < v.GetSize(b, ccmat::rho()); m++) {
+              Kokkos::atomic_add(
+                  &dudt(b, ccmat::total_material_energy(m), ci.k, ci.j, ci.i),
+                  wi[m] * rate);
+            }
             p.energy = 0.0;
             swarm_d.MarkParticleForRemoval(n);
             break;
@@ -775,8 +778,6 @@ TaskStatus Update(MeshData<Real> *md, MeshData<Real> *md_dudt, const Real t0,
           Real delta_energy = enable_laser_deposition * p.energy *
                               (tau < 1.e-10 ? tau : (1.0 - std::exp(-tau)));
           p.energy -= delta_energy;
-          Kokkos::atomic_add(&dudt(b, ccbulk::total_material_energy(), ci.k, ci.j, ci.i),
-                             delta_energy / (ci.volume() * dt));
           Kokkos::atomic_add(
               &dudt(b, ccbulk::electron_internal_energy(), ci.k, ci.j, ci.i),
               delta_energy / (ci.volume() * dt));

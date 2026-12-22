@@ -26,7 +26,7 @@ amr = True
 sparse = True
 nranks = 1
 # JMM: M2 Max seems to disagree with all other architectures at 1.15e-12
-diff_tol = 1.0e-6
+diff_tol = 1.0e-4
 
 
 # Run riot

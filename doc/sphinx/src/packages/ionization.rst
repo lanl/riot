@@ -54,7 +54,7 @@ Alternatively the package can instead advance a conserved electron *entropy* den
 
      \frac{\partial s_e}{\partial t} + \nabla\!\cdot\!\left(s_e\vec{v}\right) = 0 ,
 
-converting between :math:`s_e` and :math:`u_e` as needed. The choice is controlled by ``advect_electron_entropy``.
+converting between :math:`s_e` and :math:`u_e` as needed. The choice is controlled by ``advect_electron_entropy``. The material energies exclude the electrons, so the materials give up the change of :math:`u_e` that the entropy sets beyond its flux update, in proportion to their mass, so that the total energy is conserved. Joule heating adds the matching entropy :math:`\Gamma_e\rho^{1-\gamma_e}\,\delta u_e` at fixed density. The laser and thermonuclear burn do not yet support entropy advection.
 
 Electron–Ion Energy Exchange
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -66,7 +66,7 @@ When ``electron_ion_coupling`` is enabled, the (bulk) electron and ion temperatu
      \rho c_{v,i}\,\frac{\partial T_i}{\partial t} &= \frac{T_e - T_i}{\tau_{ei}}, \\
      \rho c_{v,e}\,\frac{\partial T_e}{\partial t} &= \frac{T_i - T_e}{\tau_{ei}} ,
 
-integrated with a first-order exponential (analytic) update so the equilibrium :math:`T_e = T_i` is recovered stably for any step size. In a mixed cell the heat capacities :math:`\rho c_{v,i}`, :math:`\rho c_{v,e}` and the coupling rate are formed as volume-fraction-weighted sums over the per-material contributions (evaluated at :math:`T_e`, :math:`T_i` and each material’s :math:`\rho_m`, :math:`\bar{Z}_m`), so a single bulk relaxation represents the whole cell. The coupling time may be a user-supplied constant (``tau_ei``) or the Landau–Spitzer form (Blancard et al., *High Energy Density Phys.* **9**, 247, 2013),
+integrated with a first-order exponential (analytic) update so the equilibrium :math:`T_e = T_i` is recovered stably for any step size. In a mixed cell the heat capacities :math:`\rho c_{v,i}`, :math:`\rho c_{v,e}` and the coupling rate are formed as volume-fraction-weighted sums over the per-material contributions (evaluated at :math:`T_e`, :math:`T_i` and each material’s :math:`\rho_m`, :math:`\bar{Z}_m`), so a single bulk relaxation represents the whole cell. The electron energy then takes its EOS value at the new :math:`T_e`, so it stays within the EOS, and the material energies give up its change in proportion to their ion heat capacities. The coupling time may be a user-supplied constant (``tau_ei``) or the Landau–Spitzer form (Blancard et al., *High Energy Density Phys.* **9**, 247, 2013),
 
 .. math::
 

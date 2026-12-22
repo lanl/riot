@@ -26,6 +26,9 @@ mout_thr = 0.16
 min_thr = 0.84
 mtot_thr = 0.97
 
+# (name, closure overrides)
+CASES = [("pte", []), ("frozen_thermal", ["closure/thermal=frozen"])]
+
 
 # Run riot
 def run(**kwargs):
@@ -38,8 +41,8 @@ def run(**kwargs):
         "parthenon/time/nlim=2000",
         "parthenon/time/integrator=rk2",
         "parthenon/time/ncycle_out=50",
-        "parthenon/mesh/nx1=40",
-        "parthenon/mesh/nx2=40",
+        "parthenon/mesh/nx1=48",
+        "parthenon/mesh/nx2=48",
         "parthenon/mesh/nx3=1",
         "parthenon/meshblock/nx1=8",
         "parthenon/meshblock/nx2=8",
@@ -47,12 +50,22 @@ def run(**kwargs):
         "hydro/recon=ppm4",
         "parthenon/output1/dt=1.0",
     ]
-    riot.mpirun(1, "strength/be_shell.rin", arguments)
+    for name, closure in CASES:
+        logger.debug("Running " + name)
+        job = ["parthenon/job/problem_id=be_shell_" + name]
+        riot.mpirun(1, "strength/be_shell.rin", arguments + job + closure)
 
 
 # Analyze outputs
 def analyze():
     logger.debug("Analyzing test " + __name__)
+    analyze_status = True
+    for name, _ in CASES:
+        analyze_status &= analyze_case(name)
+    return analyze_status
+
+
+def analyze_case(name):
     analyze_status = True
     # Analytic solution
     rho0 = 1.845
@@ -60,7 +73,7 @@ def analyze():
     rout = 7.81
     mass_analytic = rho0 * np.pi * (rout * rout - rin * rin)
     # Sum mass inside analytic shell
-    be_data = phdf("build/src/be_shell.out1.final.phdf")
+    be_data = phdf("build/src/be_shell_" + name + ".out1.final.phdf")
     be_rho = be_data.Get("c.c.bulk.rho", False, False)[:, 0, :, :]
     inside = 0.0
     outside = 0.0
@@ -86,19 +99,19 @@ def analyze():
     frac_mass_inside = inside / total_mass
     if frac_mass_outside > mout_thr:
         logger.warning(
-            "Fractional mass outside shell too large "
+            name + ": Fractional mass outside shell too large "
             "frac_mass: {0:g} threshold: {1:g}".format(frac_mass_outside, mout_thr)
         )
         analyze_status = False
     if frac_mass_inside < min_thr:
         logger.warning(
-            "Fractional mass inside shell too small "
+            name + ": Fractional mass inside shell too small "
             "frac_mass: {0:g} threshold: {1:g}".format(frac_mass_inside, min_thr)
         )
         analyze_status = False
     if total_mass / mass_analytic < mtot_thr:
         logger.warning(
-            "Total mass inconsistent with initial condition "
+            name + ": Total mass inconsistent with initial condition "
             "mtot/mtot_analytic: {0:g} threshold: {1:g}".format(
                 total_mass / mass_analytic, mtot_thr
             )

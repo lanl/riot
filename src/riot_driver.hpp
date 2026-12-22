@@ -15,6 +15,11 @@
 // This file was made in part with generative AI.
 
 #include <memory>
+#include <optional>
+#include <utility>
+#include <vector>
+
+#include <pack/sparse_pack/sparse_pack.hpp>
 
 #include <parthenon/driver.hpp>
 using namespace parthenon::driver::prelude;
@@ -37,15 +42,22 @@ class RiotDriver : public EvolutionDriver {
   void RiotStepInit();
   TaskCollection RiotStepTasks();
   TaskCollection RiotPostStepTasks();
-  virtual TaskListStatus Step();
+  TaskListStatus Step() override;
+  void SetGlobalTimeStep() override;
+  void ApplyCycleClosureAndEstimateTimestep();
   void ReportBlockHistogram();
-  void OutputDownstreamCycleDiagnostics();
+  void OutputDownstreamCycleDiagnostics() override;
   void ReportMemUsage();
   static Packages_t ProcessPackages(std::unique_ptr<ParameterInput> &pin);
   static std::vector<TaskCollectionFnPtr> OperatorSplitTasks;
   static void RegisterPgens();
 
  private:
+  using FieldDescriptor = parthenon::SparsePack<>::Descriptor;
+  std::optional<FieldDescriptor> stage_fields;
+  std::vector<std::pair<StateDescriptor *, FieldDescriptor>> stage_sources;
+  void SelectStageFields();
+
   IntegratorPtr_t integrator;
   Real dt_init, dt_init_fact;
   TaskStatus SetBlockCosts(MeshData<Real> *md);
@@ -54,10 +66,10 @@ class RiotDriver : public EvolutionDriver {
   std::vector<uint64_t> max_rss;
   // raw pointers so that Kokkos::Views in Params get freed before Kokkos::Finalize()
   StateDescriptor *riot_pkg, *hydro_pkg, *mix_pkg, *tn_pkg, *mat_pkg, *lset_pkg,
-      *gravity_pkg, *strength_pkg, *ion_pkg, *laser_pkg;
+      *gravity_pkg, *strength_pkg, *ion_pkg;
   bool do_hydro, do_thinc, do_strength, do_mix, do_tn, do_levelsets, do_gravity,
       do_multigroup_diffusion, do_ionization, do_lasers, curvilinear;
-  bool fixed_fluid, use_general_pte, sparse_dealloc, do_mhd, do_explicit_resistivity;
+  bool fixed_fluid, sparse_dealloc, do_mhd, do_explicit_resistivity;
   riot_plugins::Plugins plugins;
 
   uint64_t GetMaxRss();

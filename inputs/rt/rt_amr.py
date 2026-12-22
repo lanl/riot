@@ -40,7 +40,7 @@ def make_input():
             "c.c.mat.rho",
             "c.c.mat.volume_fraction",
             "c.c.bulk.velocity",
-            "c.c.bulk.total_material_energy",
+            "c.c.bulk.total_energy",
             "c.c.bulk.rho",
             "c.c.bulk.pressure",
             "c.c.bulk.bulk_modulus",
@@ -49,7 +49,7 @@ def make_input():
             "c.m.rho",
             "bnd_flux::c.c.bulk.momentum",
             "bnd_flux::c.c.mat.rho",
-            "bnd_flux::c.c.bulk.total_material_energy",
+            "bnd_flux::c.c.bulk.total_energy",
         ],
         ghost_zones=True,
         file_type="hdf5",
@@ -135,6 +135,7 @@ def make_input():
 
     riot.input(
         "hydro",
+        temp_floor=1.0e-10,
         recon="plm",
         cfl=0.25,
         riemann="hllc",

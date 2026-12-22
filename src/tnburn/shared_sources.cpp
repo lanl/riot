@@ -72,7 +72,7 @@ parthenon::TaskStatus SharedSources(MeshData<Real> *sourcein, MeshData<Real> *so
   // Pack up the "known" quantities from all of the kinds of data blocks
   auto v_s_in = riot::MakePack<ccmat::rho>(sourcein);
   auto v_s_out =
-      riot::MakePack<ccbulk::momentum, ccbulk::total_material_energy>(sourceout);
+      riot::MakePack<ccbulk::momentum, ccmat::total_material_energy>(sourceout);
   auto v_state = riot::MakePack<ccmat::rho, ccbulk::velocity>(state);
 
   const int nblocks = state->NumBlocks();
@@ -87,16 +87,17 @@ parthenon::TaskStatus SharedSources(MeshData<Real> *sourcein, MeshData<Real> *so
         const int nanon = v_anon_state.GetUpperBound(b) + 1;
 
         // First the "known" quantities
-        // Momentum and KE
+        // Momentum, and the kinetic energy of each material's mass source
         auto pv_out = RiotLoop::make_pack_view(idx_range, v_s_out);
         auto pv_vel = RiotLoop::make_pack_view(idx_range, v_state);
         for (int m = 0; m < nummat; m++) {
           auto rho = RiotLoop::make_var_view(idx_range, v_s_in, ccmat::rho(m));
+          auto energy = RiotLoop::make_var_view(idx_range, v_s_out,
+                                                ccmat::total_material_energy(m));
           for (int d = 0; d < numvel; d++) {
             RiotLoop::inner(idx_range, [&](const auto kji) {
               const Real vel = pv_vel(ccbulk::velocity(d), kji);
-              pv_out(ccbulk::total_material_energy(), kji) +=
-                  0.5 * rho(kji) * vel * vel;                     // Energy
+              energy(kji) += 0.5 * rho(kji) * vel * vel;          // Energy
               pv_out(ccbulk::momentum(d), kji) += rho(kji) * vel; // Momentum
             });
             idx_range.TeamBarrier();

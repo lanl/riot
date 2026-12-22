@@ -20,10 +20,10 @@
 // Riot includes
 #include <array>
 
-#include "eos_riot.hpp"
+#include "closure/pte_closure.hpp"
 #include "ionization/ionization.hpp"
 #include "materials/materials.hpp"
-#include "pte_closure.hpp"
+#include "microphysics/eos_riot.hpp"
 #include "riot_utils/riot_loops.hpp"
 #include "variables.hpp"
 
@@ -33,7 +33,7 @@ using namespace RiotEOS;
 //----------------------------------------------------------------------------------------
 //! \fn  Closure::ApplyIdealGasClosure
 //! \brief
-void Closure::ApplyIdealGasClosure(MeshData<Real> *md, IndexDomain domain) {
+void Closure::ApplyIdealGasClosure(MeshData<Real> *md) {
   using parthenon::ParArray1D;
   using singularity::IdealGas;
   namespace ccbulk = cell_variables::cell_averaged::bulk;
@@ -56,22 +56,17 @@ void Closure::ApplyIdealGasClosure(MeshData<Real> *md, IndexDomain domain) {
   const Real &vfrac_thr = hydro->Param<Real>("vol_frac_thresh");
 
   // Packing and indexing
-  auto v =
-      riot::MakePack<ccmat::rho, ccmat::internal_energy, ccmat::volume_fraction,
-                     cm::ionization_zbar, ccbulk::internal_energy, ccbulk::rho,
-                     ccbulk::pressure, ccbulk::temperature, cm::lr_cache, cm::lT_cache>(
-          md, matlist);
+  auto v = riot::MakePack<ccmat::rho, ccmat::internal_energy, ccmat::volume_fraction,
+                          cm::ionization_zbar, cm::temperature, cm::pressure,
+                          ccbulk::internal_energy, ccbulk::rho, ccbulk::pressure,
+                          ccbulk::temperature, cm::lr_cache, cm::lT_cache>(md, matlist);
   const int nblocks = v.GetNBlocks();
   if (nblocks == 0) return;
 
-  // Reference temperature and density for calling the EOSs
-  const Real rho0 = 1.0;
-  const Real T0 = 300.0;
-
   // Execute Ideal PTE Solve
   using lt = RiotUtils::LoopType<>;
-  auto idx_space =
-      lt::GetIndexSpace(domain, 0, nblocks, md, parthenon::TopologicalElement::CC);
+  auto idx_space = lt::GetIndexSpace(IndexDomain::interior, 0, nblocks, md,
+                                     parthenon::TopologicalElement::CC);
   idx_space.template AddPerPointScratch<Real>(2);
   RiotLoop::outer(
       idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
@@ -93,13 +88,9 @@ void Closure::ApplyIdealGasClosure(MeshData<Real> *md, IndexDomain domain) {
           auto eos_loop = [&](const auto &eos) {
             RiotLoop::inner(idx_range, [&](const auto kji) {
               RiotEOS::LambdaIndexerSingle pl(pv_m, kji);
-              const Real cv = eos.SpecificHeatFromDensityTemperature(rho0, T0, pl);
-              const Real bmod0 = eos.BulkModulusFromDensityTemperature(rho0, T0, pl);
-              const Real p0 = eos.PressureFromDensityTemperature(rho0, T0, pl);
-              const Real gamma = bmod0 / p0;
-              const Real gm1_cv = (gamma - 1.0) * cv;
-              rho_cv_sum(kji) += cv * pv_m(ccmat::rho(), kji);
-              rho_gm1_cv_sum(kji) += gm1_cv * pv_m(ccmat::rho(), kji);
+              const auto coeff = closure_impl::GetIdealGasCoefficients(eos, pl);
+              rho_cv_sum(kji) += coeff.cv * pv_m(ccmat::rho(), kji);
+              rho_gm1_cv_sum(kji) += coeff.gm1_cv * pv_m(ccmat::rho(), kji);
             });
           };
           eos_mat.EvaluateDevice(eos_loop);
@@ -127,23 +118,22 @@ void Closure::ApplyIdealGasClosure(MeshData<Real> *md, IndexDomain domain) {
           auto eos_loop = [&](const auto &eos) {
             RiotLoop::inner(idx_range, [&](const auto kji) {
               RiotEOS::LambdaIndexerSingle pl(pv_m, kji);
-              const Real cv = eos.SpecificHeatFromDensityTemperature(rho0, T0, pl);
-              const Real bmod = eos.BulkModulusFromDensityTemperature(rho0, T0, pl);
-              const Real p0 = eos.PressureFromDensityTemperature(rho0, T0, pl);
-              const Real gamma = bmod / p0;
-              const Real gm1_cv = (gamma - 1.0) * cv;
+              const auto coeff = closure_impl::GetIdealGasCoefficients(eos, pl);
 
               // Compute PTE volume fractions
               pv_m(ccmat::volume_fraction(), kji) =
-                  pv_m(ccmat::rho(), kji) * gm1_cv * rho_gm1_cv_sum(kji);
+                  pv_m(ccmat::rho(), kji) * coeff.gm1_cv * rho_gm1_cv_sum(kji);
 
-              // Apply masks
+              // Apply masks, and give every allocated material the PTE temperature and
+              // (ion) pressure
               const Real mthr_mask =
                   (pv_m(ccmat::rho(), kji) > mfrac_thr * pv(ccbulk::rho(), kji));
               const Real vthr_mask = (pv_m(ccmat::volume_fraction(), kji) > vfrac_thr);
               const Real mask = mthr_mask * vthr_mask;
               pv_m(ccmat::rho(), kji) *= mask;
               pv_m(ccmat::volume_fraction(), kji) *= mask;
+              pv_m(cm::temperature(), kji) = pv(ccbulk::temperature(), kji);
+              pv_m(cm::pressure(), kji) = pv(ccbulk::pressure(), kji);
             });
           };
           eos_mat.EvaluateDevice(eos_loop);

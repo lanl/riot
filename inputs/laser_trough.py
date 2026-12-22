@@ -105,7 +105,7 @@ def make_input():
 
     riot.input("physics", hydro=True, lasers=True, ionization=True)
 
-    riot.input("hydro", recon="plm", cfl=0.8)
+    riot.input("hydro", recon="plm", cfl=0.8, temp_floor=1.0e-10)
 
     riot.input("laser", enable_deposition=False)
 

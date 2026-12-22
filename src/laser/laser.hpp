@@ -521,7 +521,6 @@ TaskStatus SetElectronsImpl(MeshData<Real> *md) {
 
 std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin);
 TaskCollection LaserUpdateTasks(Mesh *pmesh, const Real t0, const Real dt);
-TaskCollection LaserDepositionTasks(Mesh *pm, const Real dt);
 TaskStatus InitializeLaserSweep(MeshData<Real> *md, MeshData<Real> *md_dudt,
                                 const Real t0, const Real dt);
 TaskStatus Update(MeshData<Real> *md, MeshData<Real> *md_dudt, const Real t0,

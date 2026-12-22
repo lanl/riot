@@ -43,6 +43,13 @@ env["PYTHONPATH"] = os.pathsep.join(searchpaths)
 # string, lazy evaluation gives us the second argument.
 mpicommand = os.environ.get("RIOT_MPI_COMMAND") or "mpiexec"
 
+# Terse stdout for the test logs, overriding the decks and test arguments
+quiet_arguments = [
+    "parthenon/time/ncycle_out=1000",
+    "radiation_transport/jacobi/verbose=0",
+    "radiation_transport/explicit/verbose=0",
+]
+
 
 # Function for compiling Riot
 def make(cmake_args, make_nproc):
@@ -109,7 +116,7 @@ def run(input_filename, arguments):
         input_filename_full = "../../" + riot_rel_path + "inputs/" + input_filename
         run_command = ["./riot", "-i", input_filename_full]
         try:
-            cmd = run_command + arguments
+            cmd = run_command + arguments + quiet_arguments
             logging.getLogger("riot.run").debug("Executing: " + " ".join(cmd))
             subprocess.check_call(cmd, stdout=out_log, env=env)
         except subprocess.CalledProcessError as err:
@@ -140,7 +147,7 @@ def mpirun(nproc, input_filename, arguments):
             input_filename_full,
         ]
         try:
-            cmd = run_command + arguments
+            cmd = run_command + arguments + quiet_arguments
             logging.getLogger("riot.run").debug("Executing: " + " ".join(cmd))
             subprocess.check_call(cmd, stdout=out_log, env=env)
         except subprocess.CalledProcessError as err:

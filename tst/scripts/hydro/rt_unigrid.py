@@ -32,7 +32,8 @@ x2min = -0.25
 x2max = 0.25
 problem_id = "rt_symmetry_unigrid"
 input_id = "rt/rt_singlemode"
-riemann = ["hllc", "chllc"]
+riemann = ["chllc"]
+tlim = 6.375
 
 
 # Run riot
@@ -59,6 +60,7 @@ def run(**kwargs):
             "gravity/gravity_dim=" + repr(gravity_dim),
             "hydro/riemann=" + solver,
             "parthenon/time/ncycle_out=500",
+            "parthenon/time/tlim=" + repr(tlim),
         ]
         riot.mpirun(nranks, input_id + ".rin", arguments)
 

@@ -39,7 +39,7 @@ void ProblemGenerator(MeshBlock *pmb, ParameterInput *pin) {
 
   static auto desc =
       MakePackDescriptor<ccmat::rho, ccmat::volume_fraction, ccmat::internal_energy,
-                         ccbulk::total_material_energy, ccbulk::momentum>(
+                         ccmat::total_material_energy, ccbulk::momentum>(
           (pmb->resolved_packages).get());
   auto v = desc.GetPack(rc.get());
 
@@ -91,7 +91,7 @@ void ProblemGenerator(MeshBlock *pmb, ParameterInput *pin) {
         Real ekin = 0.5 * rho * vy * vy;
 
         // total material energy
-        v(0, ccbulk::total_material_energy(), k, j, i) = u + ekin;
+        v(0, ccmat::total_material_energy(0), k, j, i) = u + ekin;
       });
 
   return;

@@ -20,9 +20,14 @@
 #include <kokkos_abstraction.hpp>
 
 // Riot incldues
+#include "closure/closure.hpp"
+#include "closure/deposit.hpp"
+#include "ionization/ionization.hpp"
 #include "materials/materials.hpp"
+#include "microphysics/eos_riot.hpp"
 #include "ratelib/read_isotope_data.hpp"
 #include "riot_utils/riot_loops.hpp"
+#include "riot_utils/riot_utils.hpp"
 #include "tnburn.hpp"
 #include "variables.hpp"
 
@@ -330,15 +335,17 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin,
   }
   params.Add(parthenon::hist_param_key, hst_vars);
 
-  // Source term dU/dt variables: all independent, non-operator-split fields.
+  // The reaction source also needs a bulk energy accumulator when Hydro derives E.
+  namespace ccbulk = cell_variables::cell_averaged::bulk;
   // Use GetOrAddFlag: this package may initialize before the OperatorSplit user
   // flag is registered elsewhere. The subset is resolved later (at step time), so
   // the flag only needs to exist here, not yet be set on any variables.
   using FC_t = Metadata::FlagCollection;
   auto op_split = Metadata::GetOrAddFlag(riot::metadata::OperatorSplit);
-  tnburn->RegisterMeshDataSubset(
-      "dudt", RiotUtils::MakePackageDudtRequirements({}, FC_t({Metadata::Independent}) -
-                                                             FC_t({op_split})));
+  tnburn->RegisterMeshDataSubset("dudt",
+                                 RiotUtils::MakePackageDudtRequirements(
+                                     {ccbulk::total_energy::name()},
+                                     FC_t({Metadata::Independent}) - FC_t({op_split})));
 
   return tnburn;
 }
@@ -359,7 +366,6 @@ TaskStatus CalculateTNBurnSource(MeshData<Real> *state, MeshData<Real> *src,
 
   if (state->NumBlocks() == 0) return TaskStatus::complete;
   auto pmb = state->GetBlockData(0)->GetBlockPointer();
-  auto pm = state->GetParentPointer();
   const int nblocks = state->NumBlocks();
   auto const &hydro = pmb->packages.Get("hydro");
   auto const &tnburn = pmb->packages.Get("TNBurn");
@@ -384,17 +390,20 @@ TaskStatus CalculateTNBurnSource(MeshData<Real> *state, MeshData<Real> *src,
   auto product_masses_per_mat_reaction =
       tnburn->Param<ParArray3D<Real>>("product_masses_per_mat_reaction");
   auto num_iso_per_mat = materials->Param<ParArray1D<int>>("num_iso_per_mat");
+  // With ionization the product energy heats the cell's electrons (doc sec:tn)
+  const bool electrons = pmb->packages.Get("riot")->Param<bool>("do_ionization");
 
   // RHS variables; the inputs.  The reaction rates do not depend on much!
   auto v = riot::MakePack<ccbulk::temperature, ccmat::iso, ccmat::volume_fraction,
-                          ccmat::rho, cm::phase_fraction>(state);
+                          ccmat::rho, cm::phase_fraction, cm::temperature>(state);
   // All variables in this package's source subset (zeroed before accumulating)
   static auto desc_src_all = riot::MakePackDescriptor(
       std::vector<parthenon::MetadataFlag>{Metadata::Independent}, src);
   auto dv_all = riot::GetPack(desc_src_all, src);
   // Variables for which this package produces source terms
-  auto dv = riot::MakePack<ccbulk::total_material_energy, ccmat::iso,
-                           ccmat::tn_reaction_density, ccmat::rho>(src);
+  auto dv = riot::MakePack<ccbulk::total_energy, ccmat::iso, ccmat::tn_reaction_density,
+                           ccmat::rho, ccmat::total_material_energy,
+                           ccbulk::electron_internal_energy>(src);
 
   using lt = RiotUtils::LoopType<>;
   auto idx_space = lt::GetIndexSpace(IndexDomain::interior, 0, nblocks, state,
@@ -412,6 +421,12 @@ TaskStatus CalculateTNBurnSource(MeshData<Real> *state, MeshData<Real> *src,
           auto var = RiotLoop::make_var_view(idx_range, dv_all, r);
           RiotLoop::inner(idx_range, [&](const auto kji) { var(kji) = 0.0; });
         }
+
+        // The product energy, which AddReactionEnergy deposits into E_m after
+        // the mass update. The reactant losses go to the E_m of the reacting material.
+        auto int_eng = RiotLoop::make_var_view(idx_range, dv, ccbulk::total_energy());
+        RiotLoop::inner(idx_range, [&](const auto kji) { int_eng(kji) = 0.0; });
+        idx_range.TeamBarrier();
 
         // Loop over all entries in ccmat::rho
         int offset_tnr = 0;
@@ -434,13 +449,18 @@ TaskStatus CalculateTNBurnSource(MeshData<Real> *state, MeshData<Real> *src,
                 RiotLoop::make_var_view(idx_range, v, cm::phase_fraction(m));
             auto vfrac = RiotLoop::make_var_view(idx_range, v, ccmat::volume_fraction(m));
             auto temp = RiotLoop::make_var_view(idx_range, v, ccbulk::temperature());
+            auto temp_m = RiotLoop::make_var_view(idx_range, v, cm::temperature(m));
             const auto &rd = reaction_data(reaction_list_per_mat(globalmatid, r));
 
             // Now we're ready to get the rate
             // First take the logarithm of the temperature
             // Maybe this should be a fastlog?
-            RiotLoop::inner(idx_range,
-                            [&](const auto kji) { logt(kji) = std::log(temp(kji)); });
+            // An absent material does not burn (the rate below is zero); its log T is
+            // that of the cell only to keep it finite
+            RiotLoop::inner(idx_range, [&](const auto kji) {
+              logt(kji) =
+                  std::log(vfrac(kji) > vol_frac_thresh ? temp_m(kji) : temp(kji));
+            });
             idx_range.TeamBarrier();
 
             // Second, get sigmavbar from the table (function of temperature)
@@ -459,13 +479,13 @@ TaskStatus CalculateTNBurnSource(MeshData<Real> *state, MeshData<Real> *src,
             idx_range.TeamBarrier();
 
             // With the rate, we can now calculate the source terms
-            auto int_eng =
-                RiotLoop::make_var_view(idx_range, dv, ccbulk::total_material_energy());
             auto dreactant1 =
                 RiotLoop::make_var_view(idx_range, dv, ccmat::iso(offset_iso + r_id_1));
             auto dreactant2 =
                 RiotLoop::make_var_view(idx_range, dv, ccmat::iso(offset_iso + r_id_2));
             auto drho = RiotLoop::make_var_view(idx_range, dv, ccmat::rho(m));
+            auto dreact_eng =
+                RiotLoop::make_var_view(idx_range, dv, ccmat::total_material_energy(m));
             auto dtnr = RiotLoop::make_var_view(
                 idx_range, dv,
                 ccmat::tn_reaction_density(offset_tnr +
@@ -477,7 +497,8 @@ TaskStatus CalculateTNBurnSource(MeshData<Real> *state, MeshData<Real> *src,
             // Source terms related to reactants
             // There is an interpolation here, which perhaps could be split out
             RiotLoop::inner(idx_range, [&](const auto kji) {
-              int_eng(kji) -= rate(kji) * rd.InputEnergy.interpToReal(logt(kji));
+              const Real react_eng = rate(kji) * rd.InputEnergy.interpToReal(logt(kji));
+              dreact_eng(kji) -= react_eng;
               const Real drho1 = rate(kji) * atomic_mass_reactant_1;
               const Real drho2 = rate(kji) * atomic_mass_reactant_2;
               dreactant1(kji) -= drho1;
@@ -499,8 +520,13 @@ TaskStatus CalculateTNBurnSource(MeshData<Real> *state, MeshData<Real> *src,
               const Real &atomic_mass_product_p =
                   product_masses_per_mat_reaction(globalmatid, r, p);
               RiotLoop::inner(idx_range, [&](const auto kji) {
-                int_eng(kji) +=
+                const Real product_eng =
                     rate(kji) * rd.EnergyOut[eid].interpToReal(logt(kji)) * mult;
+                int_eng(kji) += product_eng;
+                if (electrons) {
+                  const auto [k, j, i] = idx_range.GetKJI(kji);
+                  dv(b, ccbulk::electron_internal_energy(), k, j, i) += product_eng;
+                }
                 const Real drhop = rate(kji) * atomic_mass_product_p * mult;
                 drho(kji) += drhop;
                 dproduct(kji) += drhop;
@@ -670,6 +696,52 @@ Real IntegratedReactionCount(MeshData<Real> *md, const int mat, const int reacti
           lsum += rxn(idx) * coords.CellVolume(k, j, i);
         });
       });
+}
+
+//----------------------------------------------------------------------------------------
+//! \fn  TaskStatus TNBurn::AddReactionEnergy
+//! \brief Deposit the product energy after the mass update, so that it goes to the
+//! materials that hold the mass. The material dudt carries the reactant losses and the
+//! kinetic energy of the mass sources. Without ionization the products are shared by
+//! heat capacity at the updated masses (DepositEnergy). With ionization they heat the
+//! electrons of the cell, which UpdateToNextStage has already added to u_e.
+TaskStatus AddReactionEnergy(MeshData<Real> *umd, MeshData<Real> *src,
+                             const Real beta_dt) {
+  namespace ccbulk = cell_variables::cell_averaged::bulk;
+  namespace ccmat = cell_variables::cell_averaged::mat;
+  namespace cm = cell_variables::material_averaged;
+  auto pm = umd->GetParentPointer();
+  if (pm->packages.Get("riot")->Param<bool>("do_ionization")) return TaskStatus::complete;
+  auto &materials = pm->packages.Get("materials");
+  const auto &eos = materials->Param<RiotEOS::EOS_Array_t>("d.d.EOS");
+  const auto &eos_from_matid =
+      materials->Param<parthenon::ParArray1D<int>>("d.EOS_from_matid");
+  const auto &nphase = materials->Param<parthenon::ParArray1D<int>>("d.nphase");
+
+  auto v = riot::MakePack<ccmat::rho, ccmat::total_material_energy, cm::rho,
+                          cm::temperature, cm::lr_cache, cm::lT_cache,
+                          cm::ionization_zbar, ccbulk::electron_temperature>(umd);
+  auto vs = riot::MakePack<ccbulk::total_energy, ccbulk::electron_internal_energy>(src);
+  const int nblocks = v.GetNBlocks();
+  if (nblocks == 0) return TaskStatus::complete;
+
+  using lt = RiotUtils::LoopType<>;
+  auto idx_space = lt::GetIndexSpace(IndexDomain::interior, 0, nblocks, umd,
+                                     parthenon::TopologicalElement::CC);
+  RiotLoop::outer(
+      idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
+        const int nmat = v.GetSize(b, ccmat::rho());
+        auto pvs = RiotLoop::make_pack_view(idx_range, vs);
+        std::array<int, MAX_MATERIALS> eos_map;
+        RiotEOS::FillEosMap<ccmat::rho>(v, b, nmat, eos_from_matid, nphase, eos_map);
+        RiotLoop::inner(idx_range, [&](const auto kji) {
+          const auto [k, j, i] = idx_range.GetKJI(kji);
+          auto T = [&](const int m) { return v(b, cm::temperature(m), k, j, i); };
+          Closure::DepositEnergy(beta_dt * pvs(ccbulk::total_energy(), kji), eos,
+                                 eos_map.data(), v, b, k, j, i, T, T);
+        });
+      });
+  return TaskStatus::complete;
 }
 
 } // namespace TNBurn

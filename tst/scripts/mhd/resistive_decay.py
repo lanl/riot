@@ -101,7 +101,7 @@ def run(**kwargs):
 
 def total_energy(path):
     data = phdf(path)
-    energy = data.Get("c.c.bulk.total_material_energy", flatten=False)
+    energy = data.Get("c.c.bulk.total_energy", flatten=False)
     vol = (
         np.diff(data.xf)[:, None, None, :]
         * np.diff(data.yf)[:, None, :, None]

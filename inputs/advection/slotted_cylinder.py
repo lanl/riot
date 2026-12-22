@@ -112,7 +112,7 @@ def make_input():
     )
 
     riot.input("physics", hydro=True, thinc=False, kinematic_advection=True)
-    riot.input("hydro", recon="plm", riemann="lhllc", cfl=0.4)
+    riot.input("hydro", recon="plm", riemann="lhllc", cfl=0.4, temp_floor=1.0e-10)
 
 
 class slotted_cylinder:

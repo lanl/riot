@@ -20,10 +20,10 @@
 // Riot includes
 #include <array>
 
-#include "eos_riot.hpp"
+#include "closure/pte_closure.hpp"
 #include "ionization/ionization.hpp"
 #include "materials/materials.hpp"
-#include "pte_closure.hpp"
+#include "microphysics/eos_riot.hpp"
 #include "riot_utils/riot_loops.hpp"
 #include "variables.hpp"
 
@@ -34,7 +34,7 @@ using RiotLimits::MAX_MATERIALS;
 //----------------------------------------------------------------------------------------
 //! \fn  Closure::ApplyMixedCellClosure
 //! \brief
-void Closure::ApplyMixedCellClosure(MeshData<Real> *md, IndexDomain domain) {
+void Closure::ApplyMixedCellClosure(MeshData<Real> *md) {
   using namespace closure_impl;
   using parthenon::ParArray1D;
   namespace ccbulk = cell_variables::cell_averaged::bulk;
@@ -74,13 +74,12 @@ void Closure::ApplyMixedCellClosure(MeshData<Real> *md, IndexDomain domain) {
   const Real &tfloor = hydro->Param<Real>("temp_floor");
 
   // Packing and Indexing
-  auto v =
-      riot::MakePack<ccmat::rho, ccmat::volume_fraction, cm::ionization_zbar,
-                     cm::temperature, cm::lr_cache, cm::lT_cache, ccbulk::rho,
-                     ccbulk::pressure, ccbulk::temperature, ccbulk::internal_energy,
-                     ccbulk::total_material_energy, diag::pte_niter, diag::pte_nfails,
-                     diag::pte_nbackups, diag::pte_ncalls, diag::pte_avg_niter,
-                     diag::pte_avg_nbackups, diag::pte_fail_fraction>(md, matlist);
+  auto v = riot::MakePack<ccmat::rho, ccmat::volume_fraction, cm::ionization_zbar,
+                          cm::temperature, cm::pressure, cm::lr_cache, cm::lT_cache,
+                          ccbulk::rho, ccbulk::pressure, ccbulk::temperature,
+                          ccbulk::internal_energy, diag::pte_niter, diag::pte_nfails,
+                          diag::pte_nbackups, diag::pte_ncalls, diag::pte_avg_niter,
+                          diag::pte_avg_nbackups, diag::pte_fail_fraction>(md, matlist);
   const int nblocks = v.GetNBlocks();
   if (nblocks == 0) return;
 
@@ -89,8 +88,8 @@ void Closure::ApplyMixedCellClosure(MeshData<Real> *md, IndexDomain domain) {
   using LambdaIndexer_t = RiotEOS::LambdaIndexerMultiCoord<decltype(v)>;
 
   using lt = RiotUtils::LoopType<LoopConstraint::NoGhost>;
-  auto idx_space =
-      lt::GetIndexSpace(domain, 0, nblocks, md, parthenon::TopologicalElement::CC);
+  auto idx_space = lt::GetIndexSpace(IndexDomain::interior, 0, nblocks, md,
+                                     parthenon::TopologicalElement::CC);
   RiotLoop::outer(
       idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
         const int nmat = v.GetSize(b, ccmat::rho());
@@ -124,9 +123,8 @@ void Closure::ApplyMixedCellClosure(MeshData<Real> *md, IndexDomain domain) {
           const Real ccbulk_rho = pv(ccbulk::rho(), kji);
           for (int m = 0; m < nmat; m++) {
             const Real ccmat_rho = v(b, ccmat::rho(m), k, j, i);
-            if (ccmat_rho > mfrac_thr * ccbulk_rho) {
-              const Real ccmat_vfrac = v(b, ccmat::volume_fraction(m), k, j, i);
-              PARTHENON_REQUIRE(ccmat_vfrac > 0.0, "Negative vfrac in PTE setup");
+            const Real ccmat_vfrac = v(b, ccmat::volume_fraction(m), k, j, i);
+            if (ccmat_rho > mfrac_thr * ccbulk_rho && ccmat_vfrac > 0.0) {
 
               active_mat[m] = true;
               pte2slice[nmat_cell] = m;
@@ -355,7 +353,8 @@ void Closure::ApplyMixedCellClosure(MeshData<Real> *md, IndexDomain domain) {
         });
         idx_range.TeamBarrier();
 
-        // Apply masks to material quantities marked Metadata::FillGhost *prior* to comms
+        // Apply masks to material quantities marked Metadata::FillGhost *prior* to comms,
+        // and give every allocated material the PTE temperature and (ion) pressure
         for (int m = 0; m < nmat; m++) {
           auto pv_m = RiotLoop::make_sparse_pack_view(idx_range, v, m);
           RiotLoop::inner(idx_range, [&](const auto kji) {
@@ -365,6 +364,8 @@ void Closure::ApplyMixedCellClosure(MeshData<Real> *md, IndexDomain domain) {
             const Real mask = mthr_mask * vthr_mask;
             pv_m(ccmat::rho(), kji) *= mask;
             pv_m(ccmat::volume_fraction(), kji) *= mask;
+            pv_m(cm::temperature(), kji) = pv(ccbulk::temperature(), kji);
+            pv_m(cm::pressure(), kji) = pv(ccbulk::pressure(), kji);
           });
         }
       });

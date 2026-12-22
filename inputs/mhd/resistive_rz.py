@@ -139,7 +139,7 @@ def make_input():
 
     riot.input("physics", hydro=True, mhd=True, resistivity=True, fixed_fluid=args.soak)
 
-    riot.input("hydro", recon="plm", cfl=0.4)
+    riot.input("hydro", recon="plm", cfl=0.4, temp_floor=1.0e-10)
     resistivity = dict(eta=args.eta, mode="implicit" if args.implicit else "explicit")
     if args.soak:
         resistivity.update(model="power_law", rho0=1.0, exponent=1.0)

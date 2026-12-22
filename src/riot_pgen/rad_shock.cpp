@@ -87,9 +87,9 @@ void ProblemGenerator(MeshBlock *pmb, ParameterInput *pin) {
   }
 
   // Packing
-  static auto desc = MakePackDescriptor<ccmat::rho, ccmat::volume_fraction,
-                                        ccbulk::total_material_energy, ccbulk::momentum>(
-      (pmb->resolved_packages).get());
+  static auto desc =
+      MakePackDescriptor<ccmat::rho, ccmat::volume_fraction, ccmat::total_material_energy,
+                         ccbulk::momentum>((pmb->resolved_packages).get());
   auto v = desc.GetPack(rc.get());
 
   // Set initial condition
@@ -107,7 +107,7 @@ void ProblemGenerator(MeshBlock *pmb, ParameterInput *pin) {
         v(0, ccbulk::momentum(0), k, j, i) = rho * vx;
         v(0, ccbulk::momentum(1), k, j, i) = 0.0;
         v(0, ccbulk::momentum(2), k, j, i) = 0.0;
-        v(0, ccbulk::total_material_energy(), k, j, i) = u_bulk + 0.5 * rho * SQR(vx);
+        v(0, ccmat::total_material_energy(0), k, j, i) = u_bulk + 0.5 * rho * SQR(vx);
       });
 
   // Now initialize intensity field
@@ -153,13 +153,14 @@ void ShockInnerX1(std::shared_ptr<MeshBlockData<Real>> &mbd, bool coarse) {
   using parthenon::MakePackDescriptor;
   namespace ccbulk = cell_variables::cell_averaged::bulk;
   namespace ccmat = cell_variables::cell_averaged::mat;
+  namespace cm = cell_variables::material_averaged;
   namespace ccrad = cell_variables::cell_averaged::rad;
   auto pmb = mbd->GetBlockPointer();
   const auto nb = IndexRange{0, 0};
 
   static auto desc =
       GetBoundaryPackDescriptorMap<ccmat::rho, ccmat::volume_fraction, ccbulk::velocity,
-                                   ccbulk::temperature, ccbulk::pressure>(mbd);
+                                   cm::temperature, cm::pressure>(mbd);
   auto v = desc[coarse].GetPack(mbd.get());
   if (v.GetMaxNumberOfVars() > 0) {
     auto sp = shock_params;
@@ -172,8 +173,8 @@ void ShockInnerX1(std::shared_ptr<MeshBlockData<Real>> &mbd, bool coarse) {
           v(0, ccbulk::velocity(0), k, j, i) = sp.vx_l;
           v(0, ccbulk::velocity(1), k, j, i) = 0.0;
           v(0, ccbulk::velocity(2), k, j, i) = 0.0;
-          v(0, ccbulk::temperature(), k, j, i) = sp.temp_l;
-          v(0, ccbulk::pressure(), k, j, i) = sp.pres_l;
+          v(0, cm::temperature(0), k, j, i) = sp.temp_l;
+          v(0, cm::pressure(0), k, j, i) = sp.pres_l;
         });
   }
 
@@ -239,13 +240,14 @@ void ShockOuterX1(std::shared_ptr<MeshBlockData<Real>> &mbd, bool coarse) {
   using parthenon::MakePackDescriptor;
   namespace ccbulk = cell_variables::cell_averaged::bulk;
   namespace ccmat = cell_variables::cell_averaged::mat;
+  namespace cm = cell_variables::material_averaged;
   namespace ccrad = cell_variables::cell_averaged::rad;
   auto pmb = mbd->GetBlockPointer();
   const auto nb = IndexRange{0, 0};
 
   static auto desc =
       GetBoundaryPackDescriptorMap<ccmat::rho, ccmat::volume_fraction, ccbulk::velocity,
-                                   ccbulk::temperature, ccbulk::pressure>(mbd);
+                                   cm::temperature, cm::pressure>(mbd);
   auto v = desc[coarse].GetPack(mbd.get());
   if (v.GetMaxNumberOfVars() > 0) {
     auto sp = shock_params;
@@ -258,8 +260,8 @@ void ShockOuterX1(std::shared_ptr<MeshBlockData<Real>> &mbd, bool coarse) {
           v(0, ccbulk::velocity(0), k, j, i) = sp.vx_r;
           v(0, ccbulk::velocity(1), k, j, i) = 0.0;
           v(0, ccbulk::velocity(2), k, j, i) = 0.0;
-          v(0, ccbulk::temperature(), k, j, i) = sp.temp_r;
-          v(0, ccbulk::pressure(), k, j, i) = sp.pres_r;
+          v(0, cm::temperature(0), k, j, i) = sp.temp_r;
+          v(0, cm::pressure(0), k, j, i) = sp.pres_r;
         });
   }
 

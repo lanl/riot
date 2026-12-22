@@ -589,8 +589,10 @@ ReconstructMaterialStates(const Pack &v, const BaseRange &base, const Range &ran
                                              mat_plus(ccmat::volume_fraction(), m, idx));
       mat_minus(cm::rho(), m, idx) = faces.minus.density;
       mat_plus(cm::rho(), m, idx) = faces.plus.density;
-      mat_minus(cm::internal_energy(), m, idx) = faces.minus.internal_energy;
-      mat_plus(cm::internal_energy(), m, idx) = faces.plus.internal_energy;
+      mat_minus(cm::internal_energy(), m, idx) =
+          faces.minus.internal_energy - faces.minus.electron_internal_energy;
+      mat_plus(cm::internal_energy(), m, idx) =
+          faces.plus.internal_energy - faces.plus.electron_internal_energy;
       accumulate(sum_m, faces.minus);
       accumulate(sum_p, faces.plus);
     }

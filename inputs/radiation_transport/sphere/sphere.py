@@ -185,6 +185,7 @@ def generate_input():
 
     riot.input(
         "hydro",
+        temp_floor=1.0e-10,
         cfl=0.8,  # CFL number for hydro
         amr_interface=False,  # use AMR interface reconstruction
     )

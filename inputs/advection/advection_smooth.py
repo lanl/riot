@@ -77,7 +77,7 @@ def make_input():
 
     riot.input("physics", hydro=True)
 
-    riot.input("hydro", recon="weno5", cfl=0.8)
+    riot.input("hydro", recon="weno5", cfl=0.8, temp_floor=1.0e-10)
 
     riot.input(
         "region0", name="smooth", mask_type="background", matid=[0, 1], file=__file__

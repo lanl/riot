@@ -117,7 +117,7 @@ namespace cell_variables {
 namespace cell_averaged {
 namespace bulk {
 VARIABLE_SCALAR(c.c.bulk, rho, false);
-VARIABLE_SCALAR(c.c.bulk, total_material_energy, false);
+VARIABLE_SCALAR(c.c.bulk, total_energy, false);
 VARIABLE_SCALAR(c.c.bulk, internal_energy, false);
 VARIABLE_VECTOR(c.c.bulk, momentum, false, 3);
 VARIABLE_VECTOR(c.c.bulk, velocity, false, 3);
@@ -158,6 +158,7 @@ VARIABLE_SCALAR(c.c.bulk, laser_tau_max, false);
 // face_variables::face_averaged::bulk::bfield) and its divergence.
 VARIABLE_VECTOR(c.c.bulk, bfield, false, 3);
 VARIABLE_SCALAR(c.c.bulk, divb, false);
+VARIABLE_SCALAR(c.c.bulk, magnetic_energy, false);
 // Resistivity: magnetic diffusivity D_eta from the resistivity model
 VARIABLE_SCALAR(c.c.bulk, Deta, false);
 } // namespace bulk
@@ -172,6 +173,7 @@ VARIABLE_SCALAR(c.c.mat, rho_sh, true);
 VARIABLE_SCALAR(c.c.mat, tn_reaction_density, true);
 VARIABLE_VECTOR(c.c.mat, deviatoric_stress, true, 5);
 VARIABLE_VECTOR(c.c.mat, thinc_states, true, 6);
+VARIABLE_SCALAR(c.c.mat, total_material_energy, true);
 VARIABLE_SCALAR(c.c.mat, equivalent_plastic_strain, true);
 VARIABLE_SCALAR(c.c.mat, ionization_zbar, true);
 VARIABLE_SCALAR(c.c.mat, electron_internal_energy, true);
@@ -196,6 +198,8 @@ VARIABLE_VECTOR(c.c.rad, s2, false, 1);        // ngroups
 VARIABLE_VECTOR(c.c.rad, s3, false, 1);        // ngroups
 VARIABLE_VECTOR(c.c.rad, divfa, false, 1);     // ngroups
 VARIABLE_SCALAR(c.c.rad, temperature, false);
+VARIABLE_VECTOR(c.c.rad, aam, true, 1);
+VARIABLE_SCALAR(c.c.rad, material_temperature, true);
 } // namespace rad
 
 } // namespace cell_averaged
@@ -208,6 +212,7 @@ VARIABLE_SCALAR(c.m, internal_energy, true);
 VARIABLE_SCALAR(c.m, specific_heat, true); // TODO(JMM): Electrons?
 VARIABLE_SCALAR(c.m, electron_sie, true);
 VARIABLE_SCALAR(c.m, electron_internal_energy, true);
+VARIABLE_SCALAR(c.m, electron_pressure, true);
 VARIABLE_SCALAR(c.m, temperature, true);
 VARIABLE_SCALAR(c.m, pressure, true);
 VARIABLE_SCALAR(c.m, bulk_modulus, true);
@@ -333,6 +338,9 @@ VARIABLE_VECTOR(rmg, sigma, false, 1);      // ngroups
 VARIABLE_VECTOR(rmg, dSdT, false, 1);       // ngroups
 VARIABLE_SCALAR(rmg, dTc, false);
 VARIABLE_SCALAR(rmg, temperature0, false);
+VARIABLE_SCALAR(rmg, material_temperature, true);
+VARIABLE_VECTOR(c.c.mat, rad_sigma, true, 1);
+VARIABLE_SCALAR(rmg, rad_dT, true);
 VARIABLE_FACE(rmg, face_area, false);
 VARIABLE_SCALAR(rmg, volume, false);
 VARIABLE_FACE(rmg, DeltaX, false);
