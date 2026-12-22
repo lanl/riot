@@ -1,0 +1,925 @@
+
+
+<!DOCTYPE html>
+<html class="writer-html5" lang="en" data-content_root="../../">
+<head>
+  <meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" />
+
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Magnetohydrodynamics &mdash; riot  documentation</title>
+      <link rel="stylesheet" type="text/css" href="../../_static/pygments.css?v=b86133f3" />
+      <link rel="stylesheet" type="text/css" href="../../_static/css/theme.css?v=9edc463e" />
+      <link rel="stylesheet" type="text/css" href="../../_static/table-wrap.css?v=9e914635" />
+
+  
+      <script src="../../_static/jquery.js?v=5d32c60e"></script>
+      <script src="../../_static/_sphinx_javascript_frameworks_compat.js?v=2cd50e6c"></script>
+      <script src="../../_static/documentation_options.js?v=5929fcd5"></script>
+      <script src="../../_static/doctools.js?v=9bcbadda"></script>
+      <script src="../../_static/sphinx_highlight.js?v=dc90522c"></script>
+      <script async="async" src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js"></script>
+    <script src="../../_static/js/theme.js"></script>
+    <link rel="index" title="Index" href="../../genindex.html" />
+    <link rel="search" title="Search" href="../../search.html" />
+    <link rel="next" title="Material Strength" href="strength.html" />
+    <link rel="prev" title="Hydrodynamics" href="hydro.html" /> 
+</head>
+
+<body class="wy-body-for-nav"> 
+  <div class="wy-grid-for-nav">
+    <nav data-toggle="wy-nav-shift" class="wy-nav-side">
+      <div class="wy-side-scroll">
+        <div class="wy-side-nav-search" >
+
+          
+          
+          <a href="../../index.html" class="icon icon-home">
+            riot
+          </a>
+<div role="search">
+  <form id="rtd-search-form" class="wy-form" action="../../search.html" method="get">
+    <input type="text" name="q" placeholder="Search docs" aria-label="Search docs" />
+    <input type="hidden" name="check_keywords" value="yes" />
+    <input type="hidden" name="area" value="default" />
+  </form>
+</div>
+        </div><div class="wy-menu wy-menu-vertical" data-spy="affix" role="navigation" aria-label="Navigation menu">
+              <p class="caption" role="heading"><span class="caption-text">Contents:</span></p>
+<ul class="current">
+<li class="toctree-l1"><a class="reference internal" href="../building.html">Building <code class="docutils literal notranslate"><span class="pre">riot</span></code></a></li>
+<li class="toctree-l1"><a class="reference internal" href="materials.html">Materials and Equations of State</a></li>
+<li class="toctree-l1"><a class="reference internal" href="hydro.html">Hydrodynamics</a></li>
+<li class="toctree-l1 current"><a class="current reference internal" href="#">Magnetohydrodynamics</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="#constrained-transport">Constrained Transport</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#riemann-solver-and-reconstruction">Riemann Solver and Reconstruction</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#geometry-and-refinement">Geometry and Refinement</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#generalized-ohm-s-law">Generalized Ohm’s law</a><ul>
+<li class="toctree-l3"><a class="reference internal" href="#resistivity-models">Resistivity Models</a></li>
+<li class="toctree-l3"><a class="reference internal" href="#electron-conduction">Electron Conduction</a></li>
+<li class="toctree-l3"><a class="reference internal" href="#thermoelectric-coupling">Thermoelectric Coupling</a></li>
+<li class="toctree-l3"><a class="reference internal" href="#biermann-battery">Biermann Battery</a></li>
+<li class="toctree-l3"><a class="reference internal" href="#nernst-effect">Nernst Effect</a></li>
+<li class="toctree-l3"><a class="reference internal" href="#ettingshausen-effect">Ettingshausen Effect</a></li>
+<li class="toctree-l3"><a class="reference internal" href="#righileduc-effect">Righi–Leduc Effect</a></li>
+</ul>
+</li>
+<li class="toctree-l2"><a class="reference internal" href="#initial-conditions">Initial Conditions</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#diagnostics">Diagnostics</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#example-decks">Example Decks</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#input-parameters">Input Parameters</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#registered-fields">Registered Fields</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="strength.html">Material Strength</a></li>
+<li class="toctree-l1"><a class="reference internal" href="ionization.html">Ionization</a></li>
+<li class="toctree-l1"><a class="reference internal" href="laser.html">Laser Ray Tracing</a></li>
+<li class="toctree-l1"><a class="reference internal" href="levelsets.html">Level Sets</a></li>
+<li class="toctree-l1"><a class="reference internal" href="scalars.html">Passive Scalars</a></li>
+<li class="toctree-l1"><a class="reference internal" href="gravity.html">Gravity</a></li>
+<li class="toctree-l1"><a class="reference internal" href="prescribed_sources.html">Prescribed Sources</a></li>
+<li class="toctree-l1"><a class="reference internal" href="tracers.html">Tracer Particles</a></li>
+<li class="toctree-l1"><a class="reference internal" href="mix.html">Turbulent Mixing (BHR)</a></li>
+<li class="toctree-l1"><a class="reference internal" href="radiation_transport.html">Radiation Transport</a></li>
+<li class="toctree-l1"><a class="reference internal" href="radiation_diffusion.html">Radiation Diffusion (P1)</a></li>
+<li class="toctree-l1"><a class="reference internal" href="tnburn.html">Thermonuclear Burn</a></li>
+<li class="toctree-l1"><a class="reference internal" href="sparse_physics.html">Sparse Physics</a></li>
+<li class="toctree-l1"><a class="reference internal" href="regions.html">Regions</a></li>
+<li class="toctree-l1"><a class="reference internal" href="python_interface.html">The Python Interface</a></li>
+<li class="toctree-l1"><a class="reference internal" href="diagnostics.html">Diagnostics</a></li>
+<li class="toctree-l1"><a class="reference internal" href="visualization.html">Visualization</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../programmer_guide.html">Developer’s guide</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../contributing.html">Contributing</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../rshow.html">Rshow PHDF plot viewer</a></li>
+</ul>
+
+        </div>
+      </div>
+    </nav>
+
+    <section data-toggle="wy-nav-shift" class="wy-nav-content-wrap"><nav class="wy-nav-top" aria-label="Mobile navigation menu" >
+          <i data-toggle="wy-nav-top" class="fa fa-bars"></i>
+          <a href="../../index.html">riot</a>
+      </nav>
+
+      <div class="wy-nav-content">
+        <div class="rst-content">
+          <div role="navigation" aria-label="Page navigation">
+  <ul class="wy-breadcrumbs">
+      <li><a href="../../index.html" class="icon icon-home" aria-label="Home"></a></li>
+      <li class="breadcrumb-item active">Magnetohydrodynamics</li>
+      <li class="wy-breadcrumbs-aside">
+            <a href="../../_sources/src/packages/mhd.rst.txt" rel="nofollow"> View page source</a>
+      </li>
+  </ul>
+  <hr/>
+</div>
+          <div role="main" class="document" itemscope="itemscope" itemtype="http://schema.org/Article">
+           <div itemprop="articleBody">
+             
+  <section id="magnetohydrodynamics">
+<span id="chap-mhd"></span><h1>Magnetohydrodynamics<a class="headerlink" href="#magnetohydrodynamics" title="Link to this heading"></a></h1>
+<p>Setting <code class="docutils literal notranslate"><span class="pre">mhd</span> <span class="pre">=</span> <span class="pre">true</span></code> in the <code class="docutils literal notranslate"><span class="pre">&lt;physics&gt;</span></code> block extends the hydro
+solver of Chapter <a class="reference internal" href="hydro.html#chap-hydro"><span class="std std-ref">Hydrodynamics</span></a> to ideal MHD. The magnetic field
+<span class="math notranslate nohighlight">\(\vec{B}\)</span> is in Heaviside–Lorentz units, so the magnetic pressure
+is <span class="math notranslate nohighlight">\(B^2/2\)</span>, with no factors of <span class="math notranslate nohighlight">\(4\pi\)</span> or <span class="math notranslate nohighlight">\(\mu_0\)</span>. A
+field <span class="math notranslate nohighlight">\(\vec{B}_G\)</span> given in Gaussian units enters as <span class="math notranslate nohighlight">\(\vec{B}
+= \vec{B}_G/\sqrt{4\pi}\)</span>. With the magnetic terms the momentum and
+energy equations become</p>
+<div class="math notranslate nohighlight">
+\[\begin{split}\frac{\partial \left(\rho\vec{v}\right)}{\partial t}
+  + \nabla\!\cdot\!\left[\rho\vec{v}\otimes\vec{v}
+  + \left(p + \tfrac{1}{2}B^2\right)\mathsf{I}
+  - \vec{B}\otimes\vec{B} - \mathsf{s}\right] &amp;= \vec{0}, \\[2pt]
+\frac{\partial E}{\partial t}
+  + \nabla\!\cdot\!\left[\left(E + p + \tfrac{1}{2}B^2\right)\vec{v}
+  - \left(\vec{v}\!\cdot\!\vec{B}\right)\vec{B}
+  - \mathsf{s}\!\cdot\!\vec{v}\right] &amp;= 0, \\[2pt]
+\frac{\partial \vec{B}}{\partial t} + \nabla\!\times\!\vec{\mathcal{E}} &amp;= \vec{0},
+  \qquad \vec{\mathcal{E}} = -\vec{v}\times\vec{B},\end{split}\]</div>
+<p>where the total energy now includes the magnetic energy, <span class="math notranslate nohighlight">\(E = u +
+\tfrac{1}{2}\rho|\vec{v}|^2 + \tfrac{1}{2}B^2\)</span>. The factors of <span class="math notranslate nohighlight">\(c\)</span>
+are absorbed into the electric field and the current: the EMF
+<span class="math notranslate nohighlight">\(\vec{\mathcal{E}} = c\vec{E}_\mathrm{HL}\)</span> and, with the resistivity
+package, <span class="math notranslate nohighlight">\(\vec{J} = \nabla\!\times\!\vec{B} = \vec{J}_\mathrm{HL}/c\)</span>,
+where <span class="math notranslate nohighlight">\(\vec{E}_\mathrm{HL}\)</span> and <span class="math notranslate nohighlight">\(\vec{J}_\mathrm{HL}\)</span> are the
+Heaviside–Lorentz fields (so <span class="math notranslate nohighlight">\(\nabla\!\times\!\vec{B} =
+\vec{J}_\mathrm{HL}/c\)</span> without displacement current). The bulk internal energy
+passed to the PTE closure is recovered by subtracting both the kinetic
+and the magnetic energy. The material densities, volume fractions and
+the PTE closure are handled exactly as in the hydro case.</p>
+<section id="constrained-transport">
+<h2>Constrained Transport<a class="headerlink" href="#constrained-transport" title="Link to this heading"></a></h2>
+<p>The evolved field is face-centered: <code class="docutils literal notranslate"><span class="pre">ffbulk::bfield</span></code> stores the
+component normal to each cell face. It is updated with constrained
+transport: the EMF <span class="math notranslate nohighlight">\(\vec{\mathcal{E}}\)</span> lives on cell edges, and
+each face is updated by the circulation of <span class="math notranslate nohighlight">\(\vec{\mathcal{E}}\)</span>
+around its boundary (Stokes’ theorem). This keeps the discrete
+divergence of <span class="math notranslate nohighlight">\(\vec{B}\)</span> at round-off for all time. The edge EMFs
+are built from the face EMFs returned by the Riemann solver with the
+upwind corner integration of Gardiner &amp; Stone (2005). The upwind
+direction at each face is chosen from the mass flux with the continuous
+weight of Athena++. The EMFs are stored as the edge fluxes of
+<code class="docutils literal notranslate"><span class="pre">ffbulk::bfield</span></code>, so Parthenon’s flux correction keeps them consistent
+across fine/coarse boundaries.</p>
+</section>
+<section id="riemann-solver-and-reconstruction">
+<h2>Riemann Solver and Reconstruction<a class="headerlink" href="#riemann-solver-and-reconstruction" title="Link to this heading"></a></h2>
+<p>MHD always uses the HLLD solver. Any other <code class="docutils literal notranslate"><span class="pre">riemann</span></code> choice is
+replaced by <code class="docutils literal notranslate"><span class="pre">hlld</span></code> with a warning, and <code class="docutils literal notranslate"><span class="pre">hlld</span></code> without <code class="docutils literal notranslate"><span class="pre">mhd</span></code> is an
+error. The cell-centered field <code class="docutils literal notranslate"><span class="pre">ccbulk::bfield</span></code> (the average of the
+face fields) is reconstructed with the other bulk primitives, using the
+same <code class="docutils literal notranslate"><span class="pre">recon</span></code> and <code class="docutils literal notranslate"><span class="pre">plm_slope_limit</span></code>. The field component normal to a
+face is not reconstructed: both sides of the Riemann problem use the
+face value from <code class="docutils literal notranslate"><span class="pre">ffbulk::bfield</span></code>. The corner integration needs face
+EMFs one cell beyond the block interior in each transverse direction, so
+MHD needs one more ghost cell than the same reconstruction in pure
+hydro. The time step uses the fast magnetosonic speed in each direction.</p>
+</section>
+<section id="geometry-and-refinement">
+<h2>Geometry and Refinement<a class="headerlink" href="#geometry-and-refinement" title="Link to this heading"></a></h2>
+<p>MHD runs in <code class="docutils literal notranslate"><span class="pre">UniformCartesian</span></code> and <code class="docutils literal notranslate"><span class="pre">UniformCylindrical</span></code> coordinates.
+The CT update uses the true edge lengths and face areas, and in
+cylindrical coordinates the cell-centered field is interpolated to the
+cell centroid. The magnetic contributions to the geometric source terms
+(the <span class="math notranslate nohighlight">\(r\)</span>-momentum term <span class="math notranslate nohighlight">\(\tfrac{1}{2}(B_r^2 + B_z^2 -
+B_\phi^2)/r\)</span> and the corresponding <span class="math notranslate nohighlight">\(B_r B_\phi\)</span> term in the
+<span class="math notranslate nohighlight">\(\phi\)</span>-momentum) are included. With static or adaptive refinement,
+new fine faces are filled with the divergence-preserving prolongation of
+Tóth &amp; Roe (2002), and coarse faces are restricted by area averaging.
+MHD cannot be combined with material strength or the BHR mix model.
+Radiation transport and multigroup diffusion only change the internal
+energy, which the shared derived-state fill turns into a total energy that
+includes <span class="math notranslate nohighlight">\(B^2/2\)</span>, so they need no MHD-specific coupling. With ionization the electron energy is advected as in
+hydro; the conduction of the ionization package stays isotropic (it does not
+follow <span class="math notranslate nohighlight">\(\vec{B}\)</span>), while the <code class="docutils literal notranslate"><span class="pre">braginskii</span></code> electron conductivity of the
+generalized Ohm’s law package follows it (see <a class="reference internal" href="#sec-gol-conduction"><span class="std std-ref">Electron Conduction</span></a>). Sparse physics is turned off
+automatically when MHD is enabled.</p>
+</section>
+<section id="generalized-ohm-s-law">
+<h2>Generalized Ohm’s law<a class="headerlink" href="#generalized-ohm-s-law" title="Link to this heading"></a></h2>
+<p><code class="docutils literal notranslate"><span class="pre">physics/generalized_ohm</span> <span class="pre">=</span> <span class="pre">true</span></code> enables the generalized Ohm’s law package.
+It has two parts, either of which may be turned off: Ohmic resistivity
+(<code class="docutils literal notranslate"><span class="pre">resistivity</span></code>, on by default, which needs <code class="docutils literal notranslate"><span class="pre">physics/mhd</span> <span class="pre">=</span> <span class="pre">true</span></code>) and a
+nonlinear electron conduction step (<code class="docutils literal notranslate"><span class="pre">electron_conduction</span></code>, off by default,
+which needs <code class="docutils literal notranslate"><span class="pre">physics/ionization</span> <span class="pre">=</span> <span class="pre">true</span></code>; see <a class="reference internal" href="#sec-gol-conduction"><span class="std std-ref">Electron Conduction</span></a>), so
+the conduction step can also run on a hydro problem without a field.</p>
+<p>Resistivity works through the magnetic diffusivity <span class="math notranslate nohighlight">\(D_\eta &gt; 0\)</span>
+(length<sup>2</sup>/time), built from the Gaussian resistivity <span class="math notranslate nohighlight">\(\eta\)</span> (s)
+as <span class="math notranslate nohighlight">\(D_\eta = c^2\eta/4\pi\)</span>, so that the factors of <span class="math notranslate nohighlight">\(c\)</span> are absorbed
+and all of the parameters and fields below hold <span class="math notranslate nohighlight">\(D_\eta\)</span>,</p>
+<div class="math notranslate nohighlight">
+\[\frac{\partial \vec{B}}{\partial t} + \nabla\!\times\!\left(\vec{\mathcal{E}}
+  + D_\eta\vec{J}\right) = \vec{0}, \qquad \vec{J} = \nabla\!\times\!\vec{B}.\]</div>
+<p>The current lives on the cell edges, so the resistive EMF goes through the same
+constrained transport update and flux correction as the ideal EMF and
+<span class="math notranslate nohighlight">\(\nabla\!\cdot\!\vec{B}\)</span> stays at round-off. The total energy flux gains
+the Poynting flux <span class="math notranslate nohighlight">\(D_\eta\vec{J}\times\vec{B}\)</span>, so the total energy is
+conserved and the magnetic energy lost is deposited as the Ohmic heating
+<span class="math notranslate nohighlight">\(D_\eta J^2\)</span>: in the electrons with <code class="docutils literal notranslate"><span class="pre">physics/ionization</span> <span class="pre">=</span> <span class="pre">true</span></code>,
+otherwise in the bulk internal energy. <code class="docutils literal notranslate"><span class="pre">mode</span></code> chooses the time integration:</p>
+<ul>
+<li><p><code class="docutils literal notranslate"><span class="pre">explicit</span></code> (default) adds <span class="math notranslate nohighlight">\(D_\eta\vec{J}\)</span> to the edge EMFs in each
+stage of the integrator. The time step is limited to
+<span class="math notranslate nohighlight">\(\mathrm{cfl}/\sum_d 2D_\eta/\Delta x_d^2\)</span>, with the hydro <code class="docutils literal notranslate"><span class="pre">cfl</span></code>.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">implicit</span></code> takes an operator-split backward Euler step after each hydro
+step, with no resistive time step limit, solving</p>
+<div class="math notranslate nohighlight">
+\[\left[\mathsf{I} + \Delta t\left(\nabla\!\times D_\eta\nabla\!\times
+  - \nabla D_\eta\nabla\!\cdot\right)\right]\vec{B}^* = \vec{B}^n\]</div>
+<p>for the face field <span class="math notranslate nohighlight">\(\vec{B}^*\)</span> (<code class="docutils literal notranslate"><span class="pre">ffbulk::resistive_bfield</span></code>) and
+updating <span class="math notranslate nohighlight">\(\vec{B}\)</span> by constrained transport with the EMF
+<span class="math notranslate nohighlight">\(D_\eta\nabla\!\times\!\vec{B}^*\)</span>, so <span class="math notranslate nohighlight">\(\nabla\!\cdot\!\vec{B}\)</span>
+stays at round-off whatever the solver tolerance. The grad-div term, which
+vanishes for a divergence-free field, regularizes the operator (Graves et
+al., <em>J. Comput. Phys.</em> <strong>227</strong>, 4797, 2008). The solver is BiCGSTAB
+preconditioned by geometric multigrid, so <code class="docutils literal notranslate"><span class="pre">parthenon/mesh/multigrid</span> <span class="pre">=</span>
+<span class="pre">true</span></code> is required; its options go in the <code class="docutils literal notranslate"><span class="pre">&lt;generalized_ohm/solver_params&gt;</span></code>
+block. With mesh refinement, <code class="docutils literal notranslate"><span class="pre">parthenon/mesh/base_block_coarsenings</span> <span class="pre">=</span> <span class="pre">1</span></code>
+reduces the iteration count.</p>
+</li>
+</ul>
+<p>Both modes work in cylindrical coordinates, where the faces on the axis are
+left unchanged. The solve uses the boundary conditions of <code class="docutils literal notranslate"><span class="pre">ffbulk::bfield</span></code>,
+except that a cylindrical <code class="docutils literal notranslate"><span class="pre">outflow</span></code> boundary in <span class="math notranslate nohighlight">\(r\)</span> holds
+<span class="math notranslate nohighlight">\(rB_\phi\)</span> constant in the ghosts (current-free outflow).</p>
+<section id="resistivity-models">
+<h3>Resistivity Models<a class="headerlink" href="#resistivity-models" title="Link to this heading"></a></h3>
+<p><code class="docutils literal notranslate"><span class="pre">model</span></code> sets <span class="math notranslate nohighlight">\(D_\eta\)</span> in each cell from the state, clamped to
+[<code class="docutils literal notranslate"><span class="pre">eta_min</span></code>, <code class="docutils literal notranslate"><span class="pre">eta_max</span></code>]; <code class="docutils literal notranslate"><span class="pre">eta_max</span></code> plays the role of a vacuum diffusivity.
+On the edges <span class="math notranslate nohighlight">\(D_\eta\)</span> is the volume weighted harmonic mean of the cells
+around the edge, and on the faces the mean of the two cells.</p>
+<ul>
+<li><p><code class="docutils literal notranslate"><span class="pre">constant</span></code> (default): <span class="math notranslate nohighlight">\(D_\eta\)</span> = <code class="docutils literal notranslate"><span class="pre">eta</span></code>.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">power_law</span></code>: <span class="math notranslate nohighlight">\(D_\eta = D_{\eta,0}\,(\rho/\rho_0)^{-\alpha}\)</span>, with
+<span class="math notranslate nohighlight">\(D_{\eta,0}\)</span> = <code class="docutils literal notranslate"><span class="pre">eta</span></code>, <span class="math notranslate nohighlight">\(\rho_0\)</span> = <code class="docutils literal notranslate"><span class="pre">rho0</span></code> and
+<span class="math notranslate nohighlight">\(\alpha\)</span> = <code class="docutils literal notranslate"><span class="pre">exponent</span></code> (both required), from the bulk density.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">spitzer</span></code>: <code class="docutils literal notranslate"><span class="pre">eta</span></code> times the Spitzer magnetic diffusivity in cgs units,
+for each material <span class="math notranslate nohighlight">\(m\)</span></p>
+<div class="math notranslate nohighlight">
+\[\frac{1}{D_{\eta,m}} = \frac{4\pi}{c^2}\,\frac{n_e e^2\tau_e}{m_e}
+  = \frac{4\pi}{c^2}\,\frac{3\,(k T_e)^{3/2}}{4\sqrt{2\pi m_e}\,Z e^2\ln\Lambda},\]</div>
+<p>added over the materials of a mixed cell as parallel conductors,
+<span class="math notranslate nohighlight">\(1/D_\eta = \sum_m f_m/D_{\eta,m}\)</span> with <span class="math notranslate nohighlight">\(f_m\)</span> the volume
+fractions. It needs <code class="docutils literal notranslate"><span class="pre">physics/ionization</span> <span class="pre">=</span> <span class="pre">true</span></code>, and uses its
+<code class="docutils literal notranslate"><span class="pre">coulomb_logarithm</span></code>, <code class="docutils literal notranslate"><span class="pre">zbar_floor</span></code> and <code class="docutils literal notranslate"><span class="pre">ion_number_density_floor</span></code>
+(Chapter <a class="reference internal" href="ionization.html#chap-ionization"><span class="std std-ref">Ionization</span></a>). Cold or empty regions have
+<span class="math notranslate nohighlight">\(D_\eta\to\infty\)</span>, so set a finite <code class="docutils literal notranslate"><span class="pre">eta_max</span></code>.</p>
+</li>
+<li><p><code class="docutils literal notranslate"><span class="pre">braginskii</span></code>: the tensor diffusivity of a magnetized plasma,</p>
+<div class="math notranslate nohighlight">
+\[\vec{\mathcal{E}}_\eta = D_\parallel\vec{J}
+  + (D_\perp - D_\parallel)(\mathsf{I} - \hat{b}\hat{b})\cdot\vec{J},\]</div>
+<p>with <span class="math notranslate nohighlight">\(\hat{b} = \vec{B}/|\vec{B}|\)</span> and each diffusivity <code class="docutils literal notranslate"><span class="pre">eta</span></code>
+times the <code class="docutils literal notranslate"><span class="pre">spitzer</span></code> one scaled by the resistivities
+<span class="math notranslate nohighlight">\(\alpha_\parallel(Z)\)</span> and <span class="math notranslate nohighlight">\(\alpha_\perp(Z, x_e)\)</span> of Davies et
+al., <em>Phys. Plasmas</em> <strong>28</strong>, 012305 (2021), at the Hall parameter
+<span class="math notranslate nohighlight">\(x_e = \omega_{ce}\tau_e\)</span>. The cross-field (wedge) term is left out.
+The correction <span class="math notranslate nohighlight">\(\mathsf{W} = (D_\perp - D_\parallel)(\mathsf{I} -
+\hat{b}\hat{b})\)</span> acts on the cell current, so it only removes energy and
+<span class="math notranslate nohighlight">\(\nabla\!\cdot\!\vec{B}\)</span> stays at round-off. In the implicit step it is
+part of the operator on every multigrid level whose blocks are wider than one
+cell. The explicit time step uses <span class="math notranslate nohighlight">\(D_\perp\)</span>. It needs
+<code class="docutils literal notranslate"><span class="pre">physics/ionization</span> <span class="pre">=</span> <span class="pre">true</span></code> and <code class="docutils literal notranslate"><span class="pre">parthenon/mesh/nghost</span></code> of at least 2.</p>
+</li>
+</ul>
+</section>
+<section id="electron-conduction">
+<span id="sec-gol-conduction"></span><h3>Electron Conduction<a class="headerlink" href="#electron-conduction" title="Link to this heading"></a></h3>
+<p><code class="docutils literal notranslate"><span class="pre">electron_conduction</span> <span class="pre">=</span> <span class="pre">true</span></code> adds an operator-split backward Euler step for
+the electron temperature after the resistive step,</p>
+<div class="math notranslate nohighlight">
+\[E_e(T_e^{n+1}) - E_e^n = \Delta t\,\nabla\!\cdot\!\left(\kappa(T_e^{n+1})\nabla T_e^{n+1}\right),\]</div>
+<p>with <span class="math notranslate nohighlight">\(E_e\)</span> and <span class="math notranslate nohighlight">\(T_e\)</span> of the ionization package (Chapter
+<a class="reference internal" href="ionization.html#chap-ionization"><span class="std std-ref">Ionization</span></a>). It replaces <code class="docutils literal notranslate"><span class="pre">ionization/electron_thermal_conduction</span></code>,
+the step linearized at <span class="math notranslate nohighlight">\(T^n\)</span>; enabling both is an error. Ion conduction
+stays in the ionization package. The equation is solved fully nonlinearly by up
+to <code class="docutils literal notranslate"><span class="pre">electron_conduction_iterations</span></code> iterations of</p>
+<div class="math notranslate nohighlight">
+\[\left[\rho c_v(T^k) - \Delta t\,\nabla\!\cdot\!\kappa(T^k)\nabla\right]\delta
+  = E_e^n - E_e(T^k) + \Delta t\,\nabla\!\cdot\!\left(\kappa(T^k)\nabla T^k\right),
+\qquad T^{k+1} = T^k + \delta,\]</div>
+<p>with, if <code class="docutils literal notranslate"><span class="pre">electron_conduction_newton</span></code> (default <code class="docutils literal notranslate"><span class="pre">true</span></code>), the derivative
+<span class="math notranslate nohighlight">\(\partial\kappa/\partial T_e = s\,\kappa/T_e\)</span> of the face conductivity
+added to the Jacobian (<span class="math notranslate nohighlight">\(s\)</span> the exponent of the model in <span class="math notranslate nohighlight">\(T_e\)</span>;
+the multigrid preconditioner keeps the lagged-coefficient operator), and
+otherwise the lagged-coefficient (Picard) Jacobian. An update that would lower
+<span class="math notranslate nohighlight">\(T_e\)</span> by more than 90% is applied as <span class="math notranslate nohighlight">\(T_e\,e^{\delta/T_e}\)</span>. The
+iterations stop when <span class="math notranslate nohighlight">\(\sum|\delta|/\sum T_e\)</span> falls below
+<code class="docutils literal notranslate"><span class="pre">electron_conduction_tolerance</span></code> or the RMS over the cells of the residual of
+the iterate relative to <span class="math notranslate nohighlight">\(\rho c_{ve} T_e\)</span> falls below
+<code class="docutils literal notranslate"><span class="pre">electron_conduction_residual_tolerance</span></code> (default <code class="docutils literal notranslate"><span class="pre">0</span></code>, off), otherwise the
+step continues with a warning. The energies are updated by the divergence of
+the heat flux at the final iterate, so the step conserves energy to round-off
+whether or not it converged. The solver is BiCGSTAB preconditioned by geometric multigrid
+(<code class="docutils literal notranslate"><span class="pre">parthenon/mesh/multigrid</span> <span class="pre">=</span> <span class="pre">true</span></code> is required), with its options in the
+<code class="docutils literal notranslate"><span class="pre">&lt;generalized_ohm/conduction_solver_params&gt;</span></code> block.</p>
+<p><code class="docutils literal notranslate"><span class="pre">electron_conductivity_model</span></code> sets <span class="math notranslate nohighlight">\(\kappa\)</span> in each cell, and the face
+conductivity is the mean of the two cells:</p>
+<ul class="simple">
+<li><p><code class="docutils literal notranslate"><span class="pre">spitzer</span></code> (default): <code class="docutils literal notranslate"><span class="pre">electron_conductivity</span></code> times the Spitzer–Härm
+conductivity of the ionization package (<span class="math notranslate nohighlight">\(s = 5/2\)</span>), the materials of a
+mixed cell added with their volume fractions.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">constant</span></code>: <span class="math notranslate nohighlight">\(\kappa\)</span> = <code class="docutils literal notranslate"><span class="pre">electron_conductivity</span></code> (<span class="math notranslate nohighlight">\(s = 0\)</span>).</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">power_law</span></code>: <span class="math notranslate nohighlight">\(\kappa = \kappa_0\,(T_e/T_0)^n\)</span>, with <span class="math notranslate nohighlight">\(\kappa_0\)</span>
+= <code class="docutils literal notranslate"><span class="pre">electron_conductivity</span></code>, <span class="math notranslate nohighlight">\(T_0\)</span> =
+<code class="docutils literal notranslate"><span class="pre">electron_conductivity_temperature</span></code> and <span class="math notranslate nohighlight">\(n\)</span> =
+<code class="docutils literal notranslate"><span class="pre">electron_conductivity_exponent</span></code> (<span class="math notranslate nohighlight">\(s = n\)</span>).</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">braginskii</span></code>: <span class="math notranslate nohighlight">\(\kappa = \kappa_\perp\mathsf{I} + (\kappa_\parallel -
+\kappa_\perp)\hat{b}\hat{b}\)</span>, with <span class="math notranslate nohighlight">\(\kappa_\parallel\)</span> the <code class="docutils literal notranslate"><span class="pre">spitzer</span></code>
+conductivity and <span class="math notranslate nohighlight">\(\kappa_\perp/\kappa_\parallel\)</span> Braginskii’s ratio
+(Rev. Plasma Phys. 1, 205, 1965, Table 2, interpolated in <span class="math notranslate nohighlight">\(1/Z\)</span>) at
+the Hall parameter of each material. The anisotropic correction is
+symmetric and positive semi-definite, is in the operator on every
+multigrid level whose blocks are wider than one cell, and is lagged in the
+Newton Jacobian. It needs <code class="docutils literal notranslate"><span class="pre">physics/mhd</span> <span class="pre">=</span> <span class="pre">true</span></code> and
+<code class="docutils literal notranslate"><span class="pre">parthenon/mesh/nghost</span></code> of at least 2. The multigrid iterations still grow
+with resolution at strong anisotropy, so it is meant for <span class="math notranslate nohighlight">\(x_e \lesssim
+1\)</span> and <span class="math notranslate nohighlight">\(\kappa_\parallel/\kappa_\perp \lesssim 10\)</span>.</p></li>
+</ul>
+<p><code class="docutils literal notranslate"><span class="pre">electron_flux_limiter</span></code> <span class="math notranslate nohighlight">\(f &gt; 0\)</span> limits the heat flux smoothly: every
+electron coefficient (<span class="math notranslate nohighlight">\(\kappa_\parallel\)</span>, <span class="math notranslate nohighlight">\(\kappa_\perp\)</span>,
+<span class="math notranslate nohighlight">\(\kappa_\wedge\)</span> and <span class="math notranslate nohighlight">\(\beta\)</span>, in both the field and electron steps)
+is multiplied by <span class="math notranslate nohighlight">\(\phi = 1/(1 + |q|/(f q_{fs}))\)</span>, with <span class="math notranslate nohighlight">\(|q|\)</span> the
+Spitzer–Härm flux of <span class="math notranslate nohighlight">\(T_e^n\)</span> and <span class="math notranslate nohighlight">\(q_{fs} = n_e k_B T_e \sqrt{k_B
+T_e/m_e}\)</span> (<code class="docutils literal notranslate"><span class="pre">gol::heat_flux_ratio</span></code> holds <span class="math notranslate nohighlight">\(|q|/(f q_{fs})\)</span>), fixed for
+the step. The flux is bounded by about <span class="math notranslate nohighlight">\(f q_{fs}\)</span>. It needs
+<code class="docutils literal notranslate"><span class="pre">electron_conduction</span></code>.</p>
+<p>The time step limits the change of <span class="math notranslate nohighlight">\(T_e\)</span> across the step to about
+<code class="docutils literal notranslate"><span class="pre">fractional_change_scale</span></code> of <span class="math notranslate nohighlight">\(\max(T_e, T_\mathrm{floor})\)</span>, with
+<span class="math notranslate nohighlight">\(T_\mathrm{floor}\)</span> = <code class="docutils literal notranslate"><span class="pre">T_scale_floor</span></code>.</p>
+</section>
+<section id="thermoelectric-coupling">
+<h3>Thermoelectric Coupling<a class="headerlink" href="#thermoelectric-coupling" title="Link to this heading"></a></h3>
+<p><code class="docutils literal notranslate"><span class="pre">thermoelectric</span> <span class="pre">=</span> <span class="pre">true</span></code> adds the thermal force to Ohm’s law and the matching
+Peltier heat flux to the electron conduction, with <span class="math notranslate nohighlight">\(\beta =
+\beta_\perp\mathsf{I} + (\beta_\parallel - \beta_\perp)\hat{b}\hat{b}\)</span> of
+Braginskii’s Table 2 at the Hall parameter of each material, mixed by volume.
+With <span class="math notranslate nohighlight">\(\chi = c/(\sqrt{4\pi}e)\)</span>,</p>
+<div class="math notranslate nohighlight">
+\[\vec{\mathcal{E}}_s = -\chi k_B\,\beta\cdot\nabla T_e, \qquad
+\vec{q}_\Pi = -\chi k_B\,T_e\,\beta\cdot\vec{J}.\]</div>
+<p><span class="math notranslate nohighlight">\(\beta\)</span> is set at the start of the resistive step from <span class="math notranslate nohighlight">\(\vec{B}^n\)</span>
+and <span class="math notranslate nohighlight">\(T_e^n\)</span>. The Seebeck EMF of <span class="math notranslate nohighlight">\(T_e^n\)</span> enters the right-hand side
+of the field solve and the final EMF and Poynting flux, and the conduction step
+adds the Peltier flux of <span class="math notranslate nohighlight">\(\vec{J}^{n+1}\)</span>, explicit in each iterate.
+Both energies are updated by flux divergences, so the total energy is conserved
+to round-off and the discrete Seebeck work and Peltier heating cancel in space;
+the split in time leaves a remainder of first order in <span class="math notranslate nohighlight">\(\Delta t\)</span>. The
+cross-field part is the <code class="docutils literal notranslate"><span class="pre">nernst</span></code> and <code class="docutils literal notranslate"><span class="pre">ettingshausen</span></code> options. It needs the
+<code class="docutils literal notranslate"><span class="pre">braginskii</span></code> resistivity with <code class="docutils literal notranslate"><span class="pre">mode</span> <span class="pre">=</span> <span class="pre">implicit</span></code> and <code class="docutils literal notranslate"><span class="pre">electron_conduction</span> <span class="pre">=</span>
+<span class="pre">true</span></code>.</p>
+</section>
+<section id="biermann-battery">
+<h3>Biermann Battery<a class="headerlink" href="#biermann-battery" title="Link to this heading"></a></h3>
+<p><code class="docutils literal notranslate"><span class="pre">biermann</span> <span class="pre">=</span> <span class="pre">true</span></code> adds the EMF</p>
+<div class="math notranslate nohighlight">
+\[\vec{\mathcal{E}}_B = -\chi k_B\,T_e\nabla\ln n_e,\]</div>
+<p>the electron pressure gradient force less the gradient part, which generates
+no field. It is a source independent of <span class="math notranslate nohighlight">\(\vec{B}\)</span>, from <span class="math notranslate nohighlight">\(T_e\)</span> and
+<span class="math notranslate nohighlight">\(n_e\)</span> of the start of the step (<span class="math notranslate nohighlight">\(n_e\)</span> floored at the product of the
+ionization <code class="docutils literal notranslate"><span class="pre">zbar_floor</span></code> and <code class="docutils literal notranslate"><span class="pre">ion_number_density_floor</span></code>), built on the edges
+from node values so that no field is generated, to round-off, where
+<span class="math notranslate nohighlight">\(T_e\)</span> or <span class="math notranslate nohighlight">\(n_e\)</span> is uniform or <span class="math notranslate nohighlight">\(T_e\)</span> is affine in <span class="math notranslate nohighlight">\(\ln
+n_e\)</span>. It enters the field solve and the energy like the Seebeck EMF. It needs
+<code class="docutils literal notranslate"><span class="pre">mode</span> <span class="pre">=</span> <span class="pre">implicit</span></code> and ionization, with any resistivity model. Unresolved
+shocks generate field that does not converge with resolution (Graziani et al.
+2015), and no shock switch is applied.</p>
+</section>
+<section id="nernst-effect">
+<h3>Nernst Effect<a class="headerlink" href="#nernst-effect" title="Link to this heading"></a></h3>
+<p><code class="docutils literal notranslate"><span class="pre">nernst</span> <span class="pre">=</span> <span class="pre">true</span></code> adds the cross-field thermoelectric EMF,</p>
+<div class="math notranslate nohighlight">
+\[\vec{\mathcal{E}}_N = -\chi k_B\,\beta_\wedge\,\hat{b}\times\nabla T_e
+= -\vec{u}_N\times\vec{B}, \qquad
+\vec{u}_N = -\nu\,\nabla_\perp T_e, \qquad
+\nu = \frac{\beta_\wedge}{x_e}\frac{k_B\tau_e}{m_e},\]</div>
+<p>which advects the field down the electron temperature gradient.
+<span class="math notranslate nohighlight">\(\nu\)</span> (<code class="docutils literal notranslate"><span class="pre">ccbulk::nernst_coefficient</span></code>) is finite at <span class="math notranslate nohighlight">\(\vec{B} = 0\)</span>.
+The EMF is the donor-cell EMF of <span class="math notranslate nohighlight">\(\vec{u}_N\)</span> and <span class="math notranslate nohighlight">\(\vec{B}^n\)</span>,
+explicit, and enters the field solve and the energy like the Seebeck EMF. The
+time step is limited to <span class="math notranslate nohighlight">\(C / \max\sum_d |u_{N,d}|/\Delta x_d\)</span>, with the
+hydro <code class="docutils literal notranslate"><span class="pre">cfl</span></code> <span class="math notranslate nohighlight">\(C\)</span>. It needs the <code class="docutils literal notranslate"><span class="pre">braginskii</span></code> resistivity with <code class="docutils literal notranslate"><span class="pre">mode</span> <span class="pre">=</span>
+<span class="pre">implicit</span></code>.</p>
+</section>
+<section id="ettingshausen-effect">
+<h3>Ettingshausen Effect<a class="headerlink" href="#ettingshausen-effect" title="Link to this heading"></a></h3>
+<p><code class="docutils literal notranslate"><span class="pre">ettingshausen</span> <span class="pre">=</span> <span class="pre">true</span></code> adds the cross-field part of the Peltier heat flux,</p>
+<div class="math notranslate nohighlight">
+\[\vec{q}_E = -\chi k_B\,T_e\,\beta_\wedge\,\hat{b}\times\vec{J}
+= -\nu\,T_e\,\vec{B}\times\vec{J},\]</div>
+<p>with the <span class="math notranslate nohighlight">\(\nu\)</span> of the Nernst effect, of the field and current of
+<span class="math notranslate nohighlight">\(\vec{B}^{n+1}\)</span>, explicit in each iterate like the rest of the Peltier
+flux. With the Nernst EMF it exchanges energy reversibly between the field and
+the electrons. It has no time step limit of its own. It needs
+<code class="docutils literal notranslate"><span class="pre">thermoelectric</span> <span class="pre">=</span> <span class="pre">true</span></code>.</p>
+</section>
+<section id="righileduc-effect">
+<h3>Righi–Leduc Effect<a class="headerlink" href="#righileduc-effect" title="Link to this heading"></a></h3>
+<p><code class="docutils literal notranslate"><span class="pre">righi_leduc</span> <span class="pre">=</span> <span class="pre">true</span></code> adds the cross-field part of the electron heat flux,</p>
+<div class="math notranslate nohighlight">
+\[\vec{q}_{RL} = -\kappa_\wedge\,\hat{b}\times\nabla T_e
+= \nabla\times(T_e\vec{w}) + T_e\vec{u}, \qquad
+\vec{w} = \kappa_\wedge\hat{b}, \qquad \vec{u} = -\nabla\times\vec{w},\]</div>
+<p>with <span class="math notranslate nohighlight">\(\kappa_\wedge\)</span> from Braginskii’s table, zero at <span class="math notranslate nohighlight">\(\vec{B} =
+0\)</span>. Only the advective part <span class="math notranslate nohighlight">\(T_e\vec{u}\)</span> is kept, with <span class="math notranslate nohighlight">\(\vec{u}\)</span>
+(<code class="docutils literal notranslate"><span class="pre">gol::righi_leduc_velocity</span></code>) the discrete curl of <span class="math notranslate nohighlight">\(\vec{w}\)</span>
+(<code class="docutils literal notranslate"><span class="pre">gol::righi_leduc</span></code>) of <span class="math notranslate nohighlight">\(\vec{B}^{n+1}\)</span> and <span class="math notranslate nohighlight">\(T_e^n\)</span>, divergence
+free on every level, so a uniform <span class="math notranslate nohighlight">\(T_e\)</span> stays uniform with mesh
+refinement too. The flux is the upwind <span class="math notranslate nohighlight">\(T_e^n\)</span>, explicit and first order.
+The time step is limited to <span class="math notranslate nohighlight">\(C\min 2V\rho c_{v,e}/\sum_f |u_f| A_f\)</span>, with
+the hydro <code class="docutils literal notranslate"><span class="pre">cfl</span></code> <span class="math notranslate nohighlight">\(C\)</span>. Dropping <span class="math notranslate nohighlight">\(\nabla\times(T_e\vec{w})\)</span> changes
+the flux through the boundary of a non-periodic domain. It needs
+<code class="docutils literal notranslate"><span class="pre">electron_conductivity_model</span> <span class="pre">=</span> <span class="pre">braginskii</span></code>.</p>
+</section>
+</section>
+<section id="initial-conditions">
+<h2>Initial Conditions<a class="headerlink" href="#initial-conditions" title="Link to this heading"></a></h2>
+<p>The field is set from one of two optional methods of the Python class
+named in the <code class="docutils literal notranslate"><span class="pre">&lt;regions&gt;</span></code> block (Chapter <a class="reference internal" href="python_interface.html#chap-python"><span class="std std-ref">The Python Interface</span></a>). Both fill
+an <span class="math notranslate nohighlight">\((N,3)\)</span> output array in place:</p>
+<ul class="simple">
+<li><p><code class="docutils literal notranslate"><span class="pre">f_b_vector_potential(self,</span> <span class="pre">pos,</span> <span class="pre">a)</span></code> returns the vector potential
+<span class="math notranslate nohighlight">\(\vec{A}\)</span> at the cell edge centers. <code class="docutils literal notranslate"><span class="pre">ffbulk::bfield</span></code> is set to its
+discrete curl, so the initial <span class="math notranslate nohighlight">\(\nabla\!\cdot\!\vec{B}\)</span> is zero to
+round-off. This is the preferred method.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">f_b_bfield(self,</span> <span class="pre">pos,</span> <span class="pre">b)</span></code> returns <span class="math notranslate nohighlight">\(\vec{B}\)</span> at the face
+centers; each face keeps its normal component. Initialization stops
+with an error unless the resulting discrete
+<span class="math notranslate nohighlight">\(\nabla\!\cdot\!\vec{B}\)</span> vanishes to round-off. This suits fields
+that are uniform, or vary only along the face directions.</p></li>
+</ul>
+<p>Without either method <span class="math notranslate nohighlight">\(\vec{B} = 0\)</span>. Positions and vector
+components follow the same Cartesian convention as the other state
+setters: in cylindrical coordinates <code class="docutils literal notranslate"><span class="pre">self.x</span></code>, <code class="docutils literal notranslate"><span class="pre">self.y</span></code> and
+<code class="docutils literal notranslate"><span class="pre">self.z</span></code> index the <span class="math notranslate nohighlight">\(r\)</span>, <span class="math notranslate nohighlight">\(\phi\)</span> and <span class="math notranslate nohighlight">\(z\)</span> components.
+The magnetic energy of the initial field is added to the total energy
+automatically.</p>
+</section>
+<section id="diagnostics">
+<h2>Diagnostics<a class="headerlink" href="#diagnostics" title="Link to this heading"></a></h2>
+<p>The history file gains the total magnetic energy <code class="docutils literal notranslate"><span class="pre">ME</span></code> and the maximum
+of <span class="math notranslate nohighlight">\(|\nabla\!\cdot\!\vec{B}|\,\Delta x\)</span> (<code class="docutils literal notranslate"><span class="pre">max_divB_dx</span></code>, with
+<span class="math notranslate nohighlight">\(\Delta x\)</span> the smallest width of each cell), which should stay at
+round-off. With implicit resistivity it also records
+<code class="docutils literal notranslate"><span class="pre">resistivity_iterations</span></code>, the BiCGSTAB iterations of the latest
+resistive solve. With electron conduction it records
+<code class="docutils literal notranslate"><span class="pre">electron_conduction_iterations</span></code>, the nonlinear iterations of the latest
+step, and <code class="docutils literal notranslate"><span class="pre">electron_conduction_solver_iterations</span></code>, the most linear solver
+iterations of one of them. The cell-centered field <code class="docutils literal notranslate"><span class="pre">ccbulk::bfield</span></code> and the divergence
+<code class="docutils literal notranslate"><span class="pre">ccbulk::divb</span></code> can be added to the HDF5 outputs.</p>
+</section>
+<section id="example-decks">
+<h2>Example Decks<a class="headerlink" href="#example-decks" title="Link to this heading"></a></h2>
+<p><code class="docutils literal notranslate"><span class="pre">inputs/mhd/</span></code> holds the Brio–Wu shock tube (<code class="docutils literal notranslate"><span class="pre">brio_wu.py</span></code>), the
+Orszag–Tang vortex (<code class="docutils literal notranslate"><span class="pre">orszag_tang.py</span></code>), field loop advection in 2D and
+3D (<code class="docutils literal notranslate"><span class="pre">field_loop.py</span></code>, <code class="docutils literal notranslate"><span class="pre">--3d</span></code> for the loop inclined to the grid of
+Gardiner &amp; Stone 2008), and two cylindrical problems: field loop
+advection in <span class="math notranslate nohighlight">\(r\)</span>–<span class="math notranslate nohighlight">\(z\)</span> (<code class="docutils literal notranslate"><span class="pre">field_loop_rz.py</span></code>) and a rotating
+magnetized pinch equilibrium (<code class="docutils literal notranslate"><span class="pre">rotating_pinch.py</span></code>). The resistive
+decay of a force-free field (<code class="docutils literal notranslate"><span class="pre">resistive_decay.py</span></code>) and of toroidal or
+poloidal modes in <span class="math notranslate nohighlight">\(r\)</span>–<span class="math notranslate nohighlight">\(z\)</span> (<code class="docutils literal notranslate"><span class="pre">resistive_rz.py</span></code>) take
+<code class="docutils literal notranslate"><span class="pre">--eta</span></code> and <code class="docutils literal notranslate"><span class="pre">--implicit</span></code>. For a spatially varying <span class="math notranslate nohighlight">\(D_\eta\)</span>,
+<code class="docutils literal notranslate"><span class="pre">resistive_layers.py</span></code> decays the slowest discrete mode of two periodic
+layers whose power law diffusivities differ by <code class="docutils literal notranslate"><span class="pre">--contrast</span></code>, and
+<code class="docutils literal notranslate"><span class="pre">resistive_rz.py</span> <span class="pre">--soak</span></code> soaks an axial field into a conducting core
+<span class="math notranslate nohighlight">\(r &lt; 1/2\)</span> from a near vacuum, compared with a Bessel series.
+<code class="docutils literal notranslate"><span class="pre">resistive_heating.py</span></code> diffuses <span class="math notranslate nohighlight">\(B_y = B_0 + b_1\sin 2\pi x\)</span> with
+<span class="math notranslate nohighlight">\(B_0 \gg b_1\)</span>, so the internal energy gained in each cell is the Ohmic
+<span class="math notranslate nohighlight">\(D_\eta J^2\)</span> only with the Poynting flux.
+<code class="docutils literal notranslate"><span class="pre">rad_transport_mhd.py</span></code> drives an SN Marshak wave into a fixed medium
+threaded by a uniform field <code class="docutils literal notranslate"><span class="pre">--b0</span></code>, and its temperature matches the run
+without a field. <code class="docutils literal notranslate"><span class="pre">resistive_aniso.py</span></code> decays a Fourier mode across or along a
+strong uniform field in hydrogen with the <code class="docutils literal notranslate"><span class="pre">braginskii</span></code> model, and <code class="docutils literal notranslate"><span class="pre">--noise</span></code>
+adds a broad spectrum of modes. <code class="docutils literal notranslate"><span class="pre">conduction_aniso.py</span></code> decays an electron
+temperature mode with the <code class="docutils literal notranslate"><span class="pre">braginskii</span></code> conductivity in a uniform field along
+<code class="docutils literal notranslate"><span class="pre">--bdir</span></code>, across or along the wave vector, also with <code class="docutils literal notranslate"><span class="pre">--noise</span></code>.
+<code class="docutils literal notranslate"><span class="pre">heat_wave.py</span></code> runs the Zel’dovich heat wave of <span class="math notranslate nohighlight">\(\kappa \propto
+T^{5/2}\)</span> (<code class="docutils literal notranslate"><span class="pre">power_law</span></code>) against its self-similar solution, with
+<code class="docutils literal notranslate"><span class="pre">--iterations</span> <span class="pre">1</span></code> for the linearized step and <code class="docutils literal notranslate"><span class="pre">--newton</span></code>.
+<code class="docutils literal notranslate"><span class="pre">thermoelectric.py</span></code> generates a field from the Seebeck EMF of an electron
+temperature mode across a uniform field (<code class="docutils literal notranslate"><span class="pre">--case</span> <span class="pre">seebeck</span></code>), or balances the
+Seebeck work against the Peltier heating at a current (<code class="docutils literal notranslate"><span class="pre">--case</span> <span class="pre">peltier</span></code>).
+<code class="docutils literal notranslate"><span class="pre">biermann.py</span></code> generates a field from crossed electron temperature and density
+gradients (<code class="docutils literal notranslate"><span class="pre">--case</span> <span class="pre">cross</span></code>), or none with the temperature affine in the
+logarithm of the density, or uniform.
+<code class="docutils literal notranslate"><span class="pre">nernst.py</span></code> advects a field down an electron temperature mode by the Nernst
+effect: a uniform field across the gradient (<code class="docutils literal notranslate"><span class="pre">--case</span> <span class="pre">compress</span></code>), a field
+with a mode of its own (<code class="docutils literal notranslate"><span class="pre">--case</span> <span class="pre">advect</span></code>) or in the plane (<code class="docutils literal notranslate"><span class="pre">--case</span>
+<span class="pre">oblique</span></code>), or a field on the cold half only (<code class="docutils literal notranslate"><span class="pre">--case</span> <span class="pre">half</span></code>). <code class="docutils literal notranslate"><span class="pre">--length</span></code>
+and <code class="docutils literal notranslate"><span class="pre">--free_dt</span></code> shrink the domain until the Nernst limit sets the step.
+<code class="docutils literal notranslate"><span class="pre">ettingshausen.py</span></code> heats the electrons where a field mode is weakest by the
+Ettingshausen flux, at uniform temperature. <code class="docutils literal notranslate"><span class="pre">righi_leduc.py</span></code> carries heat
+along an electron temperature mode across a field mode by the Righi–Leduc flux
+(<code class="docutils literal notranslate"><span class="pre">--no_righi_leduc</span></code> for a control run). Each deck takes <code class="docutils literal notranslate"><span class="pre">--help</span></code>.</p>
+</section>
+<section id="input-parameters">
+<h2>Input Parameters<a class="headerlink" href="#input-parameters" title="Link to this heading"></a></h2>
+<table class="wraptable docutils align-default" id="id1">
+<caption><span class="caption-text">MHD parameters in the <code class="docutils literal notranslate"><span class="pre">&lt;physics&gt;</span></code> block.</span><a class="headerlink" href="#id1" title="Link to this table"></a></caption>
+<colgroup>
+<col style="width: 25.0%" />
+<col style="width: 12.0%" />
+<col style="width: 18.0%" />
+<col style="width: 45.0%" />
+</colgroup>
+<thead>
+<tr class="row-odd"><th class="head"><p>Parameter</p></th>
+<th class="head"><p>Type</p></th>
+<th class="head"><p>Default</p></th>
+<th class="head"><p>Description</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td><p>mhd</p></td>
+<td><p>bool</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">false</span></code></p></td>
+<td><p>Evolve the ideal MHD equations with constrained transport.</p></td>
+</tr>
+<tr class="row-odd"><td><p>generalized_ohm</p></td>
+<td><p>bool</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">false</span></code></p></td>
+<td><p>Enable the generalized Ohm’s law package (requires hydro).</p></td>
+</tr>
+</tbody>
+</table>
+<table class="wraptable docutils align-default" id="id2">
+<caption><span class="caption-text">Parameters of the <code class="docutils literal notranslate"><span class="pre">&lt;generalized_ohm&gt;</span></code> block (with <code class="docutils literal notranslate"><span class="pre">physics/generalized_ohm</span> <span class="pre">=</span> <span class="pre">true</span></code>).</span><a class="headerlink" href="#id2" title="Link to this table"></a></caption>
+<colgroup>
+<col style="width: 25.0%" />
+<col style="width: 12.0%" />
+<col style="width: 18.0%" />
+<col style="width: 45.0%" />
+</colgroup>
+<thead>
+<tr class="row-odd"><th class="head"><p>Parameter</p></th>
+<th class="head"><p>Type</p></th>
+<th class="head"><p>Default</p></th>
+<th class="head"><p>Description</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td><p>resistivity</p></td>
+<td><p>bool</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">true</span></code></p></td>
+<td><p>Ohmic resistivity (requires <code class="docutils literal notranslate"><span class="pre">physics/mhd</span></code>); the parameters from <code class="docutils literal notranslate"><span class="pre">eta</span></code> to
+<code class="docutils literal notranslate"><span class="pre">mode</span></code> apply only with it.</p></td>
+</tr>
+<tr class="row-odd"><td><p>eta</p></td>
+<td><p>Real</p></td>
+<td><p>—</p></td>
+<td><p>Magnetic diffusivity <span class="math notranslate nohighlight">\(D_\eta\)</span> (not the resistivity <span class="math notranslate nohighlight">\(\eta\)</span>), in
+length<sup>2</sup>/time; <span class="math notranslate nohighlight">\(D_{\eta,0}\)</span> of the power law, and a multiplier of the
+<code class="docutils literal notranslate"><span class="pre">spitzer</span></code> and <code class="docutils literal notranslate"><span class="pre">braginskii</span></code> diffusivities (required).</p></td>
+</tr>
+<tr class="row-even"><td><p>model</p></td>
+<td><p>string</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">constant</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">constant</span></code>, <code class="docutils literal notranslate"><span class="pre">power_law</span></code>, <code class="docutils literal notranslate"><span class="pre">spitzer</span></code> or <code class="docutils literal notranslate"><span class="pre">braginskii</span></code> (both need
+ionization).</p></td>
+</tr>
+<tr class="row-odd"><td><p>rho0</p></td>
+<td><p>Real</p></td>
+<td><p>—</p></td>
+<td><p>Reference density <span class="math notranslate nohighlight">\(\rho_0\)</span> of <code class="docutils literal notranslate"><span class="pre">power_law</span></code> (required).</p></td>
+</tr>
+<tr class="row-even"><td><p>exponent</p></td>
+<td><p>Real</p></td>
+<td><p>—</p></td>
+<td><p>Exponent <span class="math notranslate nohighlight">\(\alpha\)</span> of <code class="docutils literal notranslate"><span class="pre">power_law</span></code>, <span class="math notranslate nohighlight">\(D_\eta\propto\rho^{-\alpha}\)</span> (required).</p></td>
+</tr>
+<tr class="row-odd"><td><p>eta_min</p></td>
+<td><p>Real</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">0</span></code></p></td>
+<td><p>Lower bound of <span class="math notranslate nohighlight">\(D_\eta\)</span>.</p></td>
+</tr>
+<tr class="row-even"><td><p>eta_max</p></td>
+<td><p>Real</p></td>
+<td><p>largest Real</p></td>
+<td><p>Upper bound of <span class="math notranslate nohighlight">\(D_\eta\)</span>, e.g. its vacuum value.</p></td>
+</tr>
+<tr class="row-odd"><td><p>mode</p></td>
+<td><p>string</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">explicit</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">explicit</span></code> resistive EMF, or an operator-split <code class="docutils literal notranslate"><span class="pre">implicit</span></code> backward
+Euler step, which needs <code class="docutils literal notranslate"><span class="pre">parthenon/mesh/multigrid</span> <span class="pre">=</span> <span class="pre">true</span></code>.</p></td>
+</tr>
+<tr class="row-even"><td><p>electron_conduction</p></td>
+<td><p>bool</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">false</span></code></p></td>
+<td><p>Nonlinear electron conduction step (requires <code class="docutils literal notranslate"><span class="pre">physics/ionization</span></code> and
+<code class="docutils literal notranslate"><span class="pre">parthenon/mesh/multigrid</span></code>; excludes <code class="docutils literal notranslate"><span class="pre">ionization/electron_thermal_conduction</span></code>).</p></td>
+</tr>
+<tr class="row-odd"><td><p>electron_conductivity_model</p></td>
+<td><p>string</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">spitzer</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">constant</span></code>, <code class="docutils literal notranslate"><span class="pre">power_law</span></code>, <code class="docutils literal notranslate"><span class="pre">spitzer</span></code> or <code class="docutils literal notranslate"><span class="pre">braginskii</span></code> (requires <code class="docutils literal notranslate"><span class="pre">physics/mhd</span></code> and <code class="docutils literal notranslate"><span class="pre">nghost</span></code> <span class="math notranslate nohighlight">\(\ge\)</span> 2).</p></td>
+</tr>
+<tr class="row-even"><td><p>electron_conductivity</p></td>
+<td><p>Real</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">1</span></code></p></td>
+<td><p><span class="math notranslate nohighlight">\(\kappa_0\)</span>: the constant, the power-law coefficient or the multiplier of <code class="docutils literal notranslate"><span class="pre">spitzer</span></code>.</p></td>
+</tr>
+<tr class="row-odd"><td><p>electron_conductivity_temperature</p></td>
+<td><p>Real</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">1</span></code></p></td>
+<td><p><span class="math notranslate nohighlight">\(T_0\)</span> of <code class="docutils literal notranslate"><span class="pre">power_law</span></code>.</p></td>
+</tr>
+<tr class="row-even"><td><p>electron_conductivity_exponent</p></td>
+<td><p>Real</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">2.5</span></code></p></td>
+<td><p><span class="math notranslate nohighlight">\(n\)</span> of <code class="docutils literal notranslate"><span class="pre">power_law</span></code>.</p></td>
+</tr>
+<tr class="row-odd"><td><p>electron_conduction_iterations</p></td>
+<td><p>int</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">20</span></code></p></td>
+<td><p>Maximum nonlinear iterations; 1 for the linearized step.</p></td>
+</tr>
+<tr class="row-even"><td><p>electron_conduction_tolerance</p></td>
+<td><p>Real</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">1e-8</span></code></p></td>
+<td><p>Tolerance on <span class="math notranslate nohighlight">\(\sum|\delta T_e|/\sum T_e\)</span> of the iterations.</p></td>
+</tr>
+<tr class="row-odd"><td><p>electron_conduction_residual_tolerance</p></td>
+<td><p>Real</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">0</span></code></p></td>
+<td><p>Tolerance on the RMS relative residual of the iterations; 0 for none.</p></td>
+</tr>
+<tr class="row-even"><td><p>electron_conduction_newton</p></td>
+<td><p>bool</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">true</span></code></p></td>
+<td><p>Add the <span class="math notranslate nohighlight">\(\partial\kappa/\partial T_e\)</span> terms to the Jacobian (Newton).</p></td>
+</tr>
+<tr class="row-odd"><td><p>electron_flux_limiter</p></td>
+<td><p>Real</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">0</span></code></p></td>
+<td><p>Heat flux limiter <span class="math notranslate nohighlight">\(f\)</span>, bounding the flux by about <span class="math notranslate nohighlight">\(f n_e k_B T_e v_{te}\)</span> with a cell factor of <span class="math notranslate nohighlight">\(T_e^n\)</span> on <span class="math notranslate nohighlight">\(\kappa\)</span> and <span class="math notranslate nohighlight">\(\beta\)</span>; 0 for none.</p></td>
+</tr>
+<tr class="row-even"><td><p>thermoelectric</p></td>
+<td><p>bool</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">false</span></code></p></td>
+<td><p>Seebeck EMF and Peltier heat flux (requires <code class="docutils literal notranslate"><span class="pre">model</span> <span class="pre">=</span> <span class="pre">braginskii</span></code>, <code class="docutils literal notranslate"><span class="pre">mode</span> <span class="pre">=</span> <span class="pre">implicit</span></code> and <code class="docutils literal notranslate"><span class="pre">electron_conduction</span></code>).</p></td>
+</tr>
+<tr class="row-odd"><td><p>biermann</p></td>
+<td><p>bool</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">false</span></code></p></td>
+<td><p>Biermann battery EMF <span class="math notranslate nohighlight">\(-\chi k_B T_e\nabla\ln n_e\)</span> (requires <code class="docutils literal notranslate"><span class="pre">mode</span> <span class="pre">=</span> <span class="pre">implicit</span></code> and ionization).</p></td>
+</tr>
+<tr class="row-even"><td><p>nernst</p></td>
+<td><p>bool</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">false</span></code></p></td>
+<td><p>Nernst EMF <span class="math notranslate nohighlight">\(-\vec{u}_N\times\vec{B}\)</span>, with its time step limit (requires <code class="docutils literal notranslate"><span class="pre">model</span> <span class="pre">=</span> <span class="pre">braginskii</span></code> and <code class="docutils literal notranslate"><span class="pre">mode</span> <span class="pre">=</span> <span class="pre">implicit</span></code>).</p></td>
+</tr>
+<tr class="row-odd"><td><p>ettingshausen</p></td>
+<td><p>bool</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">false</span></code></p></td>
+<td><p>Ettingshausen heat flux <span class="math notranslate nohighlight">\(-\nu T_e\vec{B}\times\vec{J}\)</span> (requires <code class="docutils literal notranslate"><span class="pre">thermoelectric</span></code>).</p></td>
+</tr>
+<tr class="row-even"><td><p>righi_leduc</p></td>
+<td><p>bool</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">false</span></code></p></td>
+<td><p>Righi–Leduc heat flux <span class="math notranslate nohighlight">\(-\kappa_\wedge\hat{b}\times\nabla T_e\)</span>, with its time step limit (requires <code class="docutils literal notranslate"><span class="pre">electron_conductivity_model</span> <span class="pre">=</span> <span class="pre">braginskii</span></code>).</p></td>
+</tr>
+<tr class="row-odd"><td><p>fractional_change_scale</p></td>
+<td><p>Real</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">0.1</span></code></p></td>
+<td><p>Allowed fractional change of <span class="math notranslate nohighlight">\(T_e\)</span> in the step of the generalized Ohm’s law (time step limit).</p></td>
+</tr>
+<tr class="row-even"><td><p>T_scale_floor</p></td>
+<td><p>Real</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">1</span></code></p></td>
+<td><p>Temperature floor of the fractional change.</p></td>
+</tr>
+</tbody>
+</table>
+<p>The reconstruction (<code class="docutils literal notranslate"><span class="pre">recon</span></code>, <code class="docutils literal notranslate"><span class="pre">plm_slope_limit</span></code>) and <code class="docutils literal notranslate"><span class="pre">cfl</span></code> of the
+<code class="docutils literal notranslate"><span class="pre">&lt;hydro&gt;</span></code> block apply to MHD as well (Chapter <a class="reference internal" href="hydro.html#chap-hydro"><span class="std std-ref">Hydrodynamics</span></a>).</p>
+</section>
+<section id="registered-fields">
+<h2>Registered Fields<a class="headerlink" href="#registered-fields" title="Link to this heading"></a></h2>
+<p>With MHD enabled the hydro package registers the fields below in
+addition to those of Chapter <a class="reference internal" href="hydro.html#chap-hydro"><span class="std std-ref">Hydrodynamics</span></a>. <code class="docutils literal notranslate"><span class="pre">ffbulk</span></code> is
+<code class="docutils literal notranslate"><span class="pre">face_variables::face_averaged::bulk</span></code>, <code class="docutils literal notranslate"><span class="pre">eebulk</span></code> is
+<code class="docutils literal notranslate"><span class="pre">edge_variables::edge_averaged::bulk</span></code> and <code class="docutils literal notranslate"><span class="pre">ccbulk</span></code> is
+<code class="docutils literal notranslate"><span class="pre">cell_variables::cell_averaged::bulk</span></code>.</p>
+<table class="wraptable docutils align-default" id="tab-mhd-fields">
+<caption><span class="caption-text">Fields registered by the hydro package for MHD.</span><a class="headerlink" href="#tab-mhd-fields" title="Link to this table"></a></caption>
+<colgroup>
+<col style="width: 30.0%" />
+<col style="width: 14.0%" />
+<col style="width: 16.0%" />
+<col style="width: 40.0%" />
+</colgroup>
+<thead>
+<tr class="row-odd"><th class="head"><p>Field</p></th>
+<th class="head"><p>Symbol</p></th>
+<th class="head"><p>Components</p></th>
+<th class="head"><p>Metadata / description</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td><p>ffbulk::bfield</p></td>
+<td><p><span class="math notranslate nohighlight">\(\vec{B}\!\cdot\!\hat{n}\)</span></p></td>
+<td><p>—</p></td>
+<td><p>Face, Independent, WithFluxes, FillGhost, Vector; face-normal magnetic field. The edge fluxes hold the EMFs.</p></td>
+</tr>
+<tr class="row-odd"><td><p>ccbulk::bfield</p></td>
+<td><p><span class="math notranslate nohighlight">\(\vec{B}\)</span></p></td>
+<td><p>3</p></td>
+<td><p>Cell, Intensive, Vector, Derived, OneCopy; cell-centered magnetic field.</p></td>
+</tr>
+<tr class="row-even"><td><p>ccbulk::divb</p></td>
+<td><p><span class="math notranslate nohighlight">\(\nabla\!\cdot\!\vec{B}\)</span></p></td>
+<td><p>1</p></td>
+<td><p>Cell, Derived, OneCopy; discrete divergence of the field (diagnostic, filled before outputs).</p></td>
+</tr>
+<tr class="row-odd"><td><p>ffbulk::bnormal, ffbulk::vrho, ffbulk::emf</p></td>
+<td><p>—</p></td>
+<td><p>1, 1, 2</p></td>
+<td><p>Face, Derived, OneCopy, CellMemAligned; Riemann-solve scratch: a cell-aligned copy of the face-normal field, the upwind mass flux proxy and the two transverse face EMFs.</p></td>
+</tr>
+</tbody>
+</table>
+<table class="wraptable docutils align-default" id="id3">
+<caption><span class="caption-text">Fields registered by the generalized Ohm’s law package.</span><a class="headerlink" href="#id3" title="Link to this table"></a></caption>
+<colgroup>
+<col style="width: 30.0%" />
+<col style="width: 14.0%" />
+<col style="width: 16.0%" />
+<col style="width: 40.0%" />
+</colgroup>
+<thead>
+<tr class="row-odd"><th class="head"><p>Field</p></th>
+<th class="head"><p>Symbol</p></th>
+<th class="head"><p>Components</p></th>
+<th class="head"><p>Metadata / description</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td><p>ffbulk::resistive_bfield</p></td>
+<td><p><span class="math notranslate nohighlight">\(\vec{B}^*\!\cdot\!\hat{n}\)</span></p></td>
+<td><p>—</p></td>
+<td><p>Face, Derived, WithFluxes, FillGhost, Vector, GMGRestrict, GMGProlongate, OperatorSplit; unknown of the implicit resistive solve (implicit resistivity only). The edge fluxes hold <span class="math notranslate nohighlight">\(D_\eta\nabla\!\times\!\vec{B}^*\)</span>.</p></td>
+</tr>
+<tr class="row-odd"><td><p>ccbulk::Deta</p></td>
+<td><p><span class="math notranslate nohighlight">\(D_\eta\)</span></p></td>
+<td><p>1</p></td>
+<td><p>Cell, Derived, OneCopy; magnetic diffusivity from <code class="docutils literal notranslate"><span class="pre">generalized_ohm/model</span></code>.</p></td>
+</tr>
+<tr class="row-even"><td><p>eebulk::Deta</p></td>
+<td><p><span class="math notranslate nohighlight">\(D_{\eta,e}\)</span></p></td>
+<td><p>—</p></td>
+<td><p>Edge, Derived, OneCopy; harmonic mean of the cells around each edge, the curl-curl coefficient. Also GMGRestrict and OperatorSplit with implicit resistivity.</p></td>
+</tr>
+<tr class="row-odd"><td><p>ffbulk::Deta</p></td>
+<td><p><span class="math notranslate nohighlight">\(D_{\eta,f}\)</span></p></td>
+<td><p>—</p></td>
+<td><p>Face, Derived, OneCopy; mean of the two cells on each face, the grad-div coefficient. Also GMGRestrict and OperatorSplit with implicit resistivity.</p></td>
+</tr>
+<tr class="row-even"><td><p>ccbulk::Deta_aniso</p></td>
+<td><p><span class="math notranslate nohighlight">\(\mathsf{W}\)</span></p></td>
+<td><p>6</p></td>
+<td><p>Cell, Derived, OneCopy; anisotropic correction <span class="math notranslate nohighlight">\((D_\perp - D_\parallel)(\mathsf{I} - \hat{b}\hat{b})\)</span> of the <code class="docutils literal notranslate"><span class="pre">braginskii</span></code> model (not the full tensor), in Voigt order (xx, yy, zz, yz, zx, xy). Also OperatorSplit, GMGRestrict and FillGhost with implicit resistivity.</p></td>
+</tr>
+<tr class="row-odd"><td><p>ccbulk::resistive_cell_emf</p></td>
+<td><p><span class="math notranslate nohighlight">\(\mathsf{W}\vec{J} + \vec{\mathcal{E}}_s\)</span></p></td>
+<td><p>3</p></td>
+<td><p>Cell, Derived, OneCopy; cell-centered EMF of the anisotropic correction of the <code class="docutils literal notranslate"><span class="pre">braginskii</span></code> model and, with <code class="docutils literal notranslate"><span class="pre">thermoelectric</span></code>, the Seebeck EMF (scratch). Also OperatorSplit with implicit resistivity.</p></td>
+</tr>
+<tr class="row-even"><td><p>ccbulk::thermoelectric_perp, ccbulk::thermoelectric_aniso</p></td>
+<td><p><span class="math notranslate nohighlight">\(\chi k_B\beta_\perp\)</span>, <span class="math notranslate nohighlight">\(\vec{s}\)</span></p></td>
+<td><p>1, 3</p></td>
+<td><p>Cell, Derived, OneCopy, OperatorSplit; thermoelectric coefficient <span class="math notranslate nohighlight">\(\chi k_B\beta = \chi k_B\beta_\perp\mathsf{I} + \vec{s}\vec{s}^T\)</span>. <code class="docutils literal notranslate"><span class="pre">thermoelectric</span></code> only.</p></td>
+</tr>
+<tr class="row-odd"><td><p>ccbulk::nernst_coefficient, ccbulk::nernst_velocity</p></td>
+<td><p><span class="math notranslate nohighlight">\(\nu\)</span>, <span class="math notranslate nohighlight">\(\vec{u}_N\)</span></p></td>
+<td><p>1, 3</p></td>
+<td><p>Cell, Derived, OneCopy, OperatorSplit; Nernst coefficient and cell Nernst velocity. The coefficient with <code class="docutils literal notranslate"><span class="pre">nernst</span></code> or <code class="docutils literal notranslate"><span class="pre">ettingshausen</span></code>, the velocity with <code class="docutils literal notranslate"><span class="pre">nernst</span></code> only.</p></td>
+</tr>
+<tr class="row-even"><td><p>gol::D, gol::Dcell, gol::dDcell_dT</p></td>
+<td><p><span class="math notranslate nohighlight">\(\Delta t\,\kappa\)</span></p></td>
+<td><p>—, 1, 1</p></td>
+<td><p>Face and Cell, Derived, OneCopy, OperatorSplit; face and cell <span class="math notranslate nohighlight">\(\Delta t\,\kappa\)</span> of the electron conduction step, and <span class="math notranslate nohighlight">\(\partial(\Delta t\,\kappa)/\partial T_e\)</span> (<code class="docutils literal notranslate"><span class="pre">electron_conduction_newton</span></code> only). The face values are also GMGRestrict.</p></td>
+</tr>
+<tr class="row-odd"><td><p>gol::delta, gol::diag_loc</p></td>
+<td><p><span class="math notranslate nohighlight">\(\delta\)</span>, <span class="math notranslate nohighlight">\(\rho c_v\)</span></p></td>
+<td><p>1, 1</p></td>
+<td><p>Cell, Derived, OperatorSplit, GMGRestrict; unknown and heat capacity of the electron conduction iterations (<code class="docutils literal notranslate"><span class="pre">delta</span></code> also WithFluxes, FillGhost, GMGProlongate; <code class="docutils literal notranslate"><span class="pre">diag_loc</span></code> also OneCopy).</p></td>
+</tr>
+<tr class="row-even"><td><p>gol::temperature_old, gol::temp_tstep_criterion</p></td>
+<td><p><span class="math notranslate nohighlight">\(T_e^*\)</span>, <span class="math notranslate nohighlight">\(T_e^n\)</span></p></td>
+<td><p>1, 1</p></td>
+<td><p>Cell, Derived, OneCopy; electron temperature after the field step, and <span class="math notranslate nohighlight">\(T_e^n\)</span> until it becomes the time step criterion of the change of <span class="math notranslate nohighlight">\(T_e\)</span>.</p></td>
+</tr>
+<tr class="row-odd"><td><p>gol::heat_flux_ratio</p></td>
+<td><p><span class="math notranslate nohighlight">\(|q|/(f q_{fs})\)</span></p></td>
+<td><p>1</p></td>
+<td><p>Cell, Derived, OneCopy, FillGhost, OperatorSplit; ratio of the unlimited heat flux of <span class="math notranslate nohighlight">\(T_e^n\)</span> to the limit, every electron coefficient divided by one plus it. <code class="docutils literal notranslate"><span class="pre">electron_conduction</span></code> or <code class="docutils literal notranslate"><span class="pre">nernst</span></code>.</p></td>
+</tr>
+<tr class="row-even"><td><p>gol::Daniso</p></td>
+<td><p><span class="math notranslate nohighlight">\(\mathsf{W}\)</span></p></td>
+<td><p>6</p></td>
+<td><p>Cell, Derived, OneCopy, OperatorSplit, GMGRestrict, FillGhost; anisotropic correction <span class="math notranslate nohighlight">\(\mathsf{W} = \Delta t\,(\kappa_\parallel - \kappa_\perp)\hat{b}\hat{b}\)</span> of the <code class="docutils literal notranslate"><span class="pre">braginskii</span></code> model (not the full tensor), in Voigt order (xx, yy, zz, yz, zx, xy). <code class="docutils literal notranslate"><span class="pre">braginskii</span></code> only.</p></td>
+</tr>
+<tr class="row-odd"><td><p>gol::peltier</p></td>
+<td><p><span class="math notranslate nohighlight">\(\chi k_B\beta\cdot\vec{J}\)</span></p></td>
+<td><p>3</p></td>
+<td><p>Cell, Derived, OneCopy, Vector, OperatorSplit; cell Peltier vector of the current, the Peltier flux over <span class="math notranslate nohighlight">\(T_e\)</span>. <code class="docutils literal notranslate"><span class="pre">thermoelectric</span></code> only.</p></td>
+</tr>
+<tr class="row-even"><td><p>gol::righi_leduc</p></td>
+<td><p><span class="math notranslate nohighlight">\(\kappa_\wedge\hat{b}\)</span></p></td>
+<td><p>3</p></td>
+<td><p>Cell, Derived, OneCopy, Vector, OperatorSplit; Righi–Leduc vector <span class="math notranslate nohighlight">\(\vec{w}\)</span>, at unit time step after the time step estimate. <code class="docutils literal notranslate"><span class="pre">righi_leduc</span></code> only.</p></td>
+</tr>
+<tr class="row-odd"><td><p>gol::righi_leduc_velocity</p></td>
+<td><p><span class="math notranslate nohighlight">\(\vec{u} = -\nabla\times\vec{w}\)</span></p></td>
+<td><p>—</p></td>
+<td><p>Face, Derived, OneCopy, WithFluxes, OperatorSplit; Righi–Leduc velocity on the faces, its edge fluxes the edge <span class="math notranslate nohighlight">\(\vec{w}\)</span>. <code class="docutils literal notranslate"><span class="pre">righi_leduc</span></code> only.</p></td>
+</tr>
+</tbody>
+</table>
+</section>
+</section>
+
+
+           </div>
+          </div>
+          <footer><div class="rst-footer-buttons" role="navigation" aria-label="Footer">
+        <a href="hydro.html" class="btn btn-neutral float-left" title="Hydrodynamics" accesskey="p" rel="prev"><span class="fa fa-arrow-circle-left" aria-hidden="true"></span> Previous</a>
+        <a href="strength.html" class="btn btn-neutral float-right" title="Material Strength" accesskey="n" rel="next">Next <span class="fa fa-arrow-circle-right" aria-hidden="true"></span></a>
+    </div>
+
+  <hr/>
+
+  <div role="contentinfo">
+    <p>&#169; Copyright 2019-2026. Triad National Security.</p>
+  </div>
+
+  Built with <a href="https://www.sphinx-doc.org/">Sphinx</a> using a
+    <a href="https://github.com/readthedocs/sphinx_rtd_theme">theme</a>
+    provided by <a href="https://readthedocs.org">Read the Docs</a>.
+   
+
+</footer>
+        </div>
+      </div>
+    </section>
+  </div>
+  
+<div class="rst-versions" data-toggle="rst-versions" role="note" aria-label="versions">
+  <span class="rst-current-version" data-toggle="rst-current-version">
+    <span class="fa fa-book"> Other Versions</span>
+    v: lroberts36/gol-jdolence-port
+    <span class="fa fa-caret-down"></span>
+  </span>
+  <div class="rst-other-versions">
+    <dl>
+      <dt>Tags</dt>
+      <dd><a href="../../../../regression-gold-20260831/index.html">regression-gold-20260831</a></dd>
+      <dd><a href="../../../../regression-gold-20261117/index.html">regression-gold-20261117</a></dd>
+      <dd><a href="../../../../regression-gold-20261117b/index.html">regression-gold-20261117b</a></dd>
+      <dd><a href="../../../../regression-gold-20261218/src/packages/mhd.html">regression-gold-20261218</a></dd>
+    </dl>
+    <dl>
+      <dt>Branches</dt>
+      <dd><a href="../../../../HEAD/src/packages/mhd.html">HEAD</a></dd>
+      <dd><a href="../../../../jdolence/build_all/src/packages/mhd.html">jdolence/build_all</a></dd>
+      <dd><a href="../../../../jdolence/conduction_playground/src/packages/mhd.html">jdolence/conduction_playground</a></dd>
+      <dd><a href="../../../../jdolence/conduction_upgrades/src/packages/mhd.html">jdolence/conduction_upgrades</a></dd>
+      <dd><a href="../../../../jdolence/laser_refactor/src/packages/mhd.html">jdolence/laser_refactor</a></dd>
+      <dd><a href="../../../../jdolence/rshow_refactor/src/packages/mhd.html">jdolence/rshow_refactor</a></dd>
+      <dd><a href="../../../../jmm/alt-materials/index.html">jmm/alt-materials</a></dd>
+      <dd><a href="../../../../jmm/demo/index.html">jmm/demo</a></dd>
+      <dd><a href="../../../../jmm/faster-pte/index.html">jmm/faster-pte</a></dd>
+      <dd><a href="../../../../jmm/fix-jdolence-visualization/index.html">jmm/fix-jdolence-visualization</a></dd>
+      <dd><a href="../../../../jmm/openpmd/index.html">jmm/openpmd</a></dd>
+      <dd><a href="../../../../jmm/sw2lw-nccl/index.html">jmm/sw2lw-nccl</a></dd>
+      <dd><a href="../../../../jmm/try-pgen-mesh/index.html">jmm/try-pgen-mesh</a></dd>
+      <dd><a href="../../../../lfroberts36/diffusion-user-bcs/index.html">lfroberts36/diffusion-user-bcs</a></dd>
+      <dd><a href="mhd.html">lroberts36/gol-jdolence-port</a></dd>
+      <dd><a href="../../../nonlinear/src/packages/mhd.html">lroberts36/nonlinear</a></dd>
+      <dd><a href="../../../../main/src/packages/mhd.html">main</a></dd>
+      <dd><a href="../../../../pdmullen/closure/src/packages/mhd.html">pdmullen/closure</a></dd>
+      <dd><a href="../../../../pdmullen/demo/index.html">pdmullen/demo</a></dd>
+      <dd><a href="../../../../pdmullen/experimental/index.html">pdmullen/experimental</a></dd>
+      <dd><a href="../../../../pdmullen/flux_corr_trt/index.html">pdmullen/flux_corr_trt</a></dd>
+      <dd><a href="../../../../pdmullen/forrest/index.html">pdmullen/forrest</a></dd>
+      <dd><a href="../../../../pdmullen/grav/index.html">pdmullen/grav</a></dd>
+      <dd><a href="../../../../pdmullen/grav-mg-scaling/index.html">pdmullen/grav-mg-scaling</a></dd>
+      <dd><a href="../../../../pdmullen/no-pte/src/packages/mhd.html">pdmullen/no-pte</a></dd>
+      <dd><a href="../../../../pdmullen/shared-lim/src/packages/mhd.html">pdmullen/shared-lim</a></dd>
+      <dd><a href="../../../../pdmullen/sw2lw/index.html">pdmullen/sw2lw</a></dd>
+      <dd><a href="../../../../pdmullen/sw2lw-luke/index.html">pdmullen/sw2lw-luke</a></dd>
+      <dd><a href="../../../../pdmullen/void-grav/index.html">pdmullen/void-grav</a></dd>
+      <dd><a href="../../../../swjones/isotopic-diffusion/index.html">swjones/isotopic-diffusion</a></dd>
+      <dd><a href="../../../../swjones/rshow-compare/index.html">swjones/rshow-compare</a></dd>
+      <dd><a href="../../../../v2026.10.08-rc/index.html">v2026.10.08-rc</a></dd>
+    </dl>
+  </div>
+</div><script>
+      jQuery(function () {
+          SphinxRtdTheme.Navigation.enable(true);
+      });
+  </script> 
+
+</body>
+</html>
