@@ -425,23 +425,13 @@ inline auto inside_rectangle_lambda(ParameterInput *pin, const std::string &bloc
 FOREACH_REGION
 #undef REG
 
-#ifdef RIOT_ENABLE_CAD
+// a solid from an STL or (with RIOT_ENABLE_CAD) STEP file; see cad.cpp
 mask_func_t cad(ParameterInput *pin, const std::string &block_name);
-#else
-inline mask_func_t cad(ParameterInput *pin, const std::string &block_name) {
-  PARTHENON_FAIL("Riot not build with support for CAD initializiation.");
-  return mask_func_t{
-      [](const sample_positions_t &x) { return std::vector<bool>(x.size(), true); }};
-}
-#endif
 
 // build a map of region name to mask generator
 #define REG(name) {#name, name},
-inline std::map<std::string, mask_generator_t> region_mask_map({FOREACH_REGION
-#ifdef RIOT_ENABLE_CAD
-                                                                {"cad", cad}
-#endif
-});
+inline std::map<std::string, mask_generator_t>
+    region_mask_map({FOREACH_REGION{"cad", cad}});
 #undef REG
 
 #undef FOREACH_REGION

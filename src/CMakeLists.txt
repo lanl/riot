@@ -174,8 +174,14 @@ set (SRC_LIST
   variables.hpp
 )
 
+# CAD regions: STL support is always built; STEP needs Open CASCADE
+set (SRC_LIST ${SRC_LIST}
+  riot_pgen/cad.cpp
+  riot_pgen/cad/tri_mesh.cpp riot_pgen/cad/tri_mesh.hpp
+  riot_pgen/cad/mesh_solid.cpp riot_pgen/cad/mesh_solid.hpp
+)
 if (RIOT_BUILD_CAD)
-  set (SRC_LIST ${SRC_LIST} riot_pgen/cad.cpp riot_pgen/cad.hpp)
+  set (SRC_LIST ${SRC_LIST} riot_pgen/cad/step_reader.cpp riot_pgen/cad/step_reader.hpp)
   add_compile_definitions(RIOT_ENABLE_CAD)
 endif()
 

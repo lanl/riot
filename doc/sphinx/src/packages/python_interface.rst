@@ -90,9 +90,32 @@ Parameters for the class are passed through a companion block ``<name/params>``;
 CAD Geometry
 ------------
 
-When a region’s shape is too complex to express analytically or in a Python ``mask``, its geometry can be imported directly from a CAD model. Setting ``mask_type`` ``= cad`` makes RIOT read a solid from a STEP file and use it as the region mask; the region’s state is still set by the usual analytic or Python setters, so CAD supplies only the *shape*. This path is built on Open CASCADE (OCCT) and is compiled in only when RIOT is configured with ``-DRIOT_ENABLE_CAD``; a build without it will abort if a ``cad`` region is requested.
+When a region's shape is too complex to express analytically or in a Python ``mask``, its geometry can be imported from a CAD model. Setting ``mask_type`` ``= cad`` makes RIOT read a solid from an STL or STEP file and use it as the region mask; the region's state is still set by the usual analytic or Python setters, so CAD supplies only the *shape*. The format is chosen by the file extension (``.stl``, ``.step``, ``.stp``).
 
-A CAD region reads the parameters in the table below. The ``name`` of the region doubles as the label of the solid to extract from the STEP file, so a single file may hold several named parts, each selected by a different region.
+STL support is always built and has no external dependencies. STEP support uses Open CASCADE (OCCT) and is compiled in only when RIOT is configured with ``-DRIOT_BUILD_CAD=ON``; a build without it aborts if a STEP file is requested. A STEP part can always be exported to STL and used in a build without OCCT.
+
+How it works
+~~~~~~~~~~~~
+
+Both formats are reduced to a triangulated surface. STL files already are one. A STEP part is tessellated by OCCT so that the triangles deviate from the true surface by at most ``deflection``, which by default is half the finest spacing at which regions are ever sampled (the finest cell width divided by 2 to the power ``nlev_max``). Rank 0 reads and prepares the surface and broadcasts it, so the file is read once per run.
+
+Coincident vertices are merged, and the surface is checked to decide how points are classified:
+
+* **Closed and consistently oriented** (the usual case): a point is inside if the winding number along an axis-aligned ray is nonzero. This is exact, and overlapping or touching bodies are treated as their union.
+* **Closed but inconsistently oriented**: crossings along a ray are counted and a point is inside if the count is odd. This is also exact.
+* **Not closed** (holes): six axis-aligned rays vote, and ties are broken by the generalized winding number. A warning is printed. Points far from the holes are still classified correctly.
+
+Sample points are classified in batches. RIOT always samples on regular lattices, so each batch is split into rows of points along a line, and one line is intersected with the surface per row through a bounding-volume hierarchy. Each point is then classified by counting the crossings on one side of it. The intersection test is watertight: a line through an edge or vertex of the surface is counted exactly once. There are no tolerances, so thin features and sharp edges are resolved at whatever spacing the volume-fraction refinement (``nlev_min``, ``nlev_max`` in ``<regions>``) samples them.
+
+Coordinates and units
+~~~~~~~~~~~~~~~~~~~~~
+
+File coordinates are mapped to RIOT coordinates by :math:`x' = s\,R\,x + t`, set with ``scale``, ``rotate_axis``/``rotate_angle`` and ``translate``. STL files carry no units, so ``scale`` converts them, e.g. ``scale = 0.1`` for a model drawn in millimeters in a run in centimeters. STEP coordinates are first converted by OCCT into ``length_unit`` (default ``mm``); set ``length_unit = cm`` for a CGS run instead of using ``scale``.
+
+In ``UniformCylindrical`` runs the mesh radius maps to :math:`x` and the axial coordinate to :math:`z` (the :math:`y=0` plane of the model), so an axisymmetric part should have its axis along :math:`z`.
+
+Parameters
+~~~~~~~~~~
 
 .. list-table::
    :class: wraptable
@@ -110,24 +133,65 @@ A CAD region reads the parameters in the table below. The ``name`` of the region
    * - cadfile
      - string
      - —
-     - Path to the STEP (``.step``/``.stp``) file.
-   * - name
+     - Path to the STL (``.stl``) or STEP (``.step``/``.stp``) file.
+   * - part
      - string
-     - —
-     - Region label; also the name of the solid to extract from the file.
-   * - sample_dx_max
+     - ``name``
+     - STEP: label of the part, sub-assembly or instance to extract (anywhere in the assembly tree, with its placement). Every body under the label is included. ``*`` takes the whole file. If the label is not found, the error lists the labels in the file. ASCII STL: name of the ``solid`` section(s) to use; if none match, the whole file is used.
+   * - invert
+     - bool
+     - ``false``
+     - Use the complement of the solid.
+   * - scale
+     - Real
+     - ``1``
+     - Factor applied to file coordinates.
+   * - rotate_axis, rotate_angle
+     - Real[3], Real
+     - ``0,0,1``, ``0``
+     - Rotation (degrees) applied after scaling.
+   * - translate
+     - Real[3]
+     - ``0,0,0``
+     - Offset applied after scaling and rotation.
+   * - inside_rule
+     - string
+     - ``auto``
+     - Overrides the inside/outside test: ``nonzero``, ``parity``, ``vote`` or ``winding``.
+   * - weld_tolerance
      - Real
      - ``-1``
-     - Optional cap on the base sampling cell size; :math:`\le 0` derives it from the mesh.
-
-At initialization RIOT loads the STEP file, heals the imported solid (to tolerate models that are not perfectly watertight), and builds a cell-based adaptive mesh that brackets the part: it samples an inside/outside point classifier on a coarse node grid and refines only those cells whose corners disagree, so the boundary is resolved to a depth tied to the mesh’s refinement levels (``nlev_min``, ``nlev_max`` in the ``<regions>`` block, and ``numlevel`` for adaptive runs). During domain initialization the region mask is then a fast interpolated lookup on this structure. Because refinement keys on node sampling, a feature sharp enough to pierce a cell face without touching a node can be missed; ``sample_dx_max`` forces a finer base grid when that matters.
+     - Vertices closer than this (RIOT units) are merged. :math:`<0` uses :math:`10^{-8}` of the part's size. Raise it to close small gaps in a poor-quality mesh.
+   * - surface_output
+     - string
+     - —
+     - Write the final, transformed surface to this STL file (rank 0), to check placement and tessellation.
+   * - length_unit
+     - string
+     - ``mm``
+     - STEP only: unit the file is converted to (``mm``, ``cm``, ``m``, ``um``, ``in``, ``ft``).
+   * - deflection
+     - Real
+     - ``-1``
+     - STEP only: maximum distance between the tessellation and the true surface, in RIOT units. :math:`\le 0` uses half the finest sampling spacing.
+   * - angular_deflection
+     - Real
+     - ``0.3``
+     - STEP only: maximum angle (radians) between neighboring triangles on curved faces.
+   * - heal
+     - bool
+     - ``true``
+     - STEP only: run OCCT's ``ShapeFix`` on the part before tessellating.
 
 .. code:: python
 
    riot.input("regions", nlev_max=4)
    riot.input("region1", mask_type="cad", name="bracket", matid=1,
-              cadfile="assembly.step",
+              cadfile="assembly.step", length_unit="cm",
               c_m_rho=8.0, c_m_temperature=293.0)
+   riot.input("region2", mask_type="cad", name="housing", matid=2,
+              cadfile="housing.stl", scale=0.1,
+              c_m_rho=2.7, c_m_temperature=293.0)
 
 Here the solid named ``bracket`` inside ``assembly.step`` defines the region’s shape, while its material state is set analytically; the same region could instead draw its state from a Python class exactly as in the previous section.
 

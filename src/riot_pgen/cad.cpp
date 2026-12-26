@@ -12,223 +12,231 @@
 //========================================================================================
 // This file was made in part with generative AI.
 
-#include "cad.hpp"
-#include "region_primitives.hpp"
+// mask_type = cad: a region whose shape is a solid from an STL or STEP file.
+//
+// Both formats are reduced to a triangulated surface (STEP via OCCT tessellation, when
+// built with RIOT_BUILD_CAD), and the region mask classifies batches of sample points
+// against that surface directly (see cad/mesh_solid.hpp). Rank 0 reads and prepares the
+// surface and broadcasts it, so the file is read once per run.
 
-// ---- headers (OCCT) ----
-// github.com/Open-Cascade-SAS/OCCT
-#include <BRepBndLib.hxx>
-#include <BRepClass3d_SolidClassifier.hxx>
-#include <STEPCAFControl_Reader.hxx>
-#include <ShapeFix_Shape.hxx>
-#include <TDataStd_Name.hxx>
-#include <TDocStd_Document.hxx>
-#include <TopExp_Explorer.hxx>
-#include <TopoDS.hxx>
-#include <TopoDS_Face.hxx>
-#include <TopoDS_Solid.hxx>
-#include <XCAFApp_Application.hxx>
-#include <XCAFDoc_DocumentTool.hxx>
-#include <XCAFDoc_ShapeTool.hxx>
-#include <gp_Pnt.hxx>
-
-// ---- headers (STL) ----
 #include <algorithm>
+#include <cctype>
 #include <cmath>
+#include <iostream>
 #include <limits>
+#include <memory>
+#include <string>
+#include <type_traits>
 #include <vector>
 
-// =================== Utilities ===================
-//----------------------------------------------------------------------------------------
-//! \fn  bool PointInAABB
-//! \brief test whether a point is inside a bounding box
-bool PointInAABB(const gp_Pnt &p, const Bnd_Box &box, Real padTol) {
-  if (box.IsVoid()) return false;
-  Standard_Real xmin, ymin, zmin, xmax, ymax, zmax;
-  box.Get(xmin, ymin, zmin, xmax, ymax, zmax);
-  return (p.X() >= xmin - padTol && p.X() <= xmax + padTol) &&
-         (p.Y() >= ymin - padTol && p.Y() <= ymax + padTol) &&
-         (p.Z() >= zmin - padTol && p.Z() <= zmax + padTol);
+#include <globals.hpp>
+#include <utils/error_checking.hpp>
+
+#include "cad/mesh_solid.hpp"
+#include "cad/tri_mesh.hpp"
+#include "region_primitives.hpp"
+#ifdef RIOT_ENABLE_CAD
+#include "cad/step_reader.hpp"
+#endif
+
+namespace {
+
+std::string lower_extension(const std::string &file) {
+  const auto dot = file.find_last_of('.');
+  if (dot == std::string::npos) return "";
+  std::string ext = file.substr(dot + 1);
+  std::transform(ext.begin(), ext.end(), ext.begin(), ::tolower);
+  return ext;
 }
 
-//----------------------------------------------------------------------------------------
-//! \fn  static TopoDS_Shape HealShape
-//! \brief try to deal with CAD parts that are not water tight
-static TopoDS_Shape HealShape(const TopoDS_Shape &in, const double tol = 1.0e-7) {
-  Handle(ShapeFix_Shape) fixer = new ShapeFix_Shape(in);
-  fixer->SetPrecision(tol);
-  fixer->SetMaxTolerance(tol * 10.0);
-  fixer->Perform();
-  return fixer->Shape();
+// smallest spacing at which the region masks will ever be sampled: the finest cell
+// width, further divided by the volume-fraction subcell refinement
+Real finest_sample_spacing(ParameterInput *pin) {
+  int amr_levels = 1;
+  if (pin->DoesParameterExist("parthenon/mesh", "refinement") &&
+      pin->GetString("parthenon/mesh", "refinement") != "none") {
+    amr_levels = pin->GetOrAddInteger("parthenon/mesh", "numlevel", 1);
+  }
+  const int nlev_max = pin->DoesParameterExist("regions", "nlev_max")
+                           ? pin->GetInteger("regions", "nlev_max")
+                           : 0;
+  Real dx = std::numeric_limits<Real>::max();
+  for (int d = 1; d <= 3; d++) {
+    const std::string sd = std::to_string(d);
+    const int nx = pin->GetInteger("parthenon/mesh", "nx" + sd);
+    if (nx <= 1) continue;
+    const Real len = pin->GetReal("parthenon/mesh", "x" + sd + "max") -
+                     pin->GetReal("parthenon/mesh", "x" + sd + "min");
+    dx = std::min(dx, len / nx);
+  }
+  return dx / (1 << (amr_levels - 1)) / (1 << nlev_max);
 }
 
-//----------------------------------------------------------------------------------------
-//! \fn  std::string GetShapeLabelName
-//! \brief
-std::string GetShapeLabelName(const TDF_Label &label) {
-  Handle(TDataStd_Name) nameAttr;
-  if (label.FindAttribute(TDataStd_Name::GetID(), nameAttr)) {
-    TCollection_AsciiString ascii(nameAttr->Get());
-    return ascii.ToCString();
-  }
-  return {};
-}
-
-//----------------------------------------------------------------------------------------
-//! \fn  std::optional<TopoDS_Solid> LoadSolidFromSTEP
-//! \brief extract a CAD part from a STEP file
-std::optional<TopoDS_Solid> LoadSolidFromSTEP(const std::string &filename,
-                                              const std::string &regionName) {
-  // 1. Create a document and XDE shape tool
-  Handle(TDocStd_Document) doc;
-  Handle(XCAFApp_Application) app = XCAFApp_Application::GetApplication();
-  app->NewDocument("MDTV-XCAF", doc);
-
-  STEPCAFControl_Reader reader;
-  reader.SetColorMode(Standard_False);
-  reader.SetNameMode(Standard_True);
-  reader.SetLayerMode(Standard_False);
-
-  IFSelect_ReturnStatus status = reader.ReadFile(filename.c_str());
-  if (status != IFSelect_RetDone) {
-    std::cerr << "Failed to read STEP file: " << filename << std::endl;
-    return std::nullopt;
-  }
-
-  // 2. Transfer to XDE document
-  if (!reader.Transfer(doc)) {
-    std::cerr << "Failed to transfer STEP file into XDE document.\n";
-    return std::nullopt;
-  }
-
-  // 3. Access the shape tool
-  Handle(XCAFDoc_ShapeTool) shapeTool = XCAFDoc_DocumentTool::ShapeTool(doc->Main());
-  if (shapeTool.IsNull()) {
-    std::cerr << "No ShapeTool found in document.\n";
-    return std::nullopt;
-  }
-
-  // 4. Iterate over shapes and match by name
-  TDF_LabelSequence labels;
-  shapeTool->GetFreeShapes(labels);
-
-  for (Standard_Integer i = 1; i <= labels.Length(); ++i) {
-    TDF_Label label = labels.Value(i);
-    auto labelName = GetShapeLabelName(label);
-    TCollection_ExtendedString xname;
-    if (labelName == regionName) {
-      TopoDS_Shape shape_orig = shapeTool->GetShape(label);
-      TopoDS_Shape shape = HealShape(shape_orig);
-      // If the shape itself isn’t a solid, search inside for one
-      if (shape.ShapeType() == TopAbs_SOLID) {
-        return TopoDS::Solid(shape);
+#ifdef MPI_PARALLEL
+void broadcast(riot_cad::TriMesh &mesh) {
+  int64_t sizes[2] = {static_cast<int64_t>(mesh.verts.size()),
+                      static_cast<int64_t>(mesh.tris.size())};
+  PARTHENON_MPI_CHECK(MPI_Bcast(sizes, 2, MPI_INT64_T, 0, MPI_COMM_WORLD));
+  mesh.verts.resize(sizes[0]);
+  mesh.tris.resize(sizes[1]);
+  // in chunks, to stay below the int count limit of MPI
+  auto bcast = [](void *data, int64_t count, MPI_Datatype type) {
+    constexpr int64_t chunk = 1 << 28;
+    for (int64_t off = 0; off < count; off += chunk) {
+      const int n = static_cast<int>(std::min(chunk, count - off));
+      if (type == MPI_DOUBLE) {
+        PARTHENON_MPI_CHECK(
+            MPI_Bcast(static_cast<double *>(data) + off, n, type, 0, MPI_COMM_WORLD));
       } else {
-        for (TopExp_Explorer ex(shape, TopAbs_SOLID); ex.More(); ex.Next()) {
-          return TopoDS::Solid(ex.Current());
-        }
+        PARTHENON_MPI_CHECK(
+            MPI_Bcast(static_cast<int32_t *>(data) + off, n, type, 0, MPI_COMM_WORLD));
       }
     }
-  }
-
-  std::cerr << "Region \"" << regionName << "\" not found in file " << filename << "\n";
-  return std::nullopt;
+  };
+  bcast(mesh.verts.data(), 3 * sizes[0], MPI_DOUBLE);
+  bcast(mesh.tris.data(), 3 * sizes[1], MPI_INT32_T);
 }
+#endif
 
-//----------------------------------------------------------------------------------------
-//! \fn  auto SetBaseDx
-//! \brief
-auto SetBaseDx(ParameterInput *pin, parthenon::RegionSize &ds) {
-  int nlevels = 1;
-  if (pin->DoesParameterExist("parthenon/mesh", "refinement")) {
-    std::string refine = pin->GetString("parthenon/mesh", "refinement");
-    if (refine == "adaptive") {
-      nlevels = pin->GetInteger("parthenon/mesh", "numlevel");
-    }
-  }
-  std::array<Real, 3> dx;
-  for (int d = X1DIR; d <= X3DIR; d++) {
-    auto dir = static_cast<parthenon::CoordinateDirection>(d);
-    dx[d - X1DIR] = (ds.xmax(dir) - ds.xmin(dir)) / ds.nx(dir);
-  }
-  return std::make_tuple(nlevels, dx);
-}
+} // namespace
 
 namespace region_primitives {
 
 //----------------------------------------------------------------------------------------
 //! \fn  mask_func_t cad
-//! \brief
-mask_func_t cad(ParameterInput *pin, const std::string &block_name) {
-  std::string cad_name = pin->GetString(block_name, "cadfile");
-  std::string reg_name = pin->GetString(block_name, "name");
-  auto solid_opt = LoadSolidFromSTEP(cad_name, reg_name);
-  PARTHENON_REQUIRE(static_cast<bool>(solid_opt), "Failed to find region in cad file");
-  auto solid = solid_opt.value();
+//! \brief mask function of a region defined by a solid in an STL or STEP file
+mask_func_t cad(ParameterInput *pin, const std::string &block) {
+  using namespace riot_cad;
+  const std::string file =
+      pin->GetString(block, "cadfile", "STL (.stl) or STEP (.step/.stp) file");
+  const std::string default_part =
+      pin->DoesParameterExist(block, "name") ? pin->GetString(block, "name") : "";
+  const bool part_given = pin->DoesParameterExist(block, "part");
+  const std::string part = pin->GetOrAddString(
+      block, "part", default_part,
+      "Label of the part to extract (STEP), or of the solid section (ASCII STL). "
+      "Defaults to the region name. \"*\" takes everything in a STEP file.");
+  const bool invert = pin->GetOrAddBoolean(block, "invert", false);
 
-  // BRep
-  auto healedShape = HealShape(TopoDS_Shape(solid), 1.e-6);
-  auto classifier = std::make_shared<BRepClass3d_SolidClassifier>();
-  classifier->Load(healedShape);
-  auto aabb = std::make_shared<Bnd_Box>();
-  BRepBndLib::Add(healedShape, *aabb, false);
-  // End BRep
-
-  const Real tol = 1.e-9;
-
-  std::array<Real, 3> xmin, xmax;
-  aabb->Get(xmin[0], xmin[1], xmin[2], xmax[0], xmax[1], xmax[2]);
-  auto [ds, bs] = parthenon::Mesh::GetRegionSizes(pin);
-  for (int i = 0; i < 3; i++) {
-    auto dir = static_cast<parthenon::CoordinateDirection>(i + X1DIR);
-    xmin[i] = std::max(xmin[i], ds.xmin(dir));
-    xmax[i] = std::min(xmax[i], ds.xmax(dir));
-  }
-  auto [n_amr_levels, dx_base] = SetBaseDx(pin, ds);
-  Real dx_max =
-      pin->GetOrAddReal(block_name, "sample_dx_max", -1.0,
-                        "The maximum dx of the base Part mesh representing a CAD part.");
-  if (dx_max > 0.0) {
-    for (int i = 0; i < 3; i++)
-      dx_base[i] = std::min(dx_base[i], dx_max);
-  }
-  int nlev_min = pin->GetInteger("regions", "nlev_min");
-  int nlev_max = pin->GetInteger("regions", "nlev_max");
-  std::array<int, 3> npart{static_cast<int>((xmax[0] - xmin[0]) / dx_base[0]) + 1,
-                           static_cast<int>((xmax[1] - xmin[1]) / dx_base[1]) + 1,
-                           static_cast<int>((xmax[2] - xmin[2]) / dx_base[2]) + 1};
-  // make the base mesh at least 16 on a side, somewhat arbitrarily
-  for (int i = 0; i < 3; i++)
-    npart[i] = std::max(npart[i], 16);
-
-  // build a lambda that tests whether a set of points is inside or outside
-  // of the part we just loaded using OCCT's classifier
-  auto cad_test = [=](const sample_positions_t &x) {
-    std::vector<bool> mask(x.size());
-    for (int i = 0; i < x.size(); ++i) {
-      gp_Pnt pos(x(i, 0), x(i, 1), x(i, 2));
-      if (!PointInAABB(pos, *aabb, tol)) {
-        mask[i] = false;
-        continue;
-      }
-      classifier->Perform(pos, tol);
-      TopAbs_State st = classifier->State();
-      mask[i] = (st == TopAbs_IN || st == TopAbs_ON);
+  Transform xform;
+  xform.scale = pin->GetOrAddReal(block, "scale", 1.0,
+                                  "Factor converting file coordinates to riot units");
+  {
+    auto tr = pin->GetOrAddVector<Real>(block, "translate", std::vector<Real>{0, 0, 0},
+                                        "Offset applied after scaling and rotation");
+    auto ax = pin->GetOrAddVector<Real>(block, "rotate_axis", std::vector<Real>{0, 0, 1},
+                                        "Axis of rotation applied after scaling");
+    PARTHENON_REQUIRE_THROWS(tr.size() == 3 && ax.size() == 3,
+                             block + ": translate and rotate_axis need 3 components");
+    for (int d = 0; d < 3; d++) {
+      xform.translate[d] = tr[d];
+      xform.rotate_axis[d] = ax[d];
     }
+  }
+  xform.rotate_angle_deg =
+      pin->GetOrAddReal(block, "rotate_angle", 0.0, "Rotation angle in degrees");
+  const Rule rule = rule_from_string(pin->GetOrAddString(
+      block, "inside_rule", "auto",
+      "Inside/outside test: auto, nonzero, parity, vote, or winding"));
+  const Real weld_tol_in = pin->GetOrAddReal(
+      block, "weld_tolerance", -1.0,
+      "Vertices closer than this (riot units) are merged; < 0 picks 1e-8 of the size");
+  const std::string tess_out = pin->GetOrAddString(
+      block, "surface_output", "",
+      "If set, rank 0 writes the final (transformed) surface to this STL file");
+
+  const std::string ext = lower_extension(file);
+  const bool is_step = (ext == "step" || ext == "stp");
+  PARTHENON_REQUIRE_THROWS(is_step || ext == "stl",
+                           block + ": cadfile must end in .stl, .step, or .stp");
+
+#ifdef RIOT_ENABLE_CAD
+  StepOptions step_opts;
+  if (is_step) {
+    step_opts.part = part;
+    step_opts.length_unit = pin->GetOrAddString(
+        block, "length_unit", "mm",
+        "Unit that STEP coordinates are converted to before scale is applied");
+    const Real defl = pin->GetOrAddReal(
+        block, "deflection", -1.0,
+        "Tessellation chord tolerance in riot units; < 0 uses half the finest sampling "
+        "spacing");
+    step_opts.linear_deflection =
+        (defl > 0.0 ? defl : 0.5 * finest_sample_spacing(pin)) / std::abs(xform.scale);
+    step_opts.angular_deflection = pin->GetOrAddReal(
+        block, "angular_deflection", 0.3, "Tessellation angle tolerance in radians");
+    step_opts.heal =
+        pin->GetOrAddBoolean(block, "heal", true, "Run ShapeFix on the part");
+  }
+#else
+  PARTHENON_REQUIRE_THROWS(!is_step,
+                           block + ": reading STEP files requires building riot with "
+                                   "-DRIOT_BUILD_CAD=ON (Open CASCADE). Alternatively, "
+                                   "export the part as STL.");
+#endif
+
+  TriMesh mesh;
+  std::string load_error, load_note;
+  if (parthenon::Globals::my_rank == 0) {
+    try {
+      if (is_step) {
+#ifdef RIOT_ENABLE_CAD
+        mesh = read_step(file, step_opts);
+#endif
+      } else {
+        bool matched = false;
+        mesh = read_stl(file, part, &matched);
+        if (part_given && !matched)
+          load_note = "(no solid named \"" + part + "\"; whole file used)";
+      }
+      apply(mesh, xform);
+      const Real wtol = weld_tol_in >= 0.0 ? weld_tol_in : 1.e-8 * mesh.bbox_diagonal();
+      weld(mesh, wtol);
+    } catch (const std::exception &e) {
+      load_error = e.what();
+      mesh = TriMesh();
+    }
+  }
+#ifdef MPI_PARALLEL
+  {
+    // share failure with every rank so they all abort the same way
+    int failed = !load_error.empty();
+    PARTHENON_MPI_CHECK(MPI_Bcast(&failed, 1, MPI_INT, 0, MPI_COMM_WORLD));
+    if (failed && load_error.empty()) load_error = "failed on rank 0";
+    if (!failed) broadcast(mesh);
+  }
+#endif
+  PARTHENON_REQUIRE_THROWS(load_error.empty(),
+                           block + ": could not load " + file + ": " + load_error);
+
+  auto solid = std::make_shared<MeshSolid>(std::move(mesh), rule);
+  if (parthenon::Globals::my_rank == 0) {
+    const auto &rep = solid->report();
+    std::cout << block << ": " << file << (part.empty() ? "" : " [" + part + "] ")
+              << load_note << ": " << rep.summary() << "; rule "
+              << to_string(solid->rule()) << std::endl;
+    if (rep.closure == Closure::open) {
+      PARTHENON_WARN(block + ": CAD surface is not closed; inside/outside near the "
+                             "holes is approximate. Consider repairing it or raising "
+                             "weld_tolerance.");
+    }
+    if (!tess_out.empty()) write_stl(tess_out, solid->mesh(), block);
+  }
+
+  return [solid, invert](const sample_positions_t &x) {
+    const std::size_t n = x.size();
+    std::vector<char> in(n);
+    if constexpr (std::is_same_v<Real, double>) {
+      if (n > 0) solid->classify(x.vec.data(), n, in.data());
+    } else {
+      std::vector<double> xd(x.vec.begin(), x.vec.begin() + 3 * n);
+      if (n > 0) solid->classify(xd.data(), n, in.data());
+    }
+    mask_t mask(n);
+    for (std::size_t i = 0; i < n; i++)
+      mask[i] = static_cast<bool>(in[i]) ^ invert;
     return mask;
   };
-
-  // now use that lambda to build a cell-based AMR mesh representation of the part
-  // i.e. a structured set of points where we know the classification as a basis
-  // fast queries when we are actually initializing the domain
-  auto cad_mask = std::make_shared<PartMesh>(
-      (dx_max > 0.0 ? 0 : nlev_max + n_amr_levels - 1), npart, xmin, xmax);
-  cad_mask->build(cad_test);
-
-  // this is actually the mask function we'll use for this cad region
-  // it uses the cell-based AMR representation to make fast queries to decide the mask
-  // value at a given {x, y, z}
-  return base_region_loop(
-      [=](const Real x, const Real y, const Real z) { return cad_mask->mask(x, y, z); });
 }
 
 } // namespace region_primitives
