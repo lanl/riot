@@ -114,97 +114,26 @@ inline uint64_t bits(double x) {
 } // namespace
 
 // =================== construction ===================
-MeshSolid::MeshSolid(TriMesh mesh, Rule rule) : mesh_(std::move(mesh)) {
-  if (mesh_.tris.empty()) throw std::runtime_error("CAD surface has no triangles");
-  report_ = analyze(mesh_);
-  // make outward normals outward so the winding number is +1 inside
-  if (report_.signed_volume < 0.0 && report_.closure != Closure::even) {
-    flip(mesh_);
-    report_.signed_volume = -report_.signed_volume;
-  }
-  if (rule == Rule::automatic) {
-    switch (report_.closure) {
-    case Closure::balanced:
-      rule_ = Rule::nonzero;
-      break;
-    case Closure::even:
-      rule_ = Rule::parity;
-      break;
-    case Closure::open:
-      rule_ = Rule::vote;
-      break;
-    }
-  } else {
-    rule_ = rule;
-  }
-  bounds_ = mesh_.bounds();
+namespace {
+constexpr uint64_t kImageMagic = 0x726f6974636164ull; // "riotcad"
+constexpr int64_t kAlign = 64;
+inline int64_t align_up(int64_t n) { return (n + kAlign - 1) / kAlign * kAlign; }
 
-  const auto ntri = static_cast<int32_t>(mesh_.tris.size());
-  tri_order_.resize(ntri);
-  std::vector<Vec3> centroids(ntri);
-  for (int32_t t = 0; t < ntri; t++) {
-    tri_order_[t] = t;
-    const auto &tr = mesh_.tris[t];
-    for (int d = 0; d < 3; d++)
-      centroids[t][d] =
-          (mesh_.verts[tr[0]][d] + mesh_.verts[tr[1]][d] + mesh_.verts[tr[2]][d]) / 3.0;
-  }
-  nodes_.reserve(2 * (ntri / kLeafSize + 1));
-  build(0, ntri, centroids, 0);
-}
+// topology of the hierarchy while it is built; preorder, so a node's triangles are the
+// contiguous range [first, first + count) of the build order
+struct BuildNode {
+  int32_t a, b; // children, or b < 0 for a leaf
+  int32_t first, count;
+};
 
-int32_t MeshSolid::build(int32_t first, int32_t count, std::vector<Vec3> &centroids,
-                         int depth) {
-  const auto id = static_cast<int32_t>(nodes_.size());
-  nodes_.emplace_back();
-  {
-    Node &nd = nodes_[id];
-    for (int d = 0; d < 3; d++) {
-      nd.lo[d] = std::numeric_limits<double>::max();
-      nd.hi[d] = -std::numeric_limits<double>::max();
-    }
-    nd.area_normal = {0, 0, 0};
-    Vec3 c{0, 0, 0};
-    double area_sum = 0.0;
-    for (int32_t n = first; n < first + count; n++) {
-      const auto &tr = mesh_.tris[tri_order_[n]];
-      for (int k = 0; k < 3; k++) {
-        const auto &p = mesh_.verts[tr[k]];
-        for (int d = 0; d < 3; d++) {
-          nd.lo[d] = std::min(nd.lo[d], p[d]);
-          nd.hi[d] = std::max(nd.hi[d], p[d]);
-        }
-      }
-      const auto an = cross(sub(mesh_.verts[tr[1]], mesh_.verts[tr[0]]),
-                            sub(mesh_.verts[tr[2]], mesh_.verts[tr[0]]));
-      const double area = 0.5 * norm(an);
-      for (int d = 0; d < 3; d++) {
-        nd.area_normal[d] += 0.5 * an[d];
-        c[d] += area * centroids[tri_order_[n]][d];
-      }
-      area_sum += area;
-    }
-    if (area_sum > 0.0) {
-      for (int d = 0; d < 3; d++)
-        c[d] /= area_sum;
-    } else {
-      for (int d = 0; d < 3; d++)
-        c[d] = 0.5 * (nd.lo[d] + nd.hi[d]);
-    }
-    nd.centroid = c;
-    double r = 0.0;
-    for (int32_t n = first; n < first + count; n++) {
-      const auto &tr = mesh_.tris[tri_order_[n]];
-      for (int k = 0; k < 3; k++)
-        r = std::max(r, norm(sub(mesh_.verts[tr[k]], c)));
-    }
-    nd.radius = r;
-  }
-
+int32_t build_topology(int32_t first, int32_t count, const std::vector<Vec3> &centroids,
+                       std::vector<int32_t> &order, std::vector<BuildNode> &nodes,
+                       int depth) {
+  const auto id = static_cast<int32_t>(nodes.size());
+  nodes.push_back({0, 0, first, count});
   if (count <= kLeafSize || depth > 60) {
-    nodes_[id].leaf = true;
-    nodes_[id].left_or_first = first;
-    nodes_[id].right_or_count = count;
+    nodes[id].a = first;
+    nodes[id].b = -count;
     return id;
   }
   // median split along the longest axis of the centroid bounds
@@ -213,24 +142,191 @@ int32_t MeshSolid::build(int32_t first, int32_t count, std::vector<Vec3> &centro
   Vec3 chi{-clo[0], -clo[1], -clo[2]};
   for (int32_t n = first; n < first + count; n++) {
     for (int d = 0; d < 3; d++) {
-      clo[d] = std::min(clo[d], centroids[tri_order_[n]][d]);
-      chi[d] = std::max(chi[d], centroids[tri_order_[n]][d]);
+      clo[d] = std::min(clo[d], centroids[order[n]][d]);
+      chi[d] = std::max(chi[d], centroids[order[n]][d]);
     }
   }
   int axis = 0;
   for (int d = 1; d < 3; d++)
     if (chi[d] - clo[d] > chi[axis] - clo[axis]) axis = d;
   const int32_t half = count / 2;
-  std::nth_element(tri_order_.begin() + first, tri_order_.begin() + first + half,
-                   tri_order_.begin() + first + count, [&](int32_t a, int32_t b) {
-                     return centroids[a][axis] < centroids[b][axis];
-                   });
-  const int32_t left = build(first, half, centroids, depth + 1);
-  const int32_t right = build(first + half, count - half, centroids, depth + 1);
-  nodes_[id].leaf = false;
-  nodes_[id].left_or_first = left;
-  nodes_[id].right_or_count = right;
+  std::nth_element(
+      order.begin() + first, order.begin() + first + half, order.begin() + first + count,
+      [&](int32_t x, int32_t y) { return centroids[x][axis] < centroids[y][axis]; });
+  const int32_t left = build_topology(first, half, centroids, order, nodes, depth + 1);
+  const int32_t right =
+      build_topology(first + half, count - half, centroids, order, nodes, depth + 1);
+  nodes[id].a = left;
+  nodes[id].b = right;
   return id;
+}
+} // namespace
+
+MeshSolid::MeshSolid(TriMesh mesh, Rule rule) {
+  if (mesh.tris.empty()) throw std::runtime_error("CAD surface has no triangles");
+  if (mesh.tris.size() >
+      static_cast<std::size_t>(std::numeric_limits<int32_t>::max() / 2))
+    throw std::runtime_error("CAD surface has too many triangles");
+  MeshReport report = analyze(mesh);
+  // make outward normals outward so the winding number is +1 inside
+  if (report.signed_volume < 0.0 && report.closure != Closure::even) {
+    flip(mesh);
+    report.signed_volume = -report.signed_volume;
+  }
+  if (rule == Rule::automatic) {
+    switch (report.closure) {
+    case Closure::balanced:
+      rule = Rule::nonzero;
+      break;
+    case Closure::even:
+      rule = Rule::parity;
+      break;
+    case Closure::open:
+      rule = Rule::vote;
+      break;
+    }
+  }
+  const bool need_far = (rule == Rule::vote || rule == Rule::winding);
+
+  // vertices in single precision about the center of the surface. The line test only
+  // needs the two triangles sharing an edge to see the same vertex values, which they
+  // still do, so it stays exact for the stored surface.
+  const auto mb = mesh.bounds();
+  Vec3 origin;
+  for (int d = 0; d < 3; d++)
+    origin[d] = 0.5 * (mb[0][d] + mb[1][d]);
+  std::vector<Vec3f> vf(mesh.verts.size());
+  for (std::size_t i = 0; i < mesh.verts.size(); i++)
+    for (int d = 0; d < 3; d++)
+      vf[i][d] = static_cast<float>(mesh.verts[i][d] - origin[d]);
+  mesh.verts = std::vector<Vec3>(); // free the double copy
+  auto v = [&](int32_t i) { return Vec3{vf[i][0], vf[i][1], vf[i][2]}; };
+
+  const auto ntri = static_cast<int32_t>(mesh.tris.size());
+  std::vector<int32_t> order(ntri);
+  std::vector<Vec3> centroids(ntri);
+  for (int32_t t = 0; t < ntri; t++) {
+    order[t] = t;
+    const auto &tr = mesh.tris[t];
+    const Vec3 p = v(tr[0]), q = v(tr[1]), r = v(tr[2]);
+    for (int d = 0; d < 3; d++)
+      centroids[t][d] = (p[d] + q[d] + r[d]) / 3.0;
+  }
+  std::vector<BuildNode> topo;
+  topo.reserve(2 * (ntri / kLeafSize + 1));
+  build_topology(0, ntri, centroids, order, topo, 0);
+
+  // lay out the image
+  const auto nverts = static_cast<int64_t>(vf.size());
+  const auto nnodes = static_cast<int64_t>(topo.size());
+  const int64_t nfar = need_far ? nnodes : 0;
+  Header h{};
+  h.magic = kImageMagic;
+  h.n_verts = nverts;
+  h.n_tris = ntri;
+  h.n_nodes = nnodes;
+  h.n_far = nfar;
+  h.off_verts = align_up(sizeof(Header));
+  h.off_tris = align_up(h.off_verts + nverts * static_cast<int64_t>(sizeof(Vec3f)));
+  h.off_nodes = align_up(h.off_tris + ntri * static_cast<int64_t>(sizeof(Tri)));
+  h.off_far = align_up(h.off_nodes + nnodes * static_cast<int64_t>(sizeof(Node)));
+  h.bytes =
+      static_cast<uint64_t>(h.off_far + nfar * static_cast<int64_t>(sizeof(FarField)));
+  h.rule = static_cast<int32_t>(rule);
+  h.report = report;
+  h.origin = origin;
+
+  auto storage = std::make_shared<std::vector<std::max_align_t>>(
+      h.bytes / sizeof(std::max_align_t) + 1);
+  auto *base = reinterpret_cast<unsigned char *>(storage->data());
+  auto *verts = reinterpret_cast<Vec3f *>(base + h.off_verts);
+  auto *tris = reinterpret_cast<Tri *>(base + h.off_tris);
+  auto *nodes = reinterpret_cast<Node *>(base + h.off_nodes);
+  auto *far = reinterpret_cast<FarField *>(base + h.off_far);
+  std::copy(vf.begin(), vf.end(), verts);
+  for (int32_t n = 0; n < ntri; n++)
+    tris[n] = mesh.tris[order[n]];
+
+  // node bounds from the stored vertices, bottom up (children follow their parent)
+  for (int64_t id = nnodes - 1; id >= 0; id--) {
+    const BuildNode &bn = topo[id];
+    Node &nd = nodes[id];
+    nd.a = bn.a;
+    nd.b = bn.b;
+    for (int d = 0; d < 3; d++) {
+      nd.lo[d] = std::numeric_limits<float>::max();
+      nd.hi[d] = -std::numeric_limits<float>::max();
+    }
+    if (bn.b < 0) {
+      for (int32_t n = bn.first; n < bn.first + bn.count; n++)
+        for (int k = 0; k < 3; k++)
+          for (int d = 0; d < 3; d++) {
+            nd.lo[d] = std::min(nd.lo[d], verts[tris[n][k]][d]);
+            nd.hi[d] = std::max(nd.hi[d], verts[tris[n][k]][d]);
+          }
+    } else {
+      for (const int32_t c : {bn.a, bn.b})
+        for (int d = 0; d < 3; d++) {
+          nd.lo[d] = std::min(nd.lo[d], nodes[c].lo[d]);
+          nd.hi[d] = std::max(nd.hi[d], nodes[c].hi[d]);
+        }
+    }
+  }
+  for (int d = 0; d < 3; d++) {
+    h.bounds[0][d] = origin[d] + nodes[0].lo[d];
+    h.bounds[1][d] = origin[d] + nodes[0].hi[d];
+  }
+
+  // far-field data, per node over its contiguous range of triangles
+  for (int64_t id = 0; id < nfar; id++) {
+    const BuildNode &bn = topo[id];
+    FarField &ff = far[id];
+    Vec3 an_sum{0, 0, 0}, c{0, 0, 0};
+    double area_sum = 0.0;
+    for (int32_t n = bn.first; n < bn.first + bn.count; n++) {
+      const Vec3 p = v(tris[n][0]), q = v(tris[n][1]), r = v(tris[n][2]);
+      const auto an = cross(sub(q, p), sub(r, p));
+      const double area = 0.5 * norm(an);
+      for (int d = 0; d < 3; d++) {
+        an_sum[d] += 0.5 * an[d];
+        c[d] += area * (p[d] + q[d] + r[d]) / 3.0;
+      }
+      area_sum += area;
+    }
+    for (int d = 0; d < 3; d++)
+      c[d] = area_sum > 0.0 ? c[d] / area_sum : 0.5 * (nodes[id].lo[d] + nodes[id].hi[d]);
+    double rad = 0.0;
+    for (int32_t n = bn.first; n < bn.first + bn.count; n++)
+      for (int k = 0; k < 3; k++)
+        rad = std::max(rad, norm(sub(v(tris[n][k]), c)));
+    for (int d = 0; d < 3; d++) {
+      ff.area_normal[d] = an_sum[d];
+      ff.centroid[d] = c[d];
+    }
+    ff.radius = rad;
+  }
+
+  std::memcpy(base, &h, sizeof(Header));
+  owner_ = storage;
+  attach(base);
+}
+
+MeshSolid::MeshSolid(const void *image, std::shared_ptr<const void> owner)
+    : owner_(std::move(owner)) {
+  attach(image);
+}
+
+void MeshSolid::attach(const void *image) {
+  image_ = image;
+  header_ = static_cast<const Header *>(image);
+  if (header_->magic != kImageMagic)
+    throw std::runtime_error("not an image of a CAD surface");
+  auto *base = static_cast<const unsigned char *>(image);
+  verts_ = reinterpret_cast<const Vec3f *>(base + header_->off_verts);
+  tris_ = reinterpret_cast<const Tri *>(base + header_->off_tris);
+  nodes_ = reinterpret_cast<const Node *>(base + header_->off_nodes);
+  far_ = header_->n_far > 0 ? reinterpret_cast<const FarField *>(base + header_->off_far)
+                            : nullptr;
 }
 
 // =================== line queries ===================
@@ -244,15 +340,14 @@ void MeshSolid::line_crossings(int axis, double pu, double pv,
   while (sp > 0) {
     const Node &nd = nodes_[stack[--sp]];
     if (pu < nd.lo[u] || pu > nd.hi[u] || pv < nd.lo[v] || pv > nd.hi[v]) continue;
-    if (!nd.leaf) {
-      stack[sp++] = nd.left_or_first;
-      stack[sp++] = nd.right_or_count;
+    if (nd.b >= 0) {
+      stack[sp++] = nd.a;
+      stack[sp++] = nd.b;
       continue;
     }
-    for (int32_t n = nd.left_or_first; n < nd.left_or_first + nd.right_or_count; n++) {
-      const auto &tr = mesh_.tris[tri_order_[n]];
-      const Vec3 &A = mesh_.verts[tr[0]], &B = mesh_.verts[tr[1]],
-                 &C = mesh_.verts[tr[2]];
+    for (int32_t n = nd.a; n < nd.a - nd.b; n++) {
+      const Tri &tr = tris_[n];
+      const Vec3 A = vert(tr[0]), B = vert(tr[1]), C = vert(tr[2]);
       // e_k is the edge function of the edge opposite vertex k (its barycentric weight)
       double e0, e1, e2;
       const int s0 = edge_sign(B, tr[1], C, tr[2], u, v, pu, pv, e0);
@@ -300,6 +395,7 @@ void MeshSolid::ray_counts(int axis, const double *xyz,
                            const std::vector<std::size_t> &idx,
                            std::vector<RayCounts> &counts) const {
   const int u = (axis + 1) % 3, v = (axis + 2) % 3;
+  const Vec3 &origin = header_->origin;
   counts.assign(idx.size(), RayCounts{0, 0, 0});
   // group the points into rows sharing (u, v)
   std::unordered_map<RowKey, int, RowKeyHash> row_of;
@@ -335,7 +431,8 @@ void MeshSolid::ray_counts(int axis, const double *xyz,
 #endif
     for (int r = 0; r < nrows; r++) {
       const auto i0 = idx[member[start[r]]];
-      line_crossings(axis, xyz[3 * i0 + u], xyz[3 * i0 + v], cr);
+      // in the frame the vertices are stored in
+      line_crossings(axis, xyz[3 * i0 + u] - origin[u], xyz[3 * i0 + v] - origin[v], cr);
       std::sort(cr.begin(), cr.end(),
                 [](const Crossing &a, const Crossing &b) { return a.t < b.t; });
       prefix.resize(cr.size() + 1);
@@ -344,7 +441,7 @@ void MeshSolid::ray_counts(int axis, const double *xyz,
         prefix[c + 1] = prefix[c] + cr[c].sign;
       for (int m = start[r]; m < start[r + 1]; m++) {
         const int n = member[m];
-        const double x = xyz[3 * idx[n] + axis];
+        const double x = xyz[3 * idx[n] + axis] - origin[axis];
         // crossings at or below x; a point exactly on the surface counts as past it
         const auto below = static_cast<int>(
             std::upper_bound(cr.begin(), cr.end(), x,
@@ -363,14 +460,16 @@ void MeshSolid::classify(const double *xyz, std::size_t n, char *inside) const {
   for (std::size_t i = 0; i < n; i++) {
     inside[i] = 0;
     const double *p = xyz + 3 * i;
-    if (p[0] < bounds_[0][0] || p[0] > bounds_[1][0] || p[1] < bounds_[0][1] ||
-        p[1] > bounds_[1][1] || p[2] < bounds_[0][2] || p[2] > bounds_[1][2])
+    const auto &bb = header_->bounds;
+    if (p[0] < bb[0][0] || p[0] > bb[1][0] || p[1] < bb[0][1] || p[1] > bb[1][1] ||
+        p[2] < bb[0][2] || p[2] > bb[1][2])
       continue;
     idx.push_back(i);
   }
   if (idx.empty()) return;
 
   std::vector<RayCounts> counts;
+  const Rule rule_ = rule();
   switch (rule_) {
   case Rule::nonzero:
   case Rule::parity: {
@@ -423,22 +522,22 @@ bool MeshSolid::contains(const Vec3 &p) const {
 
 // =================== winding number ===================
 double MeshSolid::solid_angle_sum(const Vec3 &p, int32_t id) const {
+  // p is relative to the origin, like the vertices
   const Node &nd = nodes_[id];
-  const Vec3 d = sub(nd.centroid, p);
+  const FarField &ff = far_[id];
+  const Vec3 d{ff.centroid[0] - p[0], ff.centroid[1] - p[1], ff.centroid[2] - p[2]};
   const double dist = norm(d);
-  if (dist > kFarFieldBeta * nd.radius) {
+  if (dist > kFarFieldBeta * ff.radius) {
     // dipole expansion of the cluster's solid angle about its centroid; relative error
     // ~1% at beta = 3, ample for classification at w = 1/2
-    return dot(nd.area_normal, d) / (dist * dist * dist);
+    const Vec3 an{ff.area_normal[0], ff.area_normal[1], ff.area_normal[2]};
+    return dot(an, d) / (dist * dist * dist);
   }
-  if (!nd.leaf) {
-    return solid_angle_sum(p, nd.left_or_first) + solid_angle_sum(p, nd.right_or_count);
-  }
+  if (nd.b >= 0) return solid_angle_sum(p, nd.a) + solid_angle_sum(p, nd.b);
   double sum = 0.0;
-  for (int32_t n = nd.left_or_first; n < nd.left_or_first + nd.right_or_count; n++) {
-    const auto &tr = mesh_.tris[tri_order_[n]];
-    const Vec3 a = sub(mesh_.verts[tr[0]], p), b = sub(mesh_.verts[tr[1]], p),
-               c = sub(mesh_.verts[tr[2]], p);
+  for (int32_t n = nd.a; n < nd.a - nd.b; n++) {
+    const Tri &tr = tris_[n];
+    const Vec3 a = sub(vert(tr[0]), p), b = sub(vert(tr[1]), p), c = sub(vert(tr[2]), p);
     const double la = norm(a), lb = norm(b), lc = norm(c);
     const double num = dot(a, cross(b, c));
     const double den = la * lb * lc + dot(a, b) * lc + dot(b, c) * la + dot(c, a) * lb;
@@ -449,7 +548,11 @@ double MeshSolid::solid_angle_sum(const Vec3 &p, int32_t id) const {
 }
 
 double MeshSolid::winding_number(const Vec3 &p) const {
-  return solid_angle_sum(p, 0) / (4.0 * M_PI);
+  if (!far_)
+    throw std::runtime_error(
+        "winding number requested from a CAD solid built without it");
+  const Vec3 &o = header_->origin;
+  return solid_angle_sum({p[0] - o[0], p[1] - o[1], p[2] - o[2]}, 0) / (4.0 * M_PI);
 }
 
 } // namespace riot_cad

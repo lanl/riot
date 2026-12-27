@@ -97,7 +97,18 @@ STL support is always built and has no external dependencies. STEP files are rea
 How it works
 ~~~~~~~~~~~~
 
-Both formats are reduced to a triangulated surface. STL files already are one. A STEP part is tessellated by OCCT so that the triangles deviate from the true surface by at most ``deflection``, which by default is a quarter of the finest spacing at which regions are ever sampled (the finest cell width divided by 2 to the power ``nlev_max``). Rank 0 reads and prepares the surface and broadcasts it, so the file is read once per run.
+Both formats are reduced to a triangulated surface. STL files already are one. A STEP part is tessellated by OCCT so that the triangles deviate from the true surface by at most ``deflection``, which by default is a quarter of the finest spacing at which regions are ever sampled (the finest cell width divided by 2 to the power ``nlev_max``). Rank 0 reads and prepares the surface, so the file is read once per run.
+
+Memory and startup
+~~~~~~~~~~~~~~~~~~
+
+Each CAD surface is held in memory once per node, not once per rank: rank 0 sends it to one rank on each node, which builds the search structure and places it in MPI shared memory used by all ranks on that node. Set ``cad_ranks_per_copy`` in ``<regions>`` to keep one copy per that many ranks instead (e.g. one per socket). A surface takes about 25 bytes per triangle (about 45 for surfaces with holes, which also store winding-number data). Region geometry is only needed to set up the initial state: it is built when the problem generator first runs, freed when initialization (including any initial mesh refinement) is complete, and never built on restarts.
+
+At startup rank 0 reports, for each CAD region, the number of triangles, how the surface closes up and which inside/outside rule is used, the memory of one copy and how many copies there are, and the time taken to read and to build it::
+
+   region1: torus_mm.step [donut] (read with python)
+     31682 triangles, 15841 vertices; closed and consistently oriented (rule nonzero), volume 0.0493068
+     813 KB per copy x 1 copy (one per 4 ranks); read 0.71 s, built 0.01 s
 
 Coincident vertices are merged, and the surface is checked to decide how points are classified:
 

@@ -31,6 +31,9 @@
 
 #include <array>
 #include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <string>
 #include <vector>
 
 #include "tri_mesh.hpp"
@@ -49,7 +52,11 @@ const char *to_string(Rule r);
 
 class MeshSolid {
  public:
+  // build from a (welded) surface
   explicit MeshSolid(TriMesh mesh, Rule rule = Rule::automatic);
+  // a solid over an image made by another MeshSolid (see image()), e.g. one placed in
+  // shared memory; `owner` keeps the image's bytes alive for as long as this solid
+  MeshSolid(const void *image, std::shared_ptr<const void> owner);
 
   // classify n points, packed as x0,y0,z0,x1,y1,z1,...; inside[i] = 1 if point i is in
   void classify(const double *xyz, std::size_t n, char *inside) const;
@@ -59,23 +66,40 @@ class MeshSolid {
   // and a smooth "inside-ness" in between for surfaces with holes
   double winding_number(const Vec3 &p) const;
 
-  const MeshReport &report() const { return report_; }
-  Rule rule() const { return rule_; }
-  const std::array<Vec3, 2> &bounds() const { return bounds_; }
-  const TriMesh &mesh() const { return mesh_; }
+  const MeshReport &report() const { return header_->report; }
+  Rule rule() const { return static_cast<Rule>(header_->rule); }
+  const std::array<Vec3, 2> &bounds() const { return header_->bounds; }
+  std::size_t num_triangles() const { return static_cast<std::size_t>(header_->n_tris); }
+
+  // All of the solid's data, as one block of bytes that holds no pointers, so it can be
+  // copied anywhere (e.g. into memory shared by the ranks of a node) and used in place
+  // through the image constructor. Its size is the solid's memory footprint.
+  const void *image() const { return image_; }
+  std::size_t image_bytes() const { return static_cast<std::size_t>(header_->bytes); }
 
  private:
+  using Vec3f = std::array<float, 3>;
+  // a bounding volume hierarchy node: an interior node's children are a and b; a leaf
+  // (b < 0) holds triangles [a, a - b)
   struct Node {
-    double lo[3], hi[3];
-    // children (interior) or [first, first + count) in tri_order_ (leaf, count > 0)
-    int32_t left_or_first, right_or_count;
-    bool leaf;
-    // far-field data for the winding number
-    Vec3 area_normal, centroid;
-    double radius;
+    float lo[3], hi[3];
+    int32_t a, b;
+  };
+  // far-field data for the winding number, only kept for rules that need it
+  struct FarField {
+    double area_normal[3], centroid[3], radius;
+  };
+  struct Header {
+    uint64_t magic, bytes;
+    int64_t n_verts, n_tris, n_nodes, n_far;
+    int64_t off_verts, off_tris, off_nodes, off_far;
+    int32_t rule;
+    MeshReport report;
+    std::array<Vec3, 2> bounds; // of the stored surface, in the original frame
+    Vec3 origin;                // vertices are stored relative to this point
   };
   struct Crossing {
-    double t;    // coordinate along the line
+    double t;    // coordinate along the line, relative to origin
     int8_t sign; // +1 where the line enters the solid, -1 where it leaves
   };
   struct RayCounts {
@@ -84,7 +108,10 @@ class MeshSolid {
     int total;   // number of crossings on the whole line
   };
 
-  int32_t build(int32_t first, int32_t count, std::vector<Vec3> &centroids, int depth);
+  void attach(const void *image);
+  Vec3 vert(int32_t i) const {
+    return {verts_[i][0], verts_[i][1], verts_[i][2]}; // relative to origin
+  }
   void line_crossings(int axis, double pu, double pv, std::vector<Crossing> &out) const;
   // ray counts for points idx[...] along axis; one line per distinct row
   void ray_counts(int axis, const double *xyz, const std::vector<std::size_t> &idx,
@@ -92,12 +119,13 @@ class MeshSolid {
   int choose_axis(const double *xyz, const std::vector<std::size_t> &idx) const;
   double solid_angle_sum(const Vec3 &p, int32_t node) const;
 
-  TriMesh mesh_;
-  MeshReport report_;
-  Rule rule_;
-  std::array<Vec3, 2> bounds_;
-  std::vector<Node> nodes_;
-  std::vector<int32_t> tri_order_;
+  std::shared_ptr<const void> owner_;
+  const void *image_ = nullptr;
+  const Header *header_ = nullptr;
+  const Vec3f *verts_ = nullptr;
+  const Tri *tris_ = nullptr;
+  const Node *nodes_ = nullptr;
+  const FarField *far_ = nullptr; // null unless the rule uses the winding number
 };
 
 } // namespace riot_cad

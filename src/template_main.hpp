@@ -66,6 +66,8 @@ int main(int argc, char *argv[]) {
 
   // call ParthenonInit to set up the mesh
   pman.ParthenonInitPackagesAndMesh();
+  // initialization (including any initial refinement) is done; free region geometry
+  region_pgen::ReleaseBlockInitData();
 
   // Initialize the driver
   T driver(pman.pinput.get(), pman.app_input.get(), pman.pmesh.get());

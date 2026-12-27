@@ -26,8 +26,11 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <cstdio>
+#include <cstring>
 #include <fstream>
+#include <memory>
 #include <random>
 #include <string>
 #include <vector>
@@ -296,7 +299,7 @@ TEST_CASE("CAD open surface: vote and winding number tolerate holes", "[cad]") {
   MeshSolid w(m, Rule::winding);
   REQUIRE(count_mismatch(x, classify(w, x), exact) == 0);
   // the winding number itself, whose far-field approximation is good to a few percent
-  MeshSolid closed(make_sphere({0, 0, 0}, 1.0, 32, 64));
+  MeshSolid closed(make_sphere({0, 0, 0}, 1.0, 32, 64), Rule::winding);
   REQUIRE(closed.winding_number({0.1, 0.2, 0.3}) == Approx(1.0).margin(0.03));
   REQUIRE(closed.winding_number({1.5, 0.2, 0.3}) == Approx(0.0).margin(0.03));
 }
@@ -399,4 +402,24 @@ TEST_CASE("CAD batches mixing rows and isolated points agree with single queries
     REQUIRE(static_cast<bool>(in[n]) ==
             s.contains({x[3 * n], x[3 * n + 1], x[3 * n + 2]}));
   }
+}
+
+TEST_CASE("CAD solid images can be copied and used in place", "[cad]") {
+  // how a node's ranks share one copy: the image holds no pointers, so a copy of its
+  // bytes anywhere (here a plain buffer, in riot an MPI shared-memory window) works
+  for (const Rule rule : {Rule::nonzero, Rule::vote}) {
+    MeshSolid original(make_torus(0.6, 0.25, 48, 24), rule);
+    auto copy = std::make_shared<std::vector<std::max_align_t>>(
+        original.image_bytes() / sizeof(std::max_align_t) + 1);
+    std::memcpy(copy->data(), original.image(), original.image_bytes());
+    MeshSolid view(copy->data(), copy);
+    REQUIRE(view.num_triangles() == original.num_triangles());
+    REQUIRE(view.rule() == original.rule());
+    auto x = lattice({-1, -1, -0.4}, {1, 1, 0.4}, 25);
+    REQUIRE(classify(view, x) == classify(original, x));
+  }
+  // the winding-number data is only stored for rules that use it
+  MeshSolid lean(make_torus(0.6, 0.25, 48, 24), Rule::nonzero);
+  MeshSolid full(make_torus(0.6, 0.25, 48, 24), Rule::winding);
+  REQUIRE(lean.image_bytes() < full.image_bytes());
 }

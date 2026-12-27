@@ -303,10 +303,6 @@ Packages_t RiotDriver::ProcessPackages(std::unique_ptr<ParameterInput> &pin) {
     riot->PreFillDerivedMesh = Multiphysics::PostCommsFillDerived;
   }
 
-  // setup regions for initialization
-  riot->AddParam("BlockInitData",
-                 std::make_shared<region_pgen::BlockInitData>(pin.get()));
-
   // add any diagnostic packages
   diagnostics::AddDiagnostics(pin.get(), packages);
 

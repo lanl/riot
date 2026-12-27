@@ -54,23 +54,27 @@ double TriMesh::bbox_diagonal() const {
   return std::sqrt(s);
 }
 
-std::string MeshReport::summary() const {
+std::string MeshReport::summary_closure() const {
   std::ostringstream os;
-  os << num_tris << " triangles, " << num_verts << " vertices, ";
   switch (closure) {
   case Closure::balanced:
     os << "closed and consistently oriented";
     break;
   case Closure::even:
-    os << "closed but inconsistently oriented (" << num_unbalanced_edges
-       << " edges), using parity";
+    os << "closed but inconsistently oriented (" << num_unbalanced_edges << " edges)";
     break;
   case Closure::open:
-    os << "NOT closed (" << num_odd_edges << " open edges), using ray voting";
+    os << "NOT closed (" << num_odd_edges << " open edges)";
     break;
   }
   if (num_nonmanifold_edges > 0)
     os << ", " << num_nonmanifold_edges << " non-manifold edges";
+  return os.str();
+}
+
+std::string MeshReport::summary() const {
+  std::ostringstream os;
+  os << num_tris << " triangles, " << num_verts << " vertices, " << summary_closure();
   if (num_degenerate_removed > 0)
     os << ", " << num_degenerate_removed << " degenerate triangles removed";
   os << ", enclosed volume " << std::abs(signed_volume);

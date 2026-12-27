@@ -61,6 +61,8 @@ struct MeshReport {
   int64_t num_nonmanifold_edges = 0;
   double signed_volume = 0.0;
   std::string summary() const;
+  // just how the surface closes up, e.g. "closed and consistently oriented"
+  std::string summary_closure() const;
 };
 
 // ---- STL ----

@@ -21,10 +21,14 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cmath>
+#include <cstring>
+#include <iomanip>
 #include <iostream>
 #include <limits>
 #include <memory>
+#include <sstream>
 #include <string>
 #include <type_traits>
 #include <vector>
@@ -71,30 +75,111 @@ Real finest_sample_spacing(ParameterInput *pin) {
 }
 
 #ifdef MPI_PARALLEL
-void broadcast(riot_cad::TriMesh &mesh) {
+// Ranks that share one copy of each CAD surface (all ranks on a node, or groups of
+// <regions>/cad_ranks_per_copy of them), and the communicator of each group's first rank.
+// World rank 0, which reads the files, is always a group leader.
+struct ShareComms {
+  MPI_Comm group = MPI_COMM_NULL, leaders = MPI_COMM_NULL;
+  int group_rank = 0, group_size = 1, num_leaders = 1;
+};
+const ShareComms &share_comms(ParameterInput *pin) {
+  static ShareComms c;
+  static bool made = false;
+  if (made) return c;
+  const int per_copy = pin->GetOrAddInteger("regions", "cad_ranks_per_copy", 0,
+                                            "Ranks sharing one copy of each CAD surface "
+                                            "in memory; 0 means all ranks on a node");
+  int world_rank;
+  MPI_Comm_rank(MPI_COMM_WORLD, &world_rank);
+  MPI_Comm node;
+  PARTHENON_MPI_CHECK(MPI_Comm_split_type(MPI_COMM_WORLD, MPI_COMM_TYPE_SHARED,
+                                          world_rank, MPI_INFO_NULL, &node));
+  if (per_copy > 0) {
+    int node_rank;
+    MPI_Comm_rank(node, &node_rank);
+    PARTHENON_MPI_CHECK(MPI_Comm_split(node, node_rank / per_copy, world_rank, &c.group));
+    MPI_Comm_free(&node);
+  } else {
+    c.group = node;
+  }
+  MPI_Comm_rank(c.group, &c.group_rank);
+  MPI_Comm_size(c.group, &c.group_size);
+  PARTHENON_MPI_CHECK(MPI_Comm_split(
+      MPI_COMM_WORLD, c.group_rank == 0 ? 0 : MPI_UNDEFINED, world_rank, &c.leaders));
+  int leader = (c.group_rank == 0);
+  PARTHENON_MPI_CHECK(
+      MPI_Allreduce(&leader, &c.num_leaders, 1, MPI_INT, MPI_SUM, MPI_COMM_WORLD));
+  made = true;
+  return c;
+}
+
+void broadcast(riot_cad::TriMesh &mesh, MPI_Comm comm) {
   int64_t sizes[2] = {static_cast<int64_t>(mesh.verts.size()),
                       static_cast<int64_t>(mesh.tris.size())};
-  PARTHENON_MPI_CHECK(MPI_Bcast(sizes, 2, MPI_INT64_T, 0, MPI_COMM_WORLD));
+  PARTHENON_MPI_CHECK(MPI_Bcast(sizes, 2, MPI_INT64_T, 0, comm));
   mesh.verts.resize(sizes[0]);
   mesh.tris.resize(sizes[1]);
   // in chunks, to stay below the int count limit of MPI
-  auto bcast = [](void *data, int64_t count, MPI_Datatype type) {
-    constexpr int64_t chunk = 1 << 28;
-    for (int64_t off = 0; off < count; off += chunk) {
-      const int n = static_cast<int>(std::min(chunk, count - off));
-      if (type == MPI_DOUBLE) {
-        PARTHENON_MPI_CHECK(
-            MPI_Bcast(static_cast<double *>(data) + off, n, type, 0, MPI_COMM_WORLD));
-      } else {
-        PARTHENON_MPI_CHECK(
-            MPI_Bcast(static_cast<int32_t *>(data) + off, n, type, 0, MPI_COMM_WORLD));
-      }
+  auto bcast = [comm](void *data, int64_t bytes) {
+    constexpr int64_t chunk = 1 << 30;
+    for (int64_t off = 0; off < bytes; off += chunk) {
+      const int n = static_cast<int>(std::min(chunk, bytes - off));
+      PARTHENON_MPI_CHECK(
+          MPI_Bcast(static_cast<char *>(data) + off, n, MPI_BYTE, 0, comm));
     }
   };
-  bcast(mesh.verts.data(), 3 * sizes[0], MPI_DOUBLE);
-  bcast(mesh.tris.data(), 3 * sizes[1], MPI_INT32_T);
+  bcast(mesh.verts.data(), sizes[0] * static_cast<int64_t>(sizeof(riot_cad::Vec3)));
+  bcast(mesh.tris.data(), sizes[1] * static_cast<int64_t>(sizeof(riot_cad::Tri)));
+}
+
+// An MPI shared-memory window holding a solid's image. Freeing it is collective over
+// the group, which riot does by releasing the region data on every rank together.
+struct SharedImage {
+  MPI_Win win = MPI_WIN_NULL;
+  ~SharedImage() {
+    int finalized = 0;
+    MPI_Finalized(&finalized);
+    if (!finalized && win != MPI_WIN_NULL) MPI_Win_free(&win);
+  }
+};
+
+// on the group leader, `built` is the solid to share; returns the group's shared copy
+std::shared_ptr<riot_cad::MeshSolid> share(std::unique_ptr<riot_cad::MeshSolid> built,
+                                           const ShareComms &c) {
+  uint64_t bytes = built ? built->image_bytes() : 0;
+  PARTHENON_MPI_CHECK(MPI_Bcast(&bytes, 1, MPI_UINT64_T, 0, c.group));
+  auto owner = std::make_shared<SharedImage>();
+  void *mine = nullptr;
+  PARTHENON_MPI_CHECK(
+      MPI_Win_allocate_shared(static_cast<MPI_Aint>(c.group_rank == 0 ? bytes : 0), 1,
+                              MPI_INFO_NULL, c.group, &mine, &owner->win));
+  MPI_Aint size;
+  int disp;
+  void *image = nullptr;
+  PARTHENON_MPI_CHECK(MPI_Win_shared_query(owner->win, 0, &size, &disp, &image));
+  PARTHENON_MPI_CHECK(MPI_Win_fence(0, owner->win));
+  if (c.group_rank == 0) std::memcpy(image, built->image(), bytes);
+  PARTHENON_MPI_CHECK(MPI_Win_fence(0, owner->win));
+  built.reset(); // the leader's private copy
+  return std::make_shared<riot_cad::MeshSolid>(image, owner);
 }
 #endif
+
+std::string format_bytes(double b) {
+  const char *units[] = {"B", "KB", "MB", "GB", "TB"};
+  int u = 0;
+  while (b >= 1024.0 && u < 4) {
+    b /= 1024.0;
+    u++;
+  }
+  std::ostringstream os;
+  os << std::setprecision(3) << b << " " << units[u];
+  return os.str();
+}
+
+double seconds_since(std::chrono::steady_clock::time_point t0) {
+  return std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+}
 
 } // namespace
 
@@ -173,6 +258,8 @@ mask_func_t cad(ParameterInput *pin, const std::string &block) {
 
   TriMesh mesh;
   std::string load_error, load_note;
+  const auto t_load = std::chrono::steady_clock::now();
+  double load_seconds = 0.0, build_seconds = 0.0;
   if (parthenon::Globals::my_rank == 0) {
     try {
       if (is_step) {
@@ -187,35 +274,64 @@ mask_func_t cad(ParameterInput *pin, const std::string &block) {
       apply(mesh, xform);
       const Real wtol = weld_tol_in >= 0.0 ? weld_tol_in : 1.e-8 * mesh.bbox_diagonal();
       weld(mesh, wtol);
+      if (mesh.tris.empty()) throw std::runtime_error("the surface has no triangles");
+      if (!tess_out.empty()) write_stl(tess_out, mesh, block);
     } catch (const std::exception &e) {
       load_error = e.what();
       mesh = TriMesh();
     }
+    load_seconds = seconds_since(t_load);
   }
 #ifdef MPI_PARALLEL
+  const ShareComms &comms = share_comms(pin);
   {
     // share failure with every rank so they all abort the same way
     int failed = !load_error.empty();
     PARTHENON_MPI_CHECK(MPI_Bcast(&failed, 1, MPI_INT, 0, MPI_COMM_WORLD));
     if (failed && load_error.empty()) load_error = "failed on rank 0";
-    if (!failed) broadcast(mesh);
   }
 #endif
   PARTHENON_REQUIRE_THROWS(load_error.empty(),
                            block + ": could not load " + file + ": " + load_error);
 
-  auto solid = std::make_shared<MeshSolid>(std::move(mesh), rule);
+  // one copy of the solid per group of ranks: built by the group's leader, then shared
+  std::shared_ptr<MeshSolid> solid;
+  int ranks_per_copy = 1, copies = 1;
+  const auto t_build = std::chrono::steady_clock::now();
+#ifdef MPI_PARALLEL
+  std::unique_ptr<MeshSolid> built;
+  if (comms.group_rank == 0) {
+    broadcast(mesh, comms.leaders);
+    built = std::make_unique<MeshSolid>(std::move(mesh), rule);
+  }
+  mesh = TriMesh();
+  build_seconds = seconds_since(t_build);
+  solid = share(std::move(built), comms);
+  ranks_per_copy = comms.group_size;
+  copies = comms.num_leaders;
+#else
+  solid = std::make_shared<MeshSolid>(std::move(mesh), rule);
+  build_seconds = seconds_since(t_build);
+#endif
+
   if (parthenon::Globals::my_rank == 0) {
     const auto &rep = solid->report();
-    std::cout << block << ": " << file << (part.empty() ? "" : " [" + part + "] ")
-              << load_note << ": " << rep.summary() << "; rule "
-              << to_string(solid->rule()) << std::endl;
+    std::ostringstream os;
+    os << block << ": " << file << (part.empty() ? "" : " [" + part + "]");
+    if (!load_note.empty()) os << " " << load_note;
+    os << "\n  " << solid->num_triangles() << " triangles, " << rep.num_verts
+       << " vertices; " << rep.summary_closure() << " (rule " << to_string(solid->rule())
+       << "), volume " << rep.signed_volume << "\n  "
+       << format_bytes(static_cast<double>(solid->image_bytes())) << " per copy x "
+       << copies << (copies == 1 ? " copy" : " copies") << " (one per " << ranks_per_copy
+       << (ranks_per_copy == 1 ? " rank" : " ranks") << "); read " << std::fixed
+       << std::setprecision(2) << load_seconds << " s, built " << build_seconds << " s";
+    std::cout << os.str() << std::endl;
     if (rep.closure == Closure::open) {
       PARTHENON_WARN(block + ": CAD surface is not closed; inside/outside near the "
                              "holes is approximate. Consider repairing it or raising "
                              "weld_tolerance.");
     }
-    if (!tess_out.empty()) write_stl(tess_out, solid->mesh(), block);
   }
 
   return [solid, invert](const sample_positions_t &x) {
