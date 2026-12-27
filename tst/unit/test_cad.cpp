@@ -32,6 +32,7 @@
 #include <fstream>
 #include <memory>
 #include <random>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -422,4 +423,60 @@ TEST_CASE("CAD solid images can be copied and used in place", "[cad]") {
   MeshSolid lean(make_torus(0.6, 0.25, 48, 24), Rule::nonzero);
   MeshSolid full(make_torus(0.6, 0.25, 48, 24), Rule::winding);
   REQUIRE(lean.image_bytes() < full.image_bytes());
+}
+
+TEST_CASE("CAD solids culled to a sampling plane or line give the same answers",
+          "[cad]") {
+  // reduced-dimension runs only sample a plane (2D) or a line (1D); a solid told so keeps
+  // only the triangles crossing it
+  const auto torus = make_torus(0.6, 0.25, 96, 48);
+  MeshSolid full(torus);
+
+  SECTION("a plane") {
+    SamplingRestriction plane;
+    plane.fixed = {false, true, false}; // y = 0.1
+    plane.value = {0.0, 0.1, 0.0};
+    MeshSolid cut(torus, Rule::automatic, plane);
+    REQUIRE(cut.culled());
+    REQUIRE(cut.num_triangles() < full.num_triangles() / 10);
+    REQUIRE(cut.image_bytes() < full.image_bytes() / 10);
+    REQUIRE(cut.report().num_tris == full.report().num_tris); // report: whole surface
+    std::vector<double> x;
+    for (int k = 0; k <= 40; k++)
+      for (int i = 0; i <= 80; i++)
+        x.insert(x.end(), {-1.0 + 0.025 * i, 0.1, -0.4 + 0.02 * k});
+    REQUIRE(classify(cut, x) == classify(full, x));
+    REQUIRE_THROWS_AS(cut.contains({0.6, 0.0, 0.0}), std::invalid_argument);
+  }
+
+  SECTION("a line") {
+    SamplingRestriction line;
+    line.fixed = {false, true, true}; // y = z = 0
+    MeshSolid cut(torus, Rule::automatic, line);
+    REQUIRE(cut.culled());
+    REQUIRE(cut.num_triangles() < 100);
+    std::vector<double> x;
+    for (int i = 0; i <= 200; i++)
+      x.insert(x.end(), {-1.0 + 0.01 * i, 0.0, 0.0});
+    REQUIRE(classify(cut, x) == classify(full, x));
+  }
+
+  SECTION("a plane that misses the solid") {
+    SamplingRestriction plane;
+    plane.fixed = {false, false, true};
+    plane.value = {0.0, 0.0, 5.0};
+    MeshSolid cut(torus, Rule::automatic, plane);
+    REQUIRE_FALSE(cut.contains({0.6, 0.0, 5.0}));
+  }
+
+  SECTION("surfaces with holes keep every triangle") {
+    auto open = torus;
+    open.tris.pop_back();
+    SamplingRestriction plane;
+    plane.fixed = {false, true, false};
+    MeshSolid cut(open, Rule::automatic, plane);
+    REQUIRE(cut.rule() == Rule::vote);
+    REQUIRE_FALSE(cut.culled());
+    REQUIRE(cut.num_triangles() == open.tris.size());
+  }
 }

@@ -162,7 +162,7 @@ int32_t build_topology(int32_t first, int32_t count, const std::vector<Vec3> &ce
 }
 } // namespace
 
-MeshSolid::MeshSolid(TriMesh mesh, Rule rule) {
+MeshSolid::MeshSolid(TriMesh mesh, Rule rule, const SamplingRestriction &restriction) {
   if (mesh.tris.empty()) throw std::runtime_error("CAD surface has no triangles");
   if (mesh.tris.size() >
       static_cast<std::size_t>(std::numeric_limits<int32_t>::max() / 2))
@@ -202,6 +202,43 @@ MeshSolid::MeshSolid(TriMesh mesh, Rule rule) {
   mesh.verts = std::vector<Vec3>(); // free the double copy
   auto v = [&](int32_t i) { return Vec3{vf[i][0], vf[i][1], vf[i][2]}; };
 
+  // Keep only triangles that can be crossed by a line lying in the restriction: those
+  // whose extent, in the stored vertices, spans the fixed value in every fixed direction.
+  // Rays stay within the restriction, and each crossing they find is with such a
+  // triangle, so the counts are unchanged. This needs a rule that only counts crossings.
+  const bool cull = restriction.any() && (rule == Rule::nonzero || rule == Rule::parity);
+  if (cull) {
+    Vec3 local;
+    for (int d = 0; d < 3; d++)
+      local[d] = restriction.value[d] - origin[d];
+    std::vector<Tri> kept;
+    for (const auto &tr : mesh.tris) {
+      bool spans = true;
+      for (int d = 0; d < 3 && spans; d++) {
+        if (!restriction.fixed[d]) continue;
+        const double a = vf[tr[0]][d], b = vf[tr[1]][d], c = vf[tr[2]][d];
+        spans = std::min({a, b, c}) <= local[d] && local[d] <= std::max({a, b, c});
+      }
+      if (spans) kept.push_back(tr);
+    }
+    // the solid misses the restriction entirely: keep a stand-in so the image is valid
+    if (kept.empty()) kept.push_back({0, 0, 0});
+    // and only the vertices the kept triangles use
+    std::vector<int32_t> remap(vf.size(), -1);
+    std::vector<Vec3f> vkept;
+    for (auto &tr : kept) {
+      for (int k = 0; k < 3; k++) {
+        if (remap[tr[k]] < 0) {
+          remap[tr[k]] = static_cast<int32_t>(vkept.size());
+          vkept.push_back(vf[tr[k]]);
+        }
+        tr[k] = remap[tr[k]];
+      }
+    }
+    mesh.tris.swap(kept);
+    vf.swap(vkept);
+  }
+
   const auto ntri = static_cast<int32_t>(mesh.tris.size());
   std::vector<int32_t> order(ntri);
   std::vector<Vec3> centroids(ntri);
@@ -233,6 +270,11 @@ MeshSolid::MeshSolid(TriMesh mesh, Rule rule) {
   h.bytes =
       static_cast<uint64_t>(h.off_far + nfar * static_cast<int64_t>(sizeof(FarField)));
   h.rule = static_cast<int32_t>(rule);
+  h.culled = cull ? 1 : 0;
+  for (int d = 0; d < 3; d++) {
+    h.fixed[d] = (cull && restriction.fixed[d]) ? 1 : 0;
+    h.fixed_value[d] = restriction.value[d];
+  }
   h.report = report;
   h.origin = origin;
 
@@ -370,12 +412,17 @@ void MeshSolid::line_crossings(int axis, double pu, double pv,
 }
 
 int MeshSolid::choose_axis(const double *xyz, const std::vector<std::size_t> &idx) const {
-  // pick the axis whose lines are shared by the most points
-  if (idx.size() < 4) return 0;
+  // pick the axis whose lines are shared by the most points; a culled solid only has the
+  // triangles crossed by lines lying in its sampling restriction
+  int first_allowed = 0;
+  while (header_->fixed[first_allowed])
+    first_allowed++;
+  if (idx.size() < 4) return first_allowed;
   std::size_t best_rows = std::numeric_limits<std::size_t>::max();
-  int best = 0;
+  int best = first_allowed;
   std::unordered_map<RowKey, int, RowKeyHash> rows;
   for (int axis = 0; axis < 3; axis++) {
+    if (header_->fixed[axis]) continue;
     const int u = (axis + 1) % 3, v = (axis + 2) % 3;
     rows.clear();
     rows.reserve(idx.size());
@@ -460,6 +507,13 @@ void MeshSolid::classify(const double *xyz, std::size_t n, char *inside) const {
   for (std::size_t i = 0; i < n; i++) {
     inside[i] = 0;
     const double *p = xyz + 3 * i;
+    for (int d = 0; d < 3; d++) {
+      if (header_->fixed[d] && p[d] != header_->fixed_value[d])
+        throw std::invalid_argument(
+            "CAD solid queried off the plane or line it was culled to (coordinate " +
+            std::to_string(d) + " is " + std::to_string(p[d]) + ", not " +
+            std::to_string(header_->fixed_value[d]) + ")");
+    }
     const auto &bb = header_->bounds;
     if (p[0] < bb[0][0] || p[0] > bb[1][0] || p[1] < bb[0][1] || p[1] > bb[1][1] ||
         p[2] < bb[0][2] || p[2] > bb[1][2])

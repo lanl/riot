@@ -50,10 +50,22 @@ enum class Rule {
 Rule rule_from_string(const std::string &s);
 const char *to_string(Rule r);
 
+// The points a solid will be asked about, when they all lie on a plane or a line: every
+// queried point has coordinate value[d] in each fixed direction d. That lets the solid
+// keep only the triangles that cross that plane or line, and cast rays only within it.
+struct SamplingRestriction {
+  std::array<bool, 3> fixed{false, false, false};
+  Vec3 value{0.0, 0.0, 0.0};
+  bool any() const { return fixed[0] || fixed[1] || fixed[2]; }
+};
+
 class MeshSolid {
  public:
-  // build from a (welded) surface
-  explicit MeshSolid(TriMesh mesh, Rule rule = Rule::automatic);
+  // Build from a (welded) surface. With a restriction, triangles that cannot affect the
+  // restricted points are dropped when the rule allows it (nonzero and parity, i.e.
+  // closed surfaces); classify() then only accepts points satisfying the restriction.
+  explicit MeshSolid(TriMesh mesh, Rule rule = Rule::automatic,
+                     const SamplingRestriction &restriction = {});
   // a solid over an image made by another MeshSolid (see image()), e.g. one placed in
   // shared memory; `owner` keeps the image's bytes alive for as long as this solid
   MeshSolid(const void *image, std::shared_ptr<const void> owner);
@@ -69,7 +81,9 @@ class MeshSolid {
   const MeshReport &report() const { return header_->report; }
   Rule rule() const { return static_cast<Rule>(header_->rule); }
   const std::array<Vec3, 2> &bounds() const { return header_->bounds; }
+  // triangles kept, and whether the surface was culled to a sampling restriction
   std::size_t num_triangles() const { return static_cast<std::size_t>(header_->n_tris); }
+  bool culled() const { return header_->culled != 0; }
 
   // All of the solid's data, as one block of bytes that holds no pointers, so it can be
   // copied anywhere (e.g. into memory shared by the ranks of a node) and used in place
@@ -94,7 +108,10 @@ class MeshSolid {
     int64_t n_verts, n_tris, n_nodes, n_far;
     int64_t off_verts, off_tris, off_nodes, off_far;
     int32_t rule;
-    MeshReport report;
+    int32_t culled;   // triangles were dropped for the restriction below
+    int32_t fixed[3]; // the sampling restriction, if culled
+    double fixed_value[3];
+    MeshReport report;          // of the whole surface, before culling
     std::array<Vec3, 2> bounds; // of the stored surface, in the original frame
     Vec3 origin;                // vertices are stored relative to this point
   };

@@ -18,17 +18,68 @@
 
 namespace region_pgen {
 
+namespace {
+// set by BlockInitData before any sampling
+region_primitives::SamplingGeometry sampling;
+} // namespace
+
 std::tuple<Real, Real, Real> to_cartesian(const Real x0, const Real x1, const Real x2) {
+  // collapsed directions are pinned to one value, so every caller samples the same plane
+  // or line (cell centers, volume-fraction subcell corners, and subcell centroids would
+  // otherwise disagree)
   if constexpr (parthenon::IsCoord<parthenon::UniformSpherical>()) {
     // TODO(JCD): do this right if we ever want to support spherical beyond 1d
     return {x0, 0.0, 0.0};
   }
   if constexpr (parthenon::IsCoord<parthenon::UniformCylindrical>()) {
     // TODO(JCD): same as above for 3d cylindrical
-    return {x0, 0.0, x1};
+    return {x0, 0.0, sampling.fixed[2] ? sampling.value[2] : x1};
   }
-  return {x0, x1, x2};
+  return {x0, sampling.fixed[1] ? sampling.value[1] : x1,
+          sampling.fixed[2] ? sampling.value[2] : x2};
 }
+
+} // namespace region_pgen
+
+namespace region_primitives {
+SamplingGeometry sampling_geometry(ParameterInput *pin) {
+  SamplingGeometry g;
+  const int nx2 = pin->GetInteger("parthenon/mesh", "nx2");
+  const int nx3 = pin->GetInteger("parthenon/mesh", "nx3");
+  g.ndim = 1 + (nx2 > 1) + (nx3 > 1);
+  auto middle = [&](const int d) {
+    const std::string sd = std::to_string(d);
+    return 0.5 * (pin->GetReal("parthenon/mesh", "x" + sd + "min") +
+                  pin->GetReal("parthenon/mesh", "x" + sd + "max"));
+  };
+  g.fixed = {false, false, false};
+  g.value = {0.0, 0.0, 0.0};
+  if constexpr (parthenon::IsCoord<parthenon::UniformSpherical>()) {
+    g.coords = SamplingGeometry::Coords::spherical;
+    g.fixed = {false, true, true};
+  } else if constexpr (parthenon::IsCoord<parthenon::UniformCylindrical>()) {
+    g.coords = SamplingGeometry::Coords::cylindrical;
+    g.fixed[1] = true; // the x-z plane
+    if (nx2 == 1) {    // radius only: the axial coordinate is collapsed
+      g.fixed[2] = true;
+      g.value[2] = middle(2);
+    }
+  } else {
+    g.coords = SamplingGeometry::Coords::cartesian;
+    if (nx2 == 1) {
+      g.fixed[1] = true;
+      g.value[1] = middle(2);
+    }
+    if (nx3 == 1) {
+      g.fixed[2] = true;
+      g.value[2] = middle(3);
+    }
+  }
+  return g;
+}
+} // namespace region_primitives
+
+namespace region_pgen {
 
 //----------------------------------------------------------------------------------------
 //! \fn  Region::Region
@@ -229,6 +280,7 @@ BlockInitData::BlockInitData(ParameterInput *pin)
            : pin->GetInteger("parthenon/mesh", "nx2") > 1 ? 2
                                                           : 1) {
 
+  sampling = region_primitives::sampling_geometry(pin);
   ib[state].s = nghost;
   ib[state].e = nghost + nx1 - 1;
   jb[state].s = nghost * (ndim > 1);

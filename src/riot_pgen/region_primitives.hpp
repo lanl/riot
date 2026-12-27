@@ -14,6 +14,7 @@
 #define RIOT_PGEN_REGION_PRIMITIVES_HPP_
 // This file was made in part with generative AI.
 
+#include <array>
 #include <cassert>
 #include <functional>
 #include <map>
@@ -424,6 +425,19 @@ inline auto inside_rectangle_lambda(ParameterInput *pin, const std::string &bloc
   }
 FOREACH_REGION
 #undef REG
+
+// Where riot samples region masks, in the 3D Cartesian frame the masks see. Reduced-
+// dimension runs only ever sample a plane or a line: coordinates marked `fixed` always
+// equal `value`. In Cartesian runs the collapsed directions sit at the middle of their
+// mesh range; cylindrical runs sample the y = 0 (x-z) plane, with x the radius; spherical
+// runs sample the positive x axis.
+struct SamplingGeometry {
+  enum class Coords { cartesian, cylindrical, spherical } coords;
+  int ndim;
+  std::array<bool, 3> fixed;
+  std::array<Real, 3> value;
+};
+SamplingGeometry sampling_geometry(ParameterInput *pin); // defined in regions.cpp
 
 // a solid from an STL or STEP file; see cad.cpp
 mask_func_t cad(ParameterInput *pin, const std::string &block_name);

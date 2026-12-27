@@ -102,7 +102,7 @@ Both formats are reduced to a triangulated surface. STL files already are one. A
 Memory and startup
 ~~~~~~~~~~~~~~~~~~
 
-Each CAD surface is held in memory once per node, not once per rank: rank 0 sends it to one rank on each node, which builds the search structure and places it in MPI shared memory used by all ranks on that node. Set ``cad_ranks_per_copy`` in ``<regions>`` to keep one copy per that many ranks instead (e.g. one per socket). A surface takes about 25 bytes per triangle (about 45 for surfaces with holes, which also store winding-number data). Region geometry is only needed to set up the initial state: it is built when the problem generator first runs, freed when initialization (including any initial mesh refinement) is complete, and never built on restarts.
+Each CAD surface is held in memory once per node, not once per rank: rank 0 sends it to one rank on each node, which builds the search structure and places it in MPI shared memory used by all ranks on that node. Set ``cad_ranks_per_copy`` in ``<regions>`` to keep one copy per that many ranks instead (e.g. one per socket). A surface takes about 25 bytes per triangle kept (about 45 for surfaces with holes, which also store winding-number data); 1D and 2D runs keep only the triangles crossing the sampled line or plane. Region geometry is only needed to set up the initial state: it is built when the problem generator first runs, freed when initialization (including any initial mesh refinement) is complete, and never built on restarts.
 
 At startup rank 0 reports, for each CAD region, the number of triangles, how the surface closes up and which inside/outside rule is used, the memory of one copy and how many copies there are, and the time taken to read and to build it::
 
@@ -123,7 +123,16 @@ Coordinates and units
 
 File coordinates are mapped to RIOT coordinates by :math:`x' = s\,R\,x + t`, set with ``scale``, ``rotate_axis``/``rotate_angle`` and ``translate``. STL files carry no units, so ``scale`` converts them, e.g. ``scale = 0.1`` for a model drawn in millimeters in a run in centimeters. STEP coordinates are first converted by OCCT into ``length_unit`` (default ``mm``); set ``length_unit = cm`` for a CGS run instead of using ``scale``.
 
-In ``UniformCylindrical`` runs the mesh radius maps to :math:`x` and the axial coordinate to :math:`z` (the :math:`y=0` plane of the model), so an axisymmetric part should have its axis along :math:`z`.
+Reduced-dimension runs
+~~~~~~~~~~~~~~~~~~~~~~
+
+A 3D part initializes 1D and 2D runs by sampling a plane or a line through it:
+
+* **2D cylindrical** (:math:`r`--:math:`z`): RIOT samples the half-plane of the model containing the symmetry axis, in the direction ``slice_direction`` from it, and treats it as axisymmetric. ``symmetry_axis`` (default ``0,0,1``) is the model direction of RIOT's :math:`+z`, ``symmetry_origin`` (default ``0,0,0``) a point on that axis that maps to :math:`r=0, z=0`, and ``slice_direction`` (default ``1,0,0``) the model direction of RIOT's :math:`+r`, which selects the azimuthal slice uniquely. Only its component perpendicular to the axis matters; it must not be parallel to the axis. A part that is not axisymmetric is not averaged: the run sees the selected slice revolved about the axis.
+* **1D spherical**: RIOT samples the ray from ``symmetry_origin`` (default ``0,0,0``) along ``slice_direction`` (default ``1,0,0``) and treats it as spherically symmetric.
+* **1D and 2D Cartesian**: the collapsed coordinates are the middle of their mesh range, the same for every sample.
+
+The defaults reproduce sampling the model's :math:`x`--:math:`z` half-plane at :math:`x \ge 0` (cylindrical) or its positive :math:`x` axis (spherical). These options are in RIOT's units and apply after ``scale``, ``rotate_axis``/``rotate_angle``, and ``translate``. In all of these runs a closed surface keeps only the triangles that cross the sampled plane or line, usually a small fraction of the part (the startup report gives the number), so a detailed 3D part costs little memory in a 1D or 2D run. Surfaces with holes keep every triangle.
 
 Parameters
 ~~~~~~~~~~
@@ -173,10 +182,22 @@ Parameters
      - Real
      - ``-1``
      - Vertices closer than this (RIOT units) are merged. :math:`<0` uses :math:`10^{-8}` of the part's size. Raise it to close small gaps in a poor-quality mesh.
+   * - symmetry_origin
+     - Real[3]
+     - ``0,0,0``
+     - 2D cylindrical and 1D spherical runs: the model point at RIOT's origin (see above).
+   * - symmetry_axis
+     - Real[3]
+     - ``0,0,1``
+     - 2D cylindrical runs: the model direction of RIOT's symmetry (:math:`z`) axis.
+   * - slice_direction
+     - Real[3]
+     - ``1,0,0``
+     - 2D cylindrical runs: the model direction of RIOT's :math:`+r`, selecting the azimuthal slice. 1D spherical runs: the direction sampled.
    * - surface_output
      - string
      - —
-     - Write the final, transformed surface to this STL file (rank 0), to check placement and tessellation.
+     - Write the whole surface, as RIOT places it (after the transforms and the symmetry frame), to this STL file (rank 0), to check placement and tessellation.
    * - length_unit
      - string
      - ``mm``

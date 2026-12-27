@@ -379,4 +379,12 @@ void apply(TriMesh &mesh, const Transform &t) {
   if (t.scale < 0.0) flip(mesh);
 }
 
+void apply_frame(TriMesh &mesh, const std::array<Vec3, 3> &rows, const Vec3 &origin) {
+  for (auto &v : mesh.verts) {
+    const Vec3 d{v[0] - origin[0], v[1] - origin[1], v[2] - origin[2]};
+    for (int i = 0; i < 3; i++)
+      v[i] = rows[i][0] * d[0] + rows[i][1] * d[1] + rows[i][2] * d[2];
+  }
+}
+
 } // namespace riot_cad

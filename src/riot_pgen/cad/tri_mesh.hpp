@@ -94,6 +94,8 @@ struct Transform {
   bool is_identity() const;
 };
 void apply(TriMesh &mesh, const Transform &t);
+// x'_i = rows[i] . (x - origin); rows must be orthonormal and right handed
+void apply_frame(TriMesh &mesh, const std::array<Vec3, 3> &rows, const Vec3 &origin);
 
 } // namespace riot_cad
 

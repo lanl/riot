@@ -181,6 +181,77 @@ double seconds_since(std::chrono::steady_clock::time_point t0) {
   return std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
 }
 
+using riot_cad::Vec3;
+Vec3 unit(const Vec3 &a, const std::string &what) {
+  const double n = std::sqrt(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]);
+  PARTHENON_REQUIRE_THROWS(n > 0.0, what + " must not be the zero vector");
+  return {a[0] / n, a[1] / n, a[2] / n};
+}
+Vec3 cross(const Vec3 &a, const Vec3 &b) {
+  return {a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2],
+          a[0] * b[1] - a[1] * b[0]};
+}
+Vec3 read_vec3(ParameterInput *pin, const std::string &block, const std::string &name,
+               const Vec3 &def, const std::string &doc) {
+  auto v = pin->GetOrAddVector<Real>(block, name,
+                                     std::vector<Real>{def[0], def[1], def[2]}, doc);
+  PARTHENON_REQUIRE_THROWS(v.size() == 3, block + "/" + name + " needs 3 components");
+  return {v[0], v[1], v[2]};
+}
+
+// How a 3D part maps onto riot's reduced-dimension sampling. Riot samples the x-z plane
+// (x = radius) in cylindrical runs and the positive x axis in spherical runs. These
+// options say which part of the model that is: the part is moved rigidly so that the
+// chosen axis, origin, and slice land there. Defaults leave the part where it is.
+struct SymmetryFrame {
+  bool identity = true;
+  std::array<Vec3, 3> rows{Vec3{1, 0, 0}, Vec3{0, 1, 0}, Vec3{0, 0, 1}};
+  Vec3 origin{0, 0, 0};
+  std::string describe;
+};
+
+SymmetryFrame symmetry_frame(ParameterInput *pin, const std::string &block,
+                             const region_primitives::SamplingGeometry &g) {
+  using Coords = region_primitives::SamplingGeometry::Coords;
+  SymmetryFrame f;
+  if (g.coords == Coords::cartesian) return f;
+  const bool cyl = (g.coords == Coords::cylindrical);
+  const Vec3 origin = read_vec3(
+      pin, block, "symmetry_origin", {0, 0, 0},
+      cyl ? "Point on the model's symmetry axis that maps to riot's r = 0, z = 0"
+          : "Point of the model at riot's r = 0");
+  const Vec3 slice = read_vec3(
+      pin, block, "slice_direction", {1, 0, 0},
+      cyl ? "Model direction of riot's +r: selects the azimuthal half-plane sampled"
+          : "Model direction along which riot's radius is sampled");
+  if (cyl) {
+    const Vec3 axis = read_vec3(pin, block, "symmetry_axis", {0, 0, 1},
+                                "Model direction of riot's symmetry (+z) axis");
+    const Vec3 a = unit(axis, block + "/symmetry_axis");
+    const double s_a = slice[0] * a[0] + slice[1] * a[1] + slice[2] * a[2];
+    Vec3 e{slice[0] - s_a * a[0], slice[1] - s_a * a[1], slice[2] - s_a * a[2]};
+    const double sn =
+        std::sqrt(slice[0] * slice[0] + slice[1] * slice[1] + slice[2] * slice[2]);
+    const double en = std::sqrt(e[0] * e[0] + e[1] * e[1] + e[2] * e[2]);
+    PARTHENON_REQUIRE_THROWS(en > 1.e-8 * sn,
+                             block + "/slice_direction must not be parallel to "
+                                     "symmetry_axis");
+    e = {e[0] / en, e[1] / en, e[2] / en};
+    // riot's x (radius), y (normal to the sampled plane), z (axis)
+    f.rows = {e, cross(a, e), a};
+    f.identity = (axis == Vec3{0, 0, 1} && slice == Vec3{1, 0, 0});
+  } else {
+    const Vec3 d = unit(slice, block + "/slice_direction");
+    const Vec3 helper = std::abs(d[0]) < 0.9 ? Vec3{1, 0, 0} : Vec3{0, 1, 0};
+    const Vec3 e2 = unit(cross(d, helper), "slice helper");
+    f.rows = {d, e2, cross(d, e2)};
+    f.identity = (slice == Vec3{1, 0, 0});
+  }
+  f.origin = origin;
+  f.identity = f.identity && origin == Vec3{0, 0, 0};
+  return f;
+}
+
 } // namespace
 
 namespace region_primitives {
@@ -228,6 +299,14 @@ mask_func_t cad(ParameterInput *pin, const std::string &block) {
       block, "surface_output", "",
       "If set, rank 0 writes the final (transformed) surface to this STL file");
 
+  const auto sampling = sampling_geometry(pin);
+  const SymmetryFrame frame = symmetry_frame(pin, block, sampling);
+  SamplingRestriction restriction;
+  for (int d = 0; d < 3; d++) {
+    restriction.fixed[d] = sampling.fixed[d];
+    restriction.value[d] = sampling.value[d];
+  }
+
   const std::string ext = lower_extension(file);
   const bool is_step = (ext == "step" || ext == "stp");
   PARTHENON_REQUIRE_THROWS(is_step || ext == "stl",
@@ -272,6 +351,7 @@ mask_func_t cad(ParameterInput *pin, const std::string &block) {
           load_note = "(no solid named \"" + part + "\"; whole file used)";
       }
       apply(mesh, xform);
+      if (!frame.identity) apply_frame(mesh, frame.rows, frame.origin);
       const Real wtol = weld_tol_in >= 0.0 ? weld_tol_in : 1.e-8 * mesh.bbox_diagonal();
       weld(mesh, wtol);
       if (mesh.tris.empty()) throw std::runtime_error("the surface has no triangles");
@@ -302,7 +382,7 @@ mask_func_t cad(ParameterInput *pin, const std::string &block) {
   std::unique_ptr<MeshSolid> built;
   if (comms.group_rank == 0) {
     broadcast(mesh, comms.leaders);
-    built = std::make_unique<MeshSolid>(std::move(mesh), rule);
+    built = std::make_unique<MeshSolid>(std::move(mesh), rule, restriction);
   }
   mesh = TriMesh();
   build_seconds = seconds_since(t_build);
@@ -310,7 +390,7 @@ mask_func_t cad(ParameterInput *pin, const std::string &block) {
   ranks_per_copy = comms.group_size;
   copies = comms.num_leaders;
 #else
-  solid = std::make_shared<MeshSolid>(std::move(mesh), rule);
+  solid = std::make_shared<MeshSolid>(std::move(mesh), rule, restriction);
   build_seconds = seconds_since(t_build);
 #endif
 
@@ -319,8 +399,17 @@ mask_func_t cad(ParameterInput *pin, const std::string &block) {
     std::ostringstream os;
     os << block << ": " << file << (part.empty() ? "" : " [" + part + "]");
     if (!load_note.empty()) os << " " << load_note;
-    os << "\n  " << solid->num_triangles() << " triangles, " << rep.num_verts
-       << " vertices; " << rep.summary_closure() << " (rule " << to_string(solid->rule())
+    os << "\n  " << rep.num_tris << " triangles, " << rep.num_verts << " vertices";
+    if (solid->culled()) {
+      int nfixed = 0;
+      for (int d = 0; d < 3; d++)
+        nfixed += sampling.fixed[d];
+      os << " (" << solid->num_triangles() << " kept: those crossing the sampled "
+         << (nfixed == 1 ? "plane" : "line") << ")";
+    } else if (restriction.any()) {
+      os << " (all kept: a surface with holes needs all of them)";
+    }
+    os << "; " << rep.summary_closure() << " (rule " << to_string(solid->rule())
        << "), volume " << rep.signed_volume << "\n  "
        << format_bytes(static_cast<double>(solid->image_bytes())) << " per copy x "
        << copies << (copies == 1 ? " copy" : " copies") << " (one per " << ranks_per_copy
