@@ -77,7 +77,7 @@ option(RIOT_BUILD_CATCH2 "Build included version of Catch2" ON)
 option(RIOT_BUILD_PARTHENON "Build included version of Parthenon" ON)
 option(RIOT_BUILD_SINGULARITY "Build included version of Singularity" ON)
 option(RIOT_BUILD_PYTHON "Build Python interface" ON)
-option(RIOT_BUILD_CAD "Build support for using CAD files" OFF)
+option(RIOT_BUILD_CAD "Read STEP CAD files with an installed Open CASCADE (otherwise a Python build reads them through its Python bindings; STL is always supported)" OFF)
 option(RIOT_ENABLE_SANITIZE "Build with address sanitizer" OFF)
 
 # Compile-time limits. These control fixed-size storage (mostly in
@@ -365,13 +365,7 @@ if(RIOT_BUILD_PYTHON)
 endif()
 
 if(RIOT_BUILD_CAD)
-  message("CAD")
-  find_package(OpenCASCADE REQUIRED CONFIG)
-  if (OpenCASCADE_FOUND)
-    message(STATUS "OpenCASCADE found: include directories: ${OpenCASCADE_INCLUDE_DIR}")
-  else()
-    message(FATAL_ERROR "OpenCASCADE not found.")
-  endif()
+  include(RiotOCCT)
 endif()
 
 # RIOT src

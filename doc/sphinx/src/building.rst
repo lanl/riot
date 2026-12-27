@@ -50,7 +50,8 @@ environment keeps Python packages isolated from the system installation:
    python -m pip install "pybind11[global]"
 
 Additional Python packages, such as ``scipy`` and ``h5py``, may be installed
-in this virtual environment when needed by an input deck. Do not install them
+in this virtual environment when needed by an input deck. CAD regions read from
+STEP files need ``cadquery-ocp`` (see :ref:`sec:build-occt`). Do not install them
 into a Conda or Micromamba environment that CMake will use to locate parallel
 HDF5 unless that environment provides a compatible MPI-enabled HDF5 package.
 
@@ -227,7 +228,7 @@ documentation.
      - Build ``riot``'s Python interface.
    * - ``RIOT_BUILD_CAD``
      - ``OFF``
-     - Enable CAD-file support through OpenCASCADE.
+     - Read STEP files in CAD regions with an installed Open CASCADE (OCCT) linked into ``riot`` (see :ref:`sec:build-occt`). Without it, a Python build reads STEP files through OCCT's Python bindings instead. STL files need neither. See :ref:`sec:cad`.
    * - ``RIOT_MAX_MATERIALS``
      - ``16``
      - Maximum number of materials stored per mesh block.
@@ -248,3 +249,41 @@ documentation.
      - unset
      - Path to a Parthenon machine-configuration file for compiler and platform
        defaults.
+
+.. _`sec:build-occt`:
+
+Open CASCADE for STEP files
+---------------------------
+
+``riot`` reads STEP files in CAD regions (:ref:`sec:cad`) with Open CASCADE (OCCT), in one of two ways:
+
+* **Through Python (the default).** A ``riot`` built with Python (``RIOT_BUILD_PYTHON``, on by default) uses OCCT's Python bindings, which are only needed when a STEP file is actually read. Install them in the Python environment ``riot`` runs with:
+
+  .. code:: bash
+
+     pip install cadquery-ocp
+
+  Wheels exist for Linux (x86_64 and aarch64, glibc 2.28 or newer) and macOS. Nothing about the ``riot`` build changes.
+
+* **Linked into riot** (``-DRIOT_BUILD_CAD=ON``), for machines without a suitable wheel or builds without Python. CMake finds an installed OCCT (7.6 or newer) with ``find_package(OpenCASCADE)``; point it at the install with ``-DOpenCASCADE_DIR=<prefix>/lib/cmake/opencascade``. Package managers provide OCCT (e.g. Spack, Homebrew), or it can be built with only the parts ``riot`` uses, which takes a few minutes:
+
+  .. code:: bash
+
+     git clone --depth 1 --branch V8_0_2 https://github.com/Open-Cascade-SAS/OCCT
+     cmake -S OCCT -B occt-build -DCMAKE_BUILD_TYPE=Release \
+       -DCMAKE_INSTALL_PREFIX=<prefix> \
+       -DBUILD_MODULE_FoundationClasses=OFF -DBUILD_MODULE_ModelingData=OFF \
+       -DBUILD_MODULE_ModelingAlgorithms=OFF -DBUILD_MODULE_Visualization=OFF \
+       -DBUILD_MODULE_ApplicationFramework=OFF -DBUILD_MODULE_DataExchange=OFF \
+       -DBUILD_MODULE_Draw=OFF "-DBUILD_ADDITIONAL_TOOLKITS=TKDESTEP TKMesh TKPrim" \
+       -DUSE_FREETYPE=OFF -DUSE_TK=OFF -DUSE_TCL=OFF -DUSE_XLIB=OFF -DUSE_OPENGL=OFF \
+       -DUSE_GLES2=OFF -DUSE_TBB=OFF -DBUILD_DOC_Overview=OFF \
+       -DBUILD_ENABLE_FPE_SIGNAL_HANDLER=OFF
+     cmake --build occt-build -j 16 --target install
+
+  This builds the STEP reader, meshing and shape healing toolkits and what they depend on (``TKPrim`` is only needed by ``riot``'s unit tests), with none of OCCT's optional third-party libraries.
+
+  When OCCT is linked into ``riot``, ``riot`` always uses it and never imports the Python bindings; do not import them from a Python region either, since that would load a second copy of OCCT into the process.
+
+OCCT is licensed under the LGPL 2.1 with an exception for use of its header files.
+

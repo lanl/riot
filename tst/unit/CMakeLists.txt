@@ -33,3 +33,17 @@ target_link_libraries(riot_unit_tests PRIVATE
 
 include(Catch)
 catch_discover_tests(riot_unit_tests PROPERTIES TIMEOUT 60)
+
+# STEP readers (see test_cad_step_checks.hpp). The C++ one needs an installed OCCT; the
+# Python one skips itself if OCCT's Python bindings are not installed.
+if (RIOT_BUILD_CAD)
+  target_sources(riot_unit_tests PRIVATE test_cad_step_occt.cpp)
+  target_compile_definitions(riot_unit_tests PRIVATE RIOT_ENABLE_OCCT)
+  set_source_files_properties(test_cad_step_occt.cpp PROPERTIES
+    INCLUDE_DIRECTORIES "${RIOT_OCCT_INCLUDE_DIRS}")
+  target_link_libraries(riot_unit_tests PRIVATE ${RIOT_OCCT_LIBRARIES} TKPrim)
+endif()
+if (RIOT_BUILD_PYTHON)
+  target_sources(riot_unit_tests PRIVATE test_cad_step_python.cpp)
+  target_compile_definitions(riot_unit_tests PRIVATE RIOT_ENABLE_PYTHON)
+endif()

@@ -33,11 +33,9 @@
 #include <utils/error_checking.hpp>
 
 #include "cad/mesh_solid.hpp"
+#include "cad/step_reader.hpp"
 #include "cad/tri_mesh.hpp"
 #include "region_primitives.hpp"
-#ifdef RIOT_ENABLE_CAD
-#include "cad/step_reader.hpp"
-#endif
 
 namespace {
 
@@ -150,7 +148,6 @@ mask_func_t cad(ParameterInput *pin, const std::string &block) {
   PARTHENON_REQUIRE_THROWS(is_step || ext == "stl",
                            block + ": cadfile must end in .stl, .step, or .stp");
 
-#ifdef RIOT_ENABLE_CAD
   StepOptions step_opts;
   if (is_step) {
     step_opts.part = part;
@@ -159,30 +156,28 @@ mask_func_t cad(ParameterInput *pin, const std::string &block) {
         "Unit that STEP coordinates are converted to before scale is applied");
     const Real defl = pin->GetOrAddReal(
         block, "deflection", -1.0,
-        "Tessellation chord tolerance in riot units; < 0 uses half the finest sampling "
-        "spacing");
+        "Tessellation chord tolerance in riot units; < 0 uses a quarter of the finest "
+        "sampling spacing");
     step_opts.linear_deflection =
-        (defl > 0.0 ? defl : 0.5 * finest_sample_spacing(pin)) / std::abs(xform.scale);
+        (defl > 0.0 ? defl : 0.25 * finest_sample_spacing(pin)) / std::abs(xform.scale);
     step_opts.angular_deflection = pin->GetOrAddReal(
-        block, "angular_deflection", 0.3, "Tessellation angle tolerance in radians");
+        block, "angular_deflection", 0.1, "Tessellation angle tolerance in radians");
     step_opts.heal =
         pin->GetOrAddBoolean(block, "heal", true, "Run ShapeFix on the part");
   }
-#else
-  PARTHENON_REQUIRE_THROWS(!is_step,
-                           block + ": reading STEP files requires building riot with "
-                                   "-DRIOT_BUILD_CAD=ON (Open CASCADE). Alternatively, "
-                                   "export the part as STL.");
-#endif
+  PARTHENON_REQUIRE_THROWS(!is_step || std::string(step_reader_kind()) != "",
+                           block +
+                               ": this riot was built without Python or Open CASCADE, "
+                               "so it cannot read STEP files. Export the part as STL, "
+                               "or see the CAD section of the documentation.");
 
   TriMesh mesh;
   std::string load_error, load_note;
   if (parthenon::Globals::my_rank == 0) {
     try {
       if (is_step) {
-#ifdef RIOT_ENABLE_CAD
         mesh = read_step(file, step_opts);
-#endif
+        load_note = std::string("(read with ") + step_reader_kind() + ")";
       } else {
         bool matched = false;
         mesh = read_stl(file, part, &matched);

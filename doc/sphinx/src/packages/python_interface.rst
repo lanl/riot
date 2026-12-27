@@ -92,12 +92,12 @@ CAD Geometry
 
 When a region's shape is too complex to express analytically or in a Python ``mask``, its geometry can be imported from a CAD model. Setting ``mask_type`` ``= cad`` makes RIOT read a solid from an STL or STEP file and use it as the region mask; the region's state is still set by the usual analytic or Python setters, so CAD supplies only the *shape*. The format is chosen by the file extension (``.stl``, ``.step``, ``.stp``).
 
-STL support is always built and has no external dependencies. STEP support uses Open CASCADE (OCCT) and is compiled in only when RIOT is configured with ``-DRIOT_BUILD_CAD=ON``; a build without it aborts if a STEP file is requested. A STEP part can always be exported to STL and used in a build without OCCT.
+STL support is always built and has no external dependencies. STEP files are read by Open CASCADE (OCCT): in a Python build (the default) through its Python bindings, which must be installed in the Python environment RIOT runs with (``pip install cadquery-ocp``), or, in a build configured with ``-DRIOT_BUILD_CAD=ON``, by an installed OCCT linked into RIOT. Both give the same surface; see :ref:`sec:build-occt`. A run that asks for a STEP file without either aborts with a message saying what to install.
 
 How it works
 ~~~~~~~~~~~~
 
-Both formats are reduced to a triangulated surface. STL files already are one. A STEP part is tessellated by OCCT so that the triangles deviate from the true surface by at most ``deflection``, which by default is half the finest spacing at which regions are ever sampled (the finest cell width divided by 2 to the power ``nlev_max``). Rank 0 reads and prepares the surface and broadcasts it, so the file is read once per run.
+Both formats are reduced to a triangulated surface. STL files already are one. A STEP part is tessellated by OCCT so that the triangles deviate from the true surface by at most ``deflection``, which by default is a quarter of the finest spacing at which regions are ever sampled (the finest cell width divided by 2 to the power ``nlev_max``). Rank 0 reads and prepares the surface and broadcasts it, so the file is read once per run.
 
 Coincident vertices are merged, and the surface is checked to decide how points are classified:
 
@@ -173,10 +173,10 @@ Parameters
    * - deflection
      - Real
      - ``-1``
-     - STEP only: maximum distance between the tessellation and the true surface, in RIOT units. :math:`\le 0` uses half the finest sampling spacing.
+     - STEP only: maximum distance between the tessellation and the true surface, in RIOT units. :math:`\le 0` uses a quarter of the finest sampling spacing.
    * - angular_deflection
      - Real
-     - ``0.3``
+     - ``0.1``
      - STEP only: maximum angle (radians) between neighboring triangles on curved faces.
    * - heal
      - bool

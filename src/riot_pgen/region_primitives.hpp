@@ -425,7 +425,7 @@ inline auto inside_rectangle_lambda(ParameterInput *pin, const std::string &bloc
 FOREACH_REGION
 #undef REG
 
-// a solid from an STL or (with RIOT_ENABLE_CAD) STEP file; see cad.cpp
+// a solid from an STL or STEP file; see cad.cpp
 mask_func_t cad(ParameterInput *pin, const std::string &block_name);
 
 // build a map of region name to mask generator

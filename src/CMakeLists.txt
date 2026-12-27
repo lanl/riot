@@ -174,15 +174,30 @@ set (SRC_LIST
   variables.hpp
 )
 
-# CAD regions: STL support is always built; STEP needs Open CASCADE
+# CAD regions. STL support is always built. STEP files are read by Open CASCADE (OCCT):
+# in C++ when linked against an installed OCCT (RIOT_BUILD_CAD), otherwise through its
+# Python bindings (pip install cadquery-ocp) in a Python build.
 set (SRC_LIST ${SRC_LIST}
   riot_pgen/cad.cpp
   riot_pgen/cad/tri_mesh.cpp riot_pgen/cad/tri_mesh.hpp
   riot_pgen/cad/mesh_solid.cpp riot_pgen/cad/mesh_solid.hpp
+  riot_pgen/cad/step_reader.cpp riot_pgen/cad/step_reader.hpp
 )
 if (RIOT_BUILD_CAD)
-  set (SRC_LIST ${SRC_LIST} riot_pgen/cad/step_reader.cpp riot_pgen/cad/step_reader.hpp)
-  add_compile_definitions(RIOT_ENABLE_CAD)
+  set (SRC_LIST ${SRC_LIST} riot_pgen/cad/step_reader_occt.cpp)
+  add_compile_definitions(RIOT_ENABLE_OCCT)
+  # only the OCCT reader sees OCCT headers
+  set_source_files_properties(riot_pgen/cad/step_reader_occt.cpp PROPERTIES
+    INCLUDE_DIRECTORIES "${RIOT_OCCT_INCLUDE_DIRS}")
+endif()
+if (RIOT_BUILD_PYTHON)
+  set (SRC_LIST ${SRC_LIST} riot_pgen/cad/step_reader_python.cpp)
+  # compile the Python half of the reader into riot, so it never has to be found on a path
+  set(_riot_step_py ${CMAKE_CURRENT_SOURCE_DIR}/riot_pgen/cad/step_reader_ocp.py)
+  file(READ ${_riot_step_py} RIOT_STEP_READER_OCP_PY)
+  configure_file(riot_pgen/cad/step_reader_ocp_py.hpp.in
+    ${CMAKE_CURRENT_BINARY_DIR}/generated/step_reader_ocp_py.hpp @ONLY)
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${_riot_step_py})
 endif()
 
 if (RIOT_BUILD_PYTHON)
@@ -228,7 +243,6 @@ target_include_directories(riotlib PUBLIC
   $<$<BOOL:${RIOT_BUILD_SINGULARITY}>:${PROJECT_SOURCE_DIR}/external/singularity-eos/utils/variant/include>
   $<$<BOOL:${RIOT_BUILD_PYTHON}>:${Python_INCLUDE_DIRS}>
   $<$<BOOL:${RIOT_BUILD_PYTHON}>:${Python_NumPy_INCLUDE_DIRS}>
-  $<$<BOOL:${RIOT_BUILD_CAD}>:${OpenCASCADE_INCLUDE_DIR}>
 )
 
 target_include_directories(riotlib PUBLIC
@@ -265,7 +279,7 @@ if (RIOT_BUILD_PYTHON)
 endif()
 
 if (RIOT_BUILD_CAD)
-  target_link_libraries(riotlib PUBLIC ${OpenCASCADE_LIBRARIES})
+  target_link_libraries(riotlib PRIVATE ${RIOT_OCCT_LIBRARIES})
 endif()
 
 if (RIOT_BUILD_PYTHON)
