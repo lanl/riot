@@ -14,15 +14,34 @@
 
 #include "riot_pgen/regions.hpp"
 
+#include <memory>
+
 namespace region_pgen {
+
+namespace {
+// Built on the first ProblemGenerator call, so restarts (which never call it) never read
+// region geometry, and freed by ReleaseBlockInitData once the mesh is initialized.
+std::unique_ptr<BlockInitData> &block_init_data() {
+  static std::unique_ptr<BlockInitData> data;
+  return data;
+}
+} // namespace
+
+BlockInitData &GetBlockInitData(ParameterInput *pin) {
+  auto &data = block_init_data();
+  // construction is collective (CAD regions broadcast their surfaces), and every rank
+  // has at least one block, so every rank gets here
+  if (!data) data = std::make_unique<BlockInitData>(pin);
+  return *data;
+}
+
+void ReleaseBlockInitData() { block_init_data().reset(); }
 
 //----------------------------------------------------------------------------------------
 //! \fn  void region_pgen::ProblemGenerator
 //! \brief
 void ProblemGenerator(MeshBlock *pmb, ParameterInput *pin) {
-  auto initializer =
-      pmb->packages.Get("riot")->Param<std::shared_ptr<BlockInitData>>("BlockInitData");
-  initializer->InitBlock(pmb, pin);
+  GetBlockInitData(pin).InitBlock(pmb, pin);
 }
 
 } // namespace region_pgen

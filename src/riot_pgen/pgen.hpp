@@ -80,6 +80,15 @@ void ValidateVfracs(MeshBlock *pmb);
 
 } // namespace riot
 
+// The region initializer (riot_pgen/region_pgen.cpp) is built on first use and holds
+// region geometry, which can be large for CAD regions. Free it once the mesh is
+// initialized; this is collective, so every rank must call it.
+namespace region_pgen {
+class BlockInitData;
+BlockInitData &GetBlockInitData(ParameterInput *pin);
+void ReleaseBlockInitData();
+} // namespace region_pgen
+
 #define RIOT_PROBLEM(name) RegisterProblem(#name, name::ProblemGenerator)
 
 // Declare all the problem generators

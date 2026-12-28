@@ -18,6 +18,7 @@
 
 #include "py_init.hpp"
 
+#include <globals.hpp>
 #include <parthenon/driver.hpp>
 using namespace parthenon::driver::prelude;
 // #include <parthenon/package.hpp>
@@ -44,6 +45,16 @@ void Init(ParameterInput *pin) {
   python_path.push_back(".");
   PythonEnv::initialize(python_path);
   pcall_init_numpy_capi();
+  if (parthenon::Globals::my_rank == 0) {
+    // say which Python environment riot's embedded interpreter uses
+    GILGuard gil;
+    PyPtr sys(PyImport_ImportModule("sys"));
+    PyPtr prefix(sys ? PyObject_GetAttrString(sys.get(), "prefix") : nullptr);
+    const char *p = prefix ? PyUnicode_AsUTF8(prefix.get()) : nullptr;
+    std::cout << "Python " << PY_MAJOR_VERSION << "." << PY_MINOR_VERSION
+              << " environment: " << (p ? p : "?") << std::endl;
+    PyErr_Clear();
+  }
 }
 
 } // namespace Python
