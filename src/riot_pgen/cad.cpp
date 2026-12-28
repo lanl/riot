@@ -368,7 +368,13 @@ mask_func_t cad(ParameterInput *pin, const std::string &block) {
     // share failure with every rank so they all abort the same way
     int failed = !load_error.empty();
     PARTHENON_MPI_CHECK(MPI_Bcast(&failed, 1, MPI_INT, 0, MPI_COMM_WORLD));
-    if (failed && load_error.empty()) load_error = "failed on rank 0";
+    if (failed) {
+      // and with rank 0's reason, which is the only one that knows it
+      int len = static_cast<int>(load_error.size());
+      PARTHENON_MPI_CHECK(MPI_Bcast(&len, 1, MPI_INT, 0, MPI_COMM_WORLD));
+      load_error.resize(len);
+      PARTHENON_MPI_CHECK(MPI_Bcast(load_error.data(), len, MPI_CHAR, 0, MPI_COMM_WORLD));
+    }
   }
 #endif
   PARTHENON_REQUIRE_THROWS(load_error.empty(),
