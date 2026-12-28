@@ -141,8 +141,6 @@ def make_input():
         "laser",
         enable_deposition=True,
         dt_safety=0.7,
-        dt_edot_floor=1.0,
-        dt_tau_cutoff=0.2,
     )
 
     beam_width = 0.01

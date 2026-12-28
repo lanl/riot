@@ -15,6 +15,7 @@
 #include <fstream>
 #include <limits>
 #include <memory>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -150,10 +151,24 @@ TaskListStatus RiotDriver::Step() {
   RiotStepInit();
 
   if (do_lasers) {
-    auto status = Laser::LaserUpdateTasks(pmesh, tm.time, integrator->dt).Execute();
-    if (status != TaskListStatus::complete) return status;
-    bool reset_dt = Laser::CheckDt(pmesh, &integrator->dt);
-    if (reset_dt) tm.dt = integrator->dt;
+    int laser_attempt = 0;
+    bool reset_dt;
+    do {
+      PARTHENON_REQUIRE(laser_attempt++ < 16,
+                        "Laser timestep failed to converge after 16 attempts.");
+      auto status = Laser::LaserUpdateTasks(pmesh, tm.time, integrator->dt).Execute();
+      if (status != TaskListStatus::complete) return status;
+      reset_dt = Laser::CheckDt(pmesh, &integrator->dt);
+      tm.dt = integrator->dt;
+      if (reset_dt && parthenon::Globals::my_rank == 0) {
+        // every retry traces all of the rays again
+        std::stringstream msg;
+        msg << "The laser energy deposition limits the time step: reducing dt to "
+            << integrator->dt << " and tracing the lasers again (attempt "
+            << laser_attempt << ").";
+        PARTHENON_WARN(msg);
+      }
+    } while (reset_dt);
   }
 
   auto status = RiotStepTasks().Execute();

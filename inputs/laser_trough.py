@@ -107,6 +107,8 @@ def make_input():
 
     riot.input("hydro", recon="plm", cfl=0.8)
 
+    riot.input("ionization", fully_ionized=True)
+
     riot.input("laser", enable_deposition=False)
 
     beam_width = 1.0e-12
