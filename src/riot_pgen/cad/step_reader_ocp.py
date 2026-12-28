@@ -111,8 +111,9 @@ def _doc_meters_per_unit(doc):
     return 1.0e-3  # OCCT's historical default, millimeters
 
 
-def read_step(filename, part, meters_per_target_unit, linear_deflection,
-              angular_deflection, heal):
+def read_step(
+    filename, part, meters_per_target_unit, linear_deflection, angular_deflection, heal
+):
     """Tessellate the part labeled ``part`` ("*" for everything) of a STEP file.
 
     ``linear_deflection`` is in the target unit, whose size in meters is
@@ -152,7 +153,8 @@ def read_step(filename, part, meters_per_target_unit, linear_deflection,
             raise RuntimeError("Failed to read STEP file: " + filename)
         if not reader.Transfer(doc):
             raise RuntimeError(
-                "Failed to transfer STEP file into an XDE document: " + filename)
+                "Failed to transfer STEP file into an XDE document: " + filename
+            )
 
         to_unit = _doc_meters_per_unit(doc) / meters_per_target_unit
 
@@ -164,8 +166,10 @@ def read_step(filename, part, meters_per_target_unit, linear_deflection,
             _collect(free_labels.Value(i), TopLoc_Location(), part, found, names)
         if not found:
             listed = " ".join('"%s"' % n for n in sorted(set(names)))
-            raise RuntimeError('Part "%s" not found in STEP file %s. Labels in the file: %s'
-                               % (part, filename, listed))
+            raise RuntimeError(
+                'Part "%s" not found in STEP file %s. Labels in the file: %s'
+                % (part, filename, listed)
+            )
 
         comp = TopoDS_Compound()
         builder = BRep_Builder()
@@ -217,6 +221,8 @@ def read_step(filename, part, meters_per_target_unit, linear_deflection,
 
     if not tris:
         raise RuntimeError('STEP part "%s" has no faces' % part)
-    return (np.ascontiguousarray(np.concatenate(verts), dtype=np.float64),
-            np.ascontiguousarray(np.concatenate(tris), dtype=np.int32),
-            untriangulated)
+    return (
+        np.ascontiguousarray(np.concatenate(verts), dtype=np.float64),
+        np.ascontiguousarray(np.concatenate(tris), dtype=np.int32),
+        untriangulated,
+    )
