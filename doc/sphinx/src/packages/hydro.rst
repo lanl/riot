@@ -166,6 +166,7 @@ the CFL condition with the user-specified Courant number ``cfl``.
       ========== ========= ==============================================
       constant   1         Piecewise constant
       plm        2         Piecewise linear (MC limiter)
+      weno3      3         Weighted essentially non-oscillatory (WENO3-JS)
       ppm4       4         Piecewise parabolic (4th-order interpolation)
       weno5      5         Weighted essentially non-oscillatory (WENO5-Z)
       mp5        5         Monotonicity-preserving 5th-order

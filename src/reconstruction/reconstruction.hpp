@@ -29,19 +29,13 @@ enum class Type { CONSTANT, PLM, PPM4, WENO5, MP5, WENO3 };
 // JMM: Would be more efficient to use an array, but this is more
 // convenient and it doesn't matter. This is only used at
 // initialization.
-const std::unordered_map<Type, int> STENCIL_WIDTH = {{Type::CONSTANT, 0},
-                                                     {Type::PLM, 1},
-                                                     {Type::PPM4, 2},
-                                                     {Type::WENO5, 2},
-                                                     {Type::MP5, 2},
-                                                     {Type::WENO3, 1}};
+const std::unordered_map<Type, int> STENCIL_WIDTH = {
+    {Type::CONSTANT, 0}, {Type::PLM, 1}, {Type::PPM4, 2},
+    {Type::WENO5, 2},    {Type::MP5, 2}, {Type::WENO3, 1}};
 // Note these must be explicitly upper-case
-const std::unordered_map<std::string, Type> NAME_MAP = {{"CONSTANT", Type::CONSTANT},
-                                                        {"PLM", Type::PLM},
-                                                        {"PPM4", Type::PPM4},
-                                                        {"WENO5", Type::WENO5},
-                                                        {"MP5", Type::MP5},
-                                                        {"WENO3", Type::WENO3}};
+const std::unordered_map<std::string, Type> NAME_MAP = {
+    {"CONSTANT", Type::CONSTANT}, {"PLM", Type::PLM}, {"PPM4", Type::PPM4},
+    {"WENO5", Type::WENO5},       {"MP5", Type::MP5}, {"WENO3", Type::WENO3}};
 
 // MC slope limit for intrinsic material quantities (density, internal energy), tighter
 // than the bulk limit Hydro::THETA. Shared by the ordinary and THINC material paths.
@@ -322,11 +316,11 @@ KOKKOS_INLINE_FUNCTION void WENO3JS(const Real q_im1, const Real q_i, const Real
 
   const Real epsilon = 1E-6;
 
-  Real beta[2]; // (2.62) 
+  Real beta[2]; // (2.62)
   beta[0] = SQR(q_ip1 - q_i);
   beta[1] = SQR(q_i - q_im1);
 
-  Real indicator[2]; // fraction part of (2.59) 
+  Real indicator[2]; // fraction part of (2.59)
   indicator[0] = 1 / SQR(epsilon + beta[0]);
   indicator[1] = 1 / SQR(epsilon + beta[1]);
 
@@ -346,7 +340,7 @@ KOKKOS_INLINE_FUNCTION void WENO3JS(const Real q_im1, const Real q_i, const Real
 
   Real alpha_sum = 2.0 * (alpha[0] + alpha[1]);
 
-  ql = (alpha[0] * f[0] + alpha[1] * f[1]) / alpha_sum; // (2.52) 
+  ql = (alpha[0] * f[0] + alpha[1] * f[1]) / alpha_sum; // (2.52)
 
   // compute qR_i -- same as qL_ip1 just with mirrored input values
   // Factor of 1/2 in coefficients of f[] array applied to alpha_sum to reduce divisions
@@ -358,9 +352,7 @@ KOKKOS_INLINE_FUNCTION void WENO3JS(const Real q_im1, const Real q_i, const Real
 
   alpha_sum = 2.0 * (alpha[0] + alpha[1]);
 
-  qr = (alpha[0] * f[0] + alpha[1] * f[1]) / alpha_sum; // (2.52) 
-
-
+  qr = (alpha[0] * f[0] + alpha[1] * f[1]) / alpha_sum; // (2.52)
 }
 
 //----------------------------------------------------------------------------------------

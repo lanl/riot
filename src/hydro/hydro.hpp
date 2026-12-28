@@ -148,7 +148,7 @@ ReconCells(const Pack_t &v, const IdxRange_t &halo_range, delta_t delta, scratch
     break;
   case RR::Type::WENO3:
     for_all([&](auto var, auto kji, Real &pl, Real &mn) {
-      RR::WENO3(v(var, kji - delta), v(var, kji),v(var, kji + delta), pl, mn);
+      RR::WENO3(v(var, kji - delta), v(var, kji), v(var, kji + delta), pl, mn);
     });
     break;
   case RR::Type::MP5:

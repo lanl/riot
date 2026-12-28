@@ -590,13 +590,12 @@ ThincFaceStates(const Pack_t &v, const ThPack_t &vth, const IdxRange &idx_range,
 
 //----------------------------------------------------------------------------------------
 //! \fn  void Hydro::set_sound_and_update_velocity
-//! \brief Apply Thornber's low Mach correction if LM_CORRECTION == true 
-template <parthenon::CoordinateDirection DIR, 
-          typename IdxRange, typename Delta, typename SetBulk, typename SumBulk>
-KOKKOS_INLINE_FUNCTION void
-set_sound_and_update_velocity(const IdxRange &idx_range, Delta delta,
-                  SetBulk &set_bulk_minus, SetBulk &set_bulk_plus,
-                  const SumBulk &sum_bulk_minus, const SumBulk &sum_bulk_plus) {
+//! \brief Apply Thornber's low Mach correction if LM_CORRECTION == true
+template <parthenon::CoordinateDirection DIR, typename IdxRange, typename Delta,
+          typename SetBulk, typename SumBulk>
+KOKKOS_INLINE_FUNCTION void set_sound_and_update_velocity(
+    const IdxRange &idx_range, Delta delta, SetBulk &set_bulk_minus,
+    SetBulk &set_bulk_plus, const SumBulk &sum_bulk_minus, const SumBulk &sum_bulk_plus) {
   namespace ccbulk = cell_variables::cell_averaged::bulk;
   RiotLoop::inner(idx_range, [&](const auto kji) {
     const auto kji_L = kji - delta;
@@ -607,43 +606,42 @@ set_sound_and_update_velocity(const IdxRange &idx_range, Delta delta,
     const Real cs_R = BulkSoundSpeed(sum_bulk_minus(ccbulk::bulk_modulus(), kji_R),
                                      sum_bulk_minus(ccbulk::rho(), kji_R));
 
-    const Real vmag_L = std::sqrt(SQR(set_bulk_plus(ccbulk::velocity(0), kji_L)) + 
-                                  SQR(set_bulk_plus(ccbulk::velocity(1), kji_L)) + 
-                                  SQR(set_bulk_plus(ccbulk::velocity(2), kji_L)));   
-    const Real Ma_L = vmag_L / (cs_L + 1.e-16);                      
+    const Real vmag_L = std::sqrt(SQR(set_bulk_plus(ccbulk::velocity(0), kji_L)) +
+                                  SQR(set_bulk_plus(ccbulk::velocity(1), kji_L)) +
+                                  SQR(set_bulk_plus(ccbulk::velocity(2), kji_L)));
+    const Real Ma_L = vmag_L / (cs_L + 1.e-16);
 
-    const Real vmag_R = std::sqrt(SQR(set_bulk_minus(ccbulk::velocity(0), kji_R)) + 
-                                  SQR(set_bulk_minus(ccbulk::velocity(1), kji_R)) + 
-                                  SQR(set_bulk_minus(ccbulk::velocity(2), kji_R))); 
-                          
-    const Real Ma_R = vmag_R / (cs_R + 1.e-16); 
+    const Real vmag_R = std::sqrt(SQR(set_bulk_minus(ccbulk::velocity(0), kji_R)) +
+                                  SQR(set_bulk_minus(ccbulk::velocity(1), kji_R)) +
+                                  SQR(set_bulk_minus(ccbulk::velocity(2), kji_R)));
+
+    const Real Ma_R = vmag_R / (cs_R + 1.e-16);
 
     // static constexpr Real SAFETY = 1e-4;
     // const Real coeff = std::max(SAFETY, std::min(std::max(Ma_L, Ma_R), 1.0));
-                        
+
     const Real coeff = std::min(std::max(Ma_L, Ma_R), 1.0);
-      
+
     Real vL = set_bulk_plus(ccbulk::velocity(0), kji_L);
     Real vR = set_bulk_minus(ccbulk::velocity(0), kji_R);
     Real vavg = 0.5 * (vL + vR);
-    Real dv   = 0.5 * (vL - vR);
+    Real dv = 0.5 * (vL - vR);
     set_bulk_plus(ccbulk::velocity(0), kji_L) = vavg + coeff * dv;
     set_bulk_minus(ccbulk::velocity(0), kji_R) = vavg - coeff * dv;
 
     vL = set_bulk_plus(ccbulk::velocity(1), kji_L);
     vR = set_bulk_minus(ccbulk::velocity(1), kji_R);
     vavg = 0.5 * (vL + vR);
-    dv   = 0.5 * (vL - vR);
+    dv = 0.5 * (vL - vR);
     set_bulk_plus(ccbulk::velocity(1), kji_L) = vavg + coeff * dv;
     set_bulk_minus(ccbulk::velocity(1), kji_R) = vavg - coeff * dv;
 
     vL = set_bulk_plus(ccbulk::velocity(2), kji_L);
     vR = set_bulk_minus(ccbulk::velocity(2), kji_R);
     vavg = 0.5 * (vL + vR);
-    dv   = 0.5 * (vL - vR);
+    dv = 0.5 * (vL - vR);
     set_bulk_plus(ccbulk::velocity(2), kji_L) = vavg + coeff * dv;
     set_bulk_minus(ccbulk::velocity(2), kji_R) = vavg - coeff * dv;
-
   });
 }
 
@@ -661,7 +659,7 @@ void CalculateFluxesImpl(MeshData<Real> *md, const Pack_t &v, const StrPack_t &v
                          const RiotReconstruction::Type vfrac_recon_tag,
                          const SlopeLimits slope_limits, const RiemannSolver rsolver_tag,
                          const bool store_vf, const StrengthArr &mat_strength,
-                         const bool do_viscosity, const bool do_electrons, 
+                         const bool do_viscosity, const bool do_electrons,
                          const bool do_lm_correction) {
   namespace ccbulk = cell_variables::cell_averaged::bulk;
   namespace ccmat = cell_variables::cell_averaged::mat;
@@ -881,8 +879,9 @@ void CalculateFluxesImpl(MeshData<Real> *md, const Pack_t &v, const StrPack_t &v
         auto dvt = GetPerPointScratch<Real>(idx_range);
         constexpr int dir = static_cast<int>(DIR);
         if (do_lm_correction) {
-          set_sound_and_update_velocity<DIR>(
-            idx_range, delta, set_bulk_minus, set_bulk_plus, sum_bulk_minus, sum_bulk_plus);
+          set_sound_and_update_velocity<DIR>(idx_range, delta, set_bulk_minus,
+                                             set_bulk_plus, sum_bulk_minus,
+                                             sum_bulk_plus);
         }
         switch (rsolver_tag) {
         case RiemannSolver::hllc:
