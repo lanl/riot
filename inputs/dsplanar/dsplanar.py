@@ -121,8 +121,6 @@ def make_input():
     riot.input(
         "riot",
         problem="region_pgen",
-        sparse_init=True,
-        sparse_dealloc=True,
         verbose=False,
     )
 
@@ -271,7 +269,7 @@ def make_input():
                 filename=str(ifile_dir / "eos" / "materials.sp5"),
             )
 
-    riot.input("materials", sparse_init=True, sparse_dealloc=True)
+    riot.input("materials", sparse_dealloc=True)
 
     riot.input(
         "regions",
@@ -344,11 +342,6 @@ def make_input():
         matid=riot.material["Beryllium"]["id"],
         x0=riot.input["low_density_foam"]["x1"],
         x1=riot.input["low_density_foam"]["x1"] + args.amp + 2.5e-4,
-        y0=0.0,
-        y1=0.0,
-        z0=0.0,
-        z1=0.0,
-        radius=0.0495,
         c_m_rho=riot.material["Beryllium"]["rho"],
         c_m_pressure=standard_pressure,
     )
