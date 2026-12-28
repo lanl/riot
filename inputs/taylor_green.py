@@ -61,7 +61,6 @@ def make_input():
         # refinement  = adaptive,
         # numlevel    = 3,
         # derefine_count = 5,
-        # sparse_init = true,
         nghost=4,
         nx1=32,  # Number of zones in X1-direction
         x1min=0.0,  # minimum value of X1

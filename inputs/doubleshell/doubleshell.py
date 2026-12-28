@@ -681,8 +681,6 @@ def make_input(args):
     riot.input(
         "riot",
         problem="region_pgen",
-        sparse_init=False,
-        sparse_dealloc=True,
         verbose=False,
         use_mpi_shared_memory=True,
     )
@@ -775,9 +773,7 @@ def make_input(args):
     )
 
     # --- materials + EOS ---------------------------------------------------------------
-    riot.input(
-        "materials", sparse_init=False, sparse_dealloc=True, use_general_pte=True
-    )
+    riot.input("materials", sparse_dealloc=True, use_general_pte=True)
 
     def add_material(idx, catalog_name, density=None, isotopes=None):
         info = MATERIALS[catalog_name]
