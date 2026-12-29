@@ -289,11 +289,13 @@ CorrectRefinementBoundaryFluxes(std::shared_ptr<parthenon::MeshData<Real>> &md) 
             par_for_inner(DEFAULT_INNER_LOOP_PATTERN, member, 0, idxer.size() - 1,
                           [&](const int idx) {
                             const auto [k, j, i] = idxer(idx);
-                            // Piecewise-constant prolongation places the coarse cell
-                            // value in the fine ghost cell. Rescale the flux from the
-                            // fine-grid ghost spacing to the actual distance between the
-                            // fine cell center and the volume centroid of the coarse
-                            // cell.
+                            // delta uses piecewise-constant prolongation, which places
+                            // the coarse cell value in the fine ghost cell. Rescale the
+                            // flux from the fine-grid ghost spacing to the actual
+                            // distance between the fine cell center and the volume
+                            // centroid of the coarse cell. Only valid for fields with
+                            // piecewise-constant prolongation: do not apply it to fluxes
+                            // of the (linearly prolongated) temperature.
                             pack.flux(b, dir, var_t(), k, j, i) *=
                                 RefinementBoundaryFluxScale(coords, dir, k, j, i,
                                                             face % 2 == 0);

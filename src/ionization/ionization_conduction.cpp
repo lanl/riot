@@ -426,11 +426,12 @@ ConductionStepAttempt(Mesh *pmesh, parthenon::SimTime &tm, const Real dt,
         tl.AddTask(initial_conductivity, SetLocal<Species>, md_base.get(), md.get());
     auto initial_flux = tl.AddTask(initial_conductivity,
                                    CalculateRHSFluxes<temperature, D, delta>, md, md_rhs);
-    auto initial_correct_flux =
-        tl.AddTask(initial_flux, CorrectRefinementBoundaryFluxes<delta>, md_rhs);
+    // No coarse/fine rescale here: temperature ghosts are linearly prolongated, so the
+    // fine-grid spacing is already the right distance (see
+    // CorrectRefinementBoundaryFluxes, which applies only to the delta operator).
     auto initial_zero_rhs = tl.AddTask(
-        initial_correct_flux,
-        parthenon::solvers::utils::SetToZero<parthenon::TypeList<delta>>, md_rhs);
+        initial_flux, parthenon::solvers::utils::SetToZero<parthenon::TypeList<delta>>,
+        md_rhs);
     auto initial_flux_divergence =
         AddFluxContribution<delta>(tl, initial_zero_rhs, md_rhs, md_rhs);
     auto initial_residual = tl.AddTask(initial_flux_divergence | initial_diagonal,
@@ -466,9 +467,8 @@ ConductionStepAttempt(Mesh *pmesh, parthenon::SimTime &tm, const Real dt,
             tl.AddTask(conductivity, SetLocal<Species>, md_base.get(), md.get());
         auto flux = tl.AddTask(conductivity, CalculateRHSFluxes<temperature, D, delta>,
                                md, md_rhs);
-        auto correct = tl.AddTask(flux, CorrectRefinementBoundaryFluxes<delta>, md_rhs);
         auto zero = tl.AddTask(
-            correct, parthenon::solvers::utils::SetToZero<parthenon::TypeList<delta>>,
+            flux, parthenon::solvers::utils::SetToZero<parthenon::TypeList<delta>>,
             md_rhs);
         auto divergence = AddFluxContribution<delta>(tl, zero, md_rhs, md_rhs);
         return tl.AddTask(divergence | diagonal, AddConductionEnergyResidual<Species>,
@@ -584,11 +584,9 @@ ConductionStepAttempt(Mesh *pmesh, parthenon::SimTime &tm, const Real dt,
         lsl.AddTask(trial_conductivity, SetLocal<Species>, md_base.get(), md.get());
     auto trial_flux = lsl.AddTask(trial_conductivity,
                                   CalculateRHSFluxes<temperature, D, delta>, md, md_rhs);
-    auto correct_trial_flux =
-        lsl.AddTask(trial_flux, CorrectRefinementBoundaryFluxes<delta>, md_rhs);
     auto zero_trial_divergence = lsl.AddTask(
-        correct_trial_flux,
-        parthenon::solvers::utils::SetToZero<parthenon::TypeList<delta>>, md_rhs);
+        trial_flux, parthenon::solvers::utils::SetToZero<parthenon::TypeList<delta>>,
+        md_rhs);
     auto trial_flux_divergence =
         AddFluxContribution<delta>(lsl, zero_trial_divergence, md_rhs, md_rhs);
     // Trial temperatures are nonlinear scratch states. Evaluate their EOS energy and
@@ -631,11 +629,9 @@ ConductionStepAttempt(Mesh *pmesh, parthenon::SimTime &tm, const Real dt,
     }
     auto final_flux = tl.AddTask(final_conductivity,
                                  CalculateRHSFluxes<temperature, D, delta>, md, md_rhs);
-    auto final_correct_flux =
-        tl.AddTask(final_flux, CorrectRefinementBoundaryFluxes<delta>, md_rhs);
     auto final_zero_divergence = tl.AddTask(
-        final_correct_flux,
-        parthenon::solvers::utils::SetToZero<parthenon::TypeList<delta>>, md_rhs);
+        final_flux, parthenon::solvers::utils::SetToZero<parthenon::TypeList<delta>>,
+        md_rhs);
     auto final_flux_divergence =
         AddFluxContribution<delta>(tl, final_zero_divergence, md_rhs, md_rhs);
     auto final_conservative_energy =
