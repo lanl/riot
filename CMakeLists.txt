@@ -53,9 +53,9 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_EXPORT_COMPILE_COMMANDS On)
 
 # regression test reference data
-set(RIOT_REGRESSION_GOLD_VER 20261117b CACHE STRING "Version of gold standard to download and use")
+set(RIOT_REGRESSION_GOLD_VER 20261229 CACHE STRING "Version of gold standard to download and use")
 set(RIOT_REGRESSION_GOLD_HASH
-  "SHA512=b623d0004263ec1d4ae73ce33573aadda818fa8a2782ff7ef70a81fae7efed481ba7f557eb909c1860ba630ad76ed4d433c156bac59eaaaf805de5d5b7163ebc"
+  "SHA512=e134eeddca8e042a1ad9b482f4524282effe136c1c5609d88dfcca59ed3f3b6d8838a38eeea838f7aea60dca99f9f40e2174cd530d13625499cb7d266e078561"
   CACHE STRING "Hash of default gold standard file to download")
 option(RIOT_REGRESSION_GOLD_SYNC "Automatically sync gold standard files." ON)
 set(RIOT_REGRESSION_GOLD_LOCAL "" CACHE STRING
