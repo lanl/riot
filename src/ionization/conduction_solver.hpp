@@ -36,6 +36,14 @@ using ConductionTemperatureVar =
                        cell_variables::cell_averaged::bulk::electron_temperature,
                        cell_variables::cell_averaged::bulk::temperature>;
 
+// Whether thermal conduction of the given species is enabled.
+template <TransportSpecies Species>
+inline bool ConductionEnabled(const parthenon::StateDescriptor &pkg) {
+  return Species == TransportSpecies::Electron
+             ? pkg.Param<bool>("electron_thermal_conduction")
+             : pkg.Param<bool>("ion_thermal_conduction");
+}
+
 // Thermal energy density of the species whose conduction is being solved: the electron
 // internal energy, or the ion internal energy, i.e. the total internal energy less the
 // electron internal energy. The conserved total material energy must not be used for
@@ -107,8 +115,6 @@ OneSidedDifferencePoint(const Real mu, const Real znuc, const Real rho, const Re
 struct ConductionReductions {
   std::shared_ptr<parthenon::AllReduce<Real>> residual_norm =
       std::make_shared<parthenon::AllReduce<Real>>();
-  std::shared_ptr<parthenon::AllReduce<Real>> positive_step =
-      std::make_shared<parthenon::AllReduce<Real>>();
   std::shared_ptr<parthenon::AllReduce<Real>> correction_norm =
       std::make_shared<parthenon::AllReduce<Real>>();
   std::shared_ptr<parthenon::AllReduce<Real>> temperature_minimum =
@@ -124,7 +130,6 @@ struct ConductionReductions {
   // no-op; start every solve from a clean state.
   void Reset() {
     residual_norm->active = false;
-    positive_step->active = false;
     correction_norm->active = false;
     temperature_minimum->active = false;
 #ifndef NDEBUG
@@ -137,14 +142,18 @@ struct ConductionReductions {
 //----------------------------------------------------------------------------------------
 //! \struct Ionization::ConductionNewtonControl
 //! \brief Host-side state shared by the tasks of one nonlinear conduction solve: residual
-//! norms, line-search and positivity step lengths, the inexact-Newton forcing, and
-//! convergence flags. One instance exists per solve attempt.
+//! norms, the line-search step, the inexact-Newton forcing, and convergence flags. One
+//! instance exists per solve attempt.
 struct ConductionNewtonControl {
   Real baseline_residual_rms = std::numeric_limits<Real>::infinity();
   Real residual_rms = std::numeric_limits<Real>::infinity();
+  // Global floor for trial temperatures: the minimum start-of-step temperature.
   Real temperature_floor = 0.0;
+  // Fraction of the Newton correction applied by the current line-search trial.
   Real step = 1.0;
-  Real positivity_step = 1.0;
+  // False if the linear solve returned a non-finite correction; the trial is then the
+  // unchanged iterate.
+  bool correction_finite = true;
   // Inexact-Newton forcing state: residual at the start of the previous nonlinear
   // iteration and the relative linear-solve tolerance used for it.
   Real previous_baseline_residual_rms = std::numeric_limits<Real>::infinity();
@@ -156,11 +165,6 @@ struct ConductionNewtonControl {
   bool converged = false;
   bool convergence_checked = false;
 };
-
-template <TransportSpecies Species>
-TaskStatus CalculateConductionPositiveStep(MeshData<Real> *md_base, MeshData<Real> *md,
-                                           MeshData<Real> *md_u,
-                                           parthenon::AllReduce<Real> *positive_step);
 
 } // namespace Ionization
 

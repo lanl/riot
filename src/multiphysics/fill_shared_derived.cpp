@@ -183,10 +183,13 @@ void PostCommsFillDerived(MeshData<Real> *md) {
   EOS_Array_t electron_eos;
   Real Te_root_tol;
   bool fully_ionized = false;
+  Ionization::RootFailureCounter te_root_failures;
   if (do_ionization) {
     const auto &ion_pkg = pm->packages.Get("ionization");
     Te_root_tol = ion_pkg->Param<Real>("Te_root_tol");
     fully_ionized = ion_pkg->Param<bool>("fully_ionized");
+    te_root_failures = ion_pkg->Param<Ionization::RootFailureCounter>(
+        "electron_temperature_root_failures");
     electron_eos = materials->Param<EOS_Array_t>("d.d.electron_EOS");
   }
 
@@ -299,9 +302,9 @@ void PostCommsFillDerived(MeshData<Real> *md) {
 
         if (do_ionization) {
           // NOTE(JMM): Order matters
-          Ionization::ComputeElectronTemperature(idx_range, v, eos, electron_eos,
-                                                 eos_from_matid, Te_root_tol,
-                                                 fully_ionized, b, nmat);
+          Ionization::ComputeElectronTemperature(
+              idx_range, v, eos, electron_eos, eos_from_matid, Te_root_tol, fully_ionized,
+              te_root_failures, b, nmat);
           idx_range.TeamBarrier();
 
           // Updates per-mat electron energy and pressure, total pressure, and total bmod

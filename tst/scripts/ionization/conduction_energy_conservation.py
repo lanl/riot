@@ -10,46 +10,25 @@
 #  license in this material to reproduce, prepare derivative works, distribute copies to
 #  the public, perform publicly and display publicly, and to permit others to do so.
 # ========================================================================================
+# This file was made in part with generative AI.
 
-# Regression test: conduction conserves energy when ionization changes the heat capacity.
+# Regression test: electron conduction conserves the total electron and material energies
+# to roundoff when ionization changes the electron heat capacity with temperature.
 
 import logging
 
-import numpy as np
-import scripts.utils.riot as riot
+import scripts.utils.conduction as conduction
 
 file_id = "ionization/conduction_energy_conservation"
+problem_id = "conduction_energy_conservation"
 logger = logging.getLogger("riot" + __name__[7:])
-energy_tol = 1.0e-12
 
 
 def run(**kwargs):
-    logger.debug("Generating input " + __name__)
-    riot.generate(file_id + ".py")
-    riot.mpirun(2, file_id + ".rin", [])
+    logger.debug("Runnning test " + __name__)
+    conduction.run(file_id, problem_id, 2)
 
 
 def analyze():
     logger.debug("Analyzing test " + __name__)
-    electron_error, total_error = np.loadtxt(
-        "build/src/conduction_energy_conservation-errs.dat",
-        dtype=np.float64,
-        usecols=[5, 6],
-    ).T
-    electron_error = np.atleast_1d(electron_error)[-1]
-    total_error = np.atleast_1d(total_error)[-1]
-
-    analyze_status = True
-    if electron_error > energy_tol:
-        logger.warning(
-            "electron energy conservation tolerance exceeded; "
-            f"err = {electron_error:23.15e}"
-        )
-        analyze_status = False
-    if total_error > energy_tol:
-        logger.warning(
-            "total energy conservation tolerance exceeded; "
-            f"err = {total_error:23.15e}"
-        )
-        analyze_status = False
-    return analyze_status
+    return conduction.check_energy(logger, conduction.last_errors(problem_id))

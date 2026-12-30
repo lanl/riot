@@ -34,6 +34,10 @@ namespace Ionization {
 struct ConductionNewtonControl;
 using namespace parthenon::package::prelude;
 
+// Device counter of failed electron-temperature root finds (see
+// ComputeElectronTemperature); reported and reset by EstimateTimestepMesh.
+using RootFailureCounter = Kokkos::View<int, parthenon::DevMemSpace>;
+
 ElectronThermalConductivityModel
 ElectronConductivityModelEnumFromString(const std::string &model);
 IonThermalConductivityModel IonConductivityModelEnumFromString(const std::string &model);
@@ -46,19 +50,6 @@ void ComputeFreeElectronNumberDensity(MeshData<Real> *md);
 parthenon::TaskCollection ElectronIonCouplingStep(Mesh *pm, parthenon::SimTime &tm,
                                                   const Real dt);
 parthenon::TaskStatus ElectronIonEquilibration(MeshData<Real> *md, Real dt);
-
-// Refresh the derived thermodynamic state (electron temperature, pressures, bulk modulus,
-// per-material energies, ...) after an operator-split step has changed the conserved
-// energies. Does nothing if the conduction step for Species is disabled.
-template <TransportSpecies Species>
-parthenon::TaskCollection RefreshDerivedStep(Mesh *pm, parthenon::SimTime &tm,
-                                             const Real dt);
-extern template parthenon::TaskCollection
-RefreshDerivedStep<TransportSpecies::Electron>(Mesh *pm, parthenon::SimTime &tm,
-                                               const Real dt);
-extern template parthenon::TaskCollection
-RefreshDerivedStep<TransportSpecies::Ion>(Mesh *pm, parthenon::SimTime &tm,
-                                          const Real dt);
 
 void ConvertElectronEnergyEntropyWork(MeshData<Real> *u0, const EntropyDirection dir,
                                       const IndexDomain domain);
@@ -79,11 +70,12 @@ ConductionStep<TransportSpecies::Electron>(Mesh *pmesh, parthenon::SimTime &tm,
 extern template parthenon::TaskCollection
 ConductionStep<TransportSpecies::Ion>(Mesh *pmesh, parthenon::SimTime &tm, const Real dt);
 
-TaskStatus CalculateElectronThermalDiffusionCoefficient(MeshData<Real> *md_base,
-                                                        MeshData<Real> *md, Real dt);
+TaskStatus CalculateElectronThermalDiffusionCoefficient(MeshData<Real> *md,
+                                                        MeshData<Real> *md_out, Real dt);
+TaskStatus CalculateElectronCellDiffusionCoefficient(MeshData<Real> *md, Real dt);
 
-TaskStatus CalculateIonThermalDiffusionCoefficient(MeshData<Real> *md_base,
-                                                   MeshData<Real> *md, Real dt);
+TaskStatus CalculateIonThermalDiffusionCoefficient(MeshData<Real> *md,
+                                                   MeshData<Real> *md_out, Real dt);
 
 template <TransportSpecies Species>
 TaskStatus SaveConductionNewtonState(MeshData<Real> *md_base, MeshData<Real> *md);
@@ -288,7 +280,8 @@ KOKKOS_FORCEINLINE_FUNCTION void ComputeElectronTemperature(
     const IndexRangeType &idx_range, const Pack_t &v, const RiotEOS::EOS_Array_t &ion_eos,
     const RiotEOS::EOS_Array_t &electron_eos,
     const parthenon::ParArray1D<int> &eos_from_matid, const Real TOL,
-    const bool fully_ionized, const int b, const int nmat) {
+    const bool fully_ionized, const RootFailureCounter &root_failures, const int b,
+    const int nmat) {
   namespace ccbulk = cell_variables::cell_averaged::bulk;
   namespace ccmat = cell_variables::cell_averaged::mat;
   namespace cm = cell_variables::material_averaged;
@@ -329,14 +322,10 @@ KOKKOS_FORCEINLINE_FUNCTION void ComputeElectronTemperature(
     };
     auto status = regula_falsi(f, uu, Tguess, Tmin, Tmax, TOL, TOL, T);
     if (status == Status::FAIL) {
-      // set to ion temperature
+      // Fall back to the ion temperature. Counted here and reported once per timestep
+      // on the host (EstimateTimestepMesh) rather than printed per cell from the kernel.
       T = v(b, ccbulk::temperature(), k, j, i);
-      PARTHENON_WARN("Electron temperature root find failed: falling back to the ion "
-                     "temperature, leaving the electron internal energy inconsistent "
-                     "with it.");
-      printf("  Electron temperature fallback: ue = %.6e T_ion = %.6e "
-             "(block %d, k,j,i = %d,%d,%d)\n",
-             uu, T, b, k, j, i);
+      Kokkos::atomic_add(&root_failures(), 1);
     }
     pv(ccbulk::electron_temperature(), kji) = T;
     for (int m = 0; m < nmat; ++m) {

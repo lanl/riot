@@ -21,10 +21,9 @@ void ProblemGenerator(MeshBlock *pmb, ParameterInput *pin);
 void ProblemModifier(parthenon::ParthenonManager *pman);
 void UserWorkAfterLoop(Mesh *pmesh, ParameterInput *pin, parthenon::SimTime &tm);
 
-/// Compute the cell average of u = beta * sin(k·x) * exp(-D |k|^2 t)
-/// over a box centered at (x,y,z) with side lengths (dx,dy,dz).
-///
-/// Returns a tuple: (integral, average)
+/// Cell average of u = beta * sin(k·x) * exp(-D |k|^2 t) over a Cartesian box centered
+/// at (x,y,z) with side lengths (dx,dy,dz). In cylindrical coordinates (x = r, y = z)
+/// this is the true cell average only for modes with no radial dependence (kx = 0).
 KOKKOS_INLINE_FUNCTION
 Real cell_average_solution(const Real x, const Real y, const Real z, const Real dx,
                            const Real dy, const Real dz, const Real kx, const Real ky,

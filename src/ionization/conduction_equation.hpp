@@ -27,47 +27,6 @@ using namespace parthenon::package::prelude;
 
 namespace Ionization {
 //----------------------------------------------------------------------------------------
-//! \fn  parthenon::TaskStatus CalculateFluxes
-//! \brief
-template <class var_t, class D_t>
-inline parthenon::TaskStatus
-CalculateFluxes(std::shared_ptr<parthenon::MeshData<Real>> &md_mat,
-                std::shared_ptr<parthenon::MeshData<Real>> &md) {
-  using namespace parthenon;
-  using TE = parthenon::TopologicalElement;
-
-  const int ndim = md->GetMeshPointer()->ndim;
-
-  static auto desc =
-      parthenon::MakePackDescriptor<var_t>(md.get(), {}, {PDOpt::WithFluxes});
-  static auto desc_mat = parthenon::MakePackDescriptor<D_t>(md_mat.get());
-  auto pack = desc.GetPack(md.get());
-  auto pack_mat = desc_mat.GetPack(md_mat.get());
-
-  for (int dim = 0; dim < ndim; ++dim) {
-    const auto te = dim == 0 ? TE::F1 : (dim == 1 ? TE::F2 : TE::F3);
-    const int dir = dim + 1;
-    using lt = RiotUtils::LoopType<LoopConstraint::NoGhost>;
-    auto idx_space =
-        lt::GetIndexSpace(IndexDomain::interior, 0, pack.GetNBlocks(), md.get(), te);
-    const auto dd = idx_space.GetDelta(static_cast<parthenon::CoordinateDirection>(dir));
-    RiotLoop::outer(
-        idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
-          const auto &coords = pack.GetCoordinates(b);
-          auto fv = RiotLoop::make_flux_pack_view(idx_range, pack, dir);
-          auto var = RiotLoop::make_var_view(idx_range, pack, var_t());
-          auto Dface = RiotLoop::make_var_view(idx_range, pack_mat, te, D_t());
-          RiotLoop::inner(idx_range, [&](const auto kji) {
-            const auto [k, j, i] = idx_range.GetKJI(kji);
-            fv(var_t(), kji) =
-                -Dface(kji) * (var(kji) - var(kji - dd)) / coords.Dxc(dir, k, j, i);
-          });
-        });
-  }
-  return TaskStatus::complete;
-}
-
-//----------------------------------------------------------------------------------------
 //! \brief Apply the conductivity-aware Jacobian flux
 //!
 //! For F = -D(T) grad(T), the linearized face flux is
@@ -121,7 +80,8 @@ CalculateLinearizedConductionFluxes(std::shared_ptr<parthenon::MeshData<Real>> &
 
 //----------------------------------------------------------------------------------------
 //! \fn  parthenon::TaskStatus CalculateLocalLinear
-//! \brief
+//! \brief Local (EOS heat-capacity) part of the linearized operator:
+//! out = diag_loc * in, where diag_loc = sum_m f_m rho_m c_v,m (see SetLocal).
 template <class var_t, class diag_loc_t>
 inline parthenon::TaskStatus
 CalculateLocalLinear(std::shared_ptr<parthenon::MeshData<Real>> &md_mat,
@@ -210,8 +170,17 @@ FluxMultiplyMatrix(std::shared_ptr<parthenon::MeshData<Real>> &md_in,
 }
 
 //----------------------------------------------------------------------------------------
-//! \fn  parthenon::TaskID AddFluxContribution
-//! \brief
+// Coarse/fine flux rescale for the linearized (delta) operator.
+//
+// delta is registered with piecewise-constant prolongation, so at a refinement boundary
+// the fine ghost cell holds the value of the coarse neighbor, whose center is farther
+// from the fine cell than the fine ghost spacing the flux kernel divides by. These
+// helpers rescale the fine-side face flux to the true center-to-centroid distance. They
+// must not be applied to fluxes of the temperature itself: temperature ghosts use the
+// default (linear) prolongation, which already places the ghost value at the ghost
+// center, so the rescale would underestimate the flux through every coarse/fine face.
+
+// Cell-center coordinate along direction dir.
 KOKKOS_FORCEINLINE_FUNCTION
 Real CellCenterCoordinate(const parthenon::Coordinates_t &coords, const int dir,
                           const int k, const int j, const int i) {
@@ -220,6 +189,9 @@ Real CellCenterCoordinate(const parthenon::Coordinates_t &coords, const int dir,
   return coords.template Xc<X3DIR>(k, j, i);
 }
 
+// Ratio of the fine ghost spacing to the distance between the fine cell center and the
+// volume centroid of the coarse neighbor (the two fine ghost cells it covers) across the
+// refinement-boundary face at (k, j, i).
 KOKKOS_FORCEINLINE_FUNCTION
 Real RefinementBoundaryFluxScale(const parthenon::Coordinates_t &coords, const int dir,
                                  const int k, const int j, const int i,
@@ -254,6 +226,8 @@ Real RefinementBoundaryFluxScale(const parthenon::Coordinates_t &coords, const i
   return coords.Dxc(dir, k, j, i) / center_distance;
 }
 
+// Apply RefinementBoundaryFluxScale to the fine-side faces of every block that borders a
+// coarser neighbor. Only for piecewise-constant-prolongated fields (delta).
 template <class var_t>
 inline parthenon::TaskStatus
 CorrectRefinementBoundaryFluxes(std::shared_ptr<parthenon::MeshData<Real>> &md) {
@@ -306,6 +280,12 @@ CorrectRefinementBoundaryFluxes(std::shared_ptr<parthenon::MeshData<Real>> &md) 
   return TaskStatus::complete;
 }
 
+//----------------------------------------------------------------------------------------
+//! \fn  parthenon::TaskID AddFluxContribution
+//! \brief Exchange coarse/fine flux corrections for the face fluxes of md_in, then add
+//! their divergence to md_out (FluxMultiplyMatrix). The exchange replaces the coarse-side
+//! flux at refinement boundaries by the restricted fine fluxes, which makes the update
+//! conservative across levels.
 template <class var_t>
 inline parthenon::TaskID
 AddFluxContribution(parthenon::TaskList &tl, parthenon::TaskID depends_on,
@@ -371,10 +351,11 @@ class LinearizedDiffusionEquation {
     return AddFluxContribution<var_t>(tl, diag | flux, md_in, md_out);
   }
 
-  // Calculate an approximation to the diagonal of the matrix A and store it in diag_t.
-  // For a uniform grid or when flux correction is ignored, this diagonal calculation
-  // is exact. Exactness is (probably) not required since it is just used in Jacobi
-  // iterations.
+  // Diagonal of the operator A (local heat-capacity term plus the diffusive and
+  // conductivity-response face terms) for the Jacobi smoother of the multigrid
+  // preconditioner. It ignores the coarse/fine flux rescale and the flux-correction
+  // exchange, so it is exact only on a uniform grid; an approximate diagonal suffices for
+  // a smoother.
   parthenon::TaskStatus SetDiagonal(std::shared_ptr<parthenon::MeshData<Real>> &md_mat,
                                     std::shared_ptr<parthenon::MeshData<Real>> &md_diag) {
     using namespace parthenon;

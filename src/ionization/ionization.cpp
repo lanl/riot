@@ -60,6 +60,10 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
       pin->GetOrAddReal("ionization", "root_tol", 1e-8,
                         "Root finding tolerance for electron temperature equilibrium");
   physics->AddParam("Te_root_tol", Te_root_tol);
+  // Failed electron-temperature root finds, counted on the device and reported once per
+  // timestep by EstimateTimestepMesh.
+  physics->AddParam("electron_temperature_root_failures",
+                    RootFailureCounter("electron_temperature_root_failures"));
 
   // switch for full ionization
   const bool fully_ionized = pin->GetOrAddBoolean("ionization", "fully_ionized", false);
@@ -100,21 +104,26 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
                                "spitzer_electron_number_density_average"},
       "Model to use for electron thermal conductivity");
   physics->AddParam("electron_conductivity_model", electron_conductivity_model);
+  physics->AddParam("electron_conductivity_model_type",
+                    ElectronConductivityModelEnumFromString(electron_conductivity_model));
   const std::string coulomb_logarithm =
       pin->GetOrAddString("ionization", "coulomb_logarithm", "brysk",
                           std::vector<std::string>{"basic", "brysk", "lee_moore", "bps"},
                           "Model to use for Coulomb logarithm");
   physics->AddParam("coulomb_logarithm", coulomb_logarithm);
+  physics->AddParam("coulomb_logarithm_kind",
+                    ParseCoulombLogarithmKind(coulomb_logarithm));
   const Real electron_conductivity =
       pin->GetOrAddReal("ionization", "electron_conductivity", 0e0,
                         "Electron thermal conductivity if constant model is selected");
   physics->AddParam("electron_conductivity", electron_conductivity);
 
   // timestep control. options:
-  // explicit: explicit diffusion timescale dt ~ (dx)^2 / D
+  // explicit: explicit diffusion stability limit dt ~ dx^2 / chi, chi = k_e / (rho c_v,e)
   // relative: limit relative change in electron temperature
   std::string timestep_control =
       pin->GetOrAddString("ionization", "timestep_control", "relative",
+                          std::vector<std::string>{"explicit", "relative"},
                           "Conduction timestep control: 'explicit' or 'relative'.");
   physics->AddParam<>("timestep_control", timestep_control);
 
@@ -138,6 +147,8 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
                           std::vector<std::string>{"constant", "braginskii"},
                           "Model to use for ion thermal conductivity");
   physics->AddParam("ion_conductivity_model", ion_conductivity_model);
+  physics->AddParam("ion_conductivity_model_type",
+                    IonConductivityModelEnumFromString(ion_conductivity_model));
 
   const Real ion_conductivity =
       pin->GetOrAddReal("ionization", "ion_conductivity", 0e0,
@@ -163,7 +174,7 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
       pin->GetOrAddReal("ionization", "conduction_nonlinear_tolerance", 1.e-6,
                         "RMS relative residual tolerance for nonlinear conduction");
   const bool conduction_linear_forcing = pin->GetOrAddBoolean(
-      "ionization", "conduction_linear_forcing", false,
+      "ionization", "conduction_linear_forcing", true,
       "Choose the linear-solve tolerance of each Newton step adaptively (inexact Newton, "
       "Eisenstat-Walker choice 2) instead of using linear_solver_params tolerances");
   const Real conduction_linear_forcing_min = pin->GetOrAddReal(
@@ -205,9 +216,6 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
   const Real conduction_line_search_min_step =
       pin->GetOrAddReal("ionization", "conduction_line_search_min_step", 1.0 / 64.0,
                         "Minimum conservative Newton damping step");
-  const Real conduction_positivity_safety =
-      pin->GetOrAddReal("ionization", "conduction_positivity_safety", 0.99,
-                        "Fraction of the temperature-positive Newton step to allow");
 #ifndef NDEBUG
   const bool conduction_check_jacobian = pin->GetOrAddBoolean(
       "ionization", "conduction_check_jacobian", false,
@@ -236,9 +244,6 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
   PARTHENON_REQUIRE(conduction_line_search_min_step > 0.0 &&
                         conduction_line_search_min_step <= 1.0,
                     "Conduction line-search minimum step must be in (0, 1]");
-  PARTHENON_REQUIRE(conduction_positivity_safety > 0.0 &&
-                        conduction_positivity_safety < 1.0,
-                    "Conduction positivity safety factor must be in (0, 1)");
   PARTHENON_REQUIRE(conduction_retry_substep_divisor >= 2,
                     "Conduction retry substep divisor must be at least two");
   PARTHENON_REQUIRE(conduction_retry_max_depth >= 0,
@@ -261,7 +266,6 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
   physics->AddParam("conduction_line_search_sufficient_decrease",
                     conduction_line_search_sufficient_decrease);
   physics->AddParam("conduction_line_search_min_step", conduction_line_search_min_step);
-  physics->AddParam("conduction_positivity_safety", conduction_positivity_safety);
   physics->AddParam("conduction_retry_substep_divisor", conduction_retry_substep_divisor);
   physics->AddParam("conduction_retry_max_depth", conduction_retry_max_depth);
 
@@ -290,6 +294,11 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
   const std::string conduction_u_container = "conduction_u";
   const std::string conduction_rhs_container = "conduction_rhs";
 
+  // One BiCGSTAB solver (multigrid preconditioned) for all Newton linear solves of both
+  // species. Its tolerances come from <ionization/linear_solver_params>; with
+  // conduction_linear_forcing the relative tolerance is reset every Newton iteration.
+  // initial_guess_is_zero is left false, so each solve starts from the previous
+  // correction left in the conduction_u container.
   auto bicg_solver = std::make_shared<solver_t>(
       conduction_base_container, conduction_u_container, conduction_rhs_container, pin,
       "ionization/linear_solver_params");
@@ -372,15 +381,15 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
       {Metadata::Cell, Metadata::Intensive, Metadata::Derived, Metadata::OneCopy});
   physics->AddField<ccbulk::ion_shear_viscosity>(m);
 
-  // timestep controls
-  auto m_no_ghost =
-      Metadata({Metadata::Cell, Metadata::Derived, Metadata::OneCopy, OperatorSplit});
-  physics->AddField<temperature_old>(m);
+  // timestep control
   physics->AddField<temp_tstep_criterion>(m);
-  physics->AddField<conduction_energy_star>(m_no_ghost);
-  physics->AddField<conduction_temperature_star>(m_no_ghost);
-  physics->AddField<conduction_temperature_iterate>(m_no_ghost);
-  physics->AddField<conduction_nonlinear_residual>(m_no_ghost);
+  // conduction solver state, only needed by the operator-split conduction step
+  auto m_conduction =
+      Metadata({Metadata::Cell, Metadata::Derived, Metadata::OneCopy, OperatorSplit});
+  physics->AddField<conduction_energy_star>(m_conduction);
+  physics->AddField<conduction_temperature_star>(m_conduction);
+  physics->AddField<conduction_temperature_iterate>(m_conduction);
+  physics->AddField<conduction_nonlinear_residual>(m_conduction);
 
   // JMM: Ionization state can be computed after comms
   physics->FillDerivedMesh = FillDerivedIonization;
@@ -506,8 +515,6 @@ void ComputeFreeElectronNumberDensity(MeshData<Real> *md) {
   namespace cm = cell_variables::material_averaged;
 
   auto pm = md->GetParentPointer();
-  auto &options = pm->packages.Get("ionization");
-  const bool fully_ionized = options->Param<bool>("fully_ionized");
 
   // pull out material eos
   auto &materials = pm->packages.Get("materials");
@@ -518,8 +525,7 @@ void ComputeFreeElectronNumberDensity(MeshData<Real> *md) {
 
   // pack up vars we need
   auto v =
-      riot::MakePack<cm::rho, ccmat::rho, ccbulk::electron_temperature,
-                     ccbulk::electron_number_density, ccbulk::ionization_zbar,
+      riot::MakePack<ccmat::rho, ccbulk::electron_number_density, ccbulk::ionization_zbar,
                      ccmat::ionization_zbar, cm::ionization_zbar, ccmat::volume_fraction>(
           md);
 
@@ -542,7 +548,6 @@ void ComputeFreeElectronNumberDensity(MeshData<Real> *md) {
         auto ne =
             RiotLoop::make_var_view(idx_range, v, ccbulk::electron_number_density());
         for (int m = 0; m < nmat; m++) {
-          auto cm_rho = RiotLoop::make_var_view(idx_range, v, cm::rho(m));
           auto ccmat_rho = RiotLoop::make_var_view(idx_range, v, ccmat::rho(m));
           auto cm_zbar = RiotLoop::make_var_view(idx_range, v, cm::ionization_zbar(m));
           auto ccmat_zbar =
@@ -550,13 +555,11 @@ void ComputeFreeElectronNumberDensity(MeshData<Real> *md) {
           auto &eosm = eos(eos_map[m]);
           const Real anuc = eosm.MeanAtomicMass();
           const Real one_over_mnuc = 1.0 / (anuc * unit_system::amu);
-          const Real znuc = eosm.MeanAtomicNumber();
           RiotLoop::inner(idx_range, [&](const auto kji) {
-            Real zbar = cm_zbar(kji);
-            ComputeIonizationState(anuc, znuc, cm_rho(kji),
-                                   pv(ccbulk::electron_temperature(), kji), zbar,
-                                   fully_ionized);
-            cm_zbar(kji) = zbar;
+            // ComputeElectronTemperature (PostCommsFillDerived, which runs before this
+            // over the same cells) has stored the ionization state at the electron
+            // temperature it just set.
+            const Real zbar = cm_zbar(kji);
             ccmat_zbar(kji) = ccmat_rho(kji) * zbar;
             ne(kji) = (m == 0) ? (ccmat_zbar(kji) * one_over_mnuc)
                                : (ne(kji) + ccmat_zbar(kji) * one_over_mnuc);
@@ -746,7 +749,10 @@ TaskStatus ConvertElectronEntropyToEnergy(MeshData<Real> *u0, const IndexDomain 
 
 //----------------------------------------------------------------------------------------
 //! \fn  Real Ionization::EstimateTimestepMesh
-//! \brief Calculates the numerical timestep associated with electron thermal conduction
+//! \brief Timestep limits from electron thermal conduction and plasma viscosity.
+//!
+//! Also reports (once per timestep, per rank) any electron-temperature root finds that
+//! failed since the previous call and fell back to the ion temperature.
 Real EstimateTimestepMesh(MeshData<Real> *md) {
   using parthenon::MakePackDescriptor;
   using TE = parthenon::TopologicalElement;
@@ -757,6 +763,22 @@ Real EstimateTimestepMesh(MeshData<Real> *md) {
   auto &ionization_pkg = pm->packages.Get("ionization");
   auto &ionization_params = ionization_pkg->AllParams();
 
+  {
+    const auto &root_failures =
+        ionization_params.Get<RootFailureCounter>("electron_temperature_root_failures");
+    int failures = 0;
+    Kokkos::deep_copy(failures, root_failures);
+    if (failures > 0) {
+      Kokkos::deep_copy(root_failures, 0);
+      std::stringstream msg;
+      msg << failures << " electron temperature root find(s) failed on rank "
+          << parthenon::Globals::my_rank
+          << " since the last timestep estimate. Those cells fell back to the ion "
+             "temperature, leaving the electron internal energy inconsistent with it.";
+      PARTHENON_WARN(msg.str());
+    }
+  }
+
   const bool plasma_viscosity = ionization_params.Get<bool>("plasma_viscosity");
   const bool electron_thermal_conduction =
       ionization_params.Get<bool>("electron_thermal_conduction");
@@ -765,8 +787,9 @@ Real EstimateTimestepMesh(MeshData<Real> *md) {
   Real dt_viscosity = 1e20;
   const auto timestep_control = ionization_params.Get<std::string>("timestep_control");
 
-  auto v = riot::MakePack<Ionization::Dcell, Ionization::temp_tstep_criterion,
-                          ccbulk::rho, ccbulk::ion_shear_viscosity>(md);
+  auto v = riot::MakePack<Ionization::Dcell, Ionization::diag_loc,
+                          Ionization::temp_tstep_criterion, ccbulk::rho,
+                          ccbulk::ion_shear_viscosity>(md);
   const int ndim = pm->ndim;
 
   const auto &cfl = hydro_params.Get<Real>("cfl");
@@ -777,9 +800,11 @@ Real EstimateTimestepMesh(MeshData<Real> *md) {
 
   if (electron_thermal_conduction) {
     if (timestep_control == "explicit") {
-      // SWJ: not sure why dt is included in the diffusion coefficient, but pass dt
-      // = 1
-      CalculateElectronThermalDiffusionCoefficient(md, md, 1.0);
+      // Stability limit of explicit diffusion, dt <= 1 / (2 chi sum_d 1/dx_d^2), with the
+      // electron thermal diffusivity chi = k_e / (rho c_v,e). The coefficient carries the
+      // factor dt (it multiplies the conductivity in the implicit solve), so dt = 1 gives
+      // Dcell = k_e; diag_loc holds rho c_v,e.
+      CalculateElectronCellDiffusionCoefficient(md, 1.0);
 
       using rt = RiotUtils::ReductionType<Kokkos::Min<Real>>;
       auto idx_space = rt::GetIndexSpace(IndexDomain::interior, 0, v.GetNBlocks(), md,
@@ -790,11 +815,15 @@ Real EstimateTimestepMesh(MeshData<Real> *md) {
             auto &coords = v.GetCoordinates(b);
             RiotLoop::inner_reduce(idx_range, [&](const auto idx, Real &ldt) {
               const auto [k, j, i] = idx_range.GetKJI(idx);
-              const Real d_cell = pv(Ionization::Dcell(), idx);
+              const Real heat_capacity = pv(Ionization::diag_loc(), idx);
+              if (!(heat_capacity > 0.0)) return; // no electrons to conduct
+              const Real diffusivity = pv(Ionization::Dcell(), idx) / heat_capacity;
+              Real inverse_dx2 = 0.0;
               for (int d = 0; d < ndim; d++) {
                 const Real dx = coords.Dxc(d + 1, k, j, i);
-                ldt = std::min(ldt, 0.5 * dx * dx / (2.0 * d_cell));
+                inverse_dx2 += 1.0 / (dx * dx);
               }
+              ldt = std::min(ldt, 0.5 / (diffusivity * inverse_dx2));
             });
           });
       const auto &cfl = hydro_params.Get<Real>("cfl");

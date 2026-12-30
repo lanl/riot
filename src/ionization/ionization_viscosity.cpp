@@ -13,31 +13,23 @@
 // This file was made in part with generative AI.
 
 #include <algorithm>
+#include <array>
 #include <cmath>
-#include <limits>
-#include <memory>
-#include <sstream>
+#include <set>
+#include <string>
 
-#include <ports-of-call/robust_utils.hpp>
-
-#include <parthenon/driver.hpp>
 #include <parthenon/package.hpp>
-#include <solvers/bicgstab_solver.hpp>
 #include <utils/error_checking.hpp>
 
 #include <singularity-eos/eos/eos.hpp>
 
 #include "hydro/hydro.hpp"
 #include "ionization.hpp"
-#include "ionization/conduction_solver.hpp"
 #include "ionization_base.hpp"
 #include "materials/materials.hpp"
 #include "microphysics/eos_riot.hpp"
-#include "multiphysics/fill_shared_derived.hpp"
-#include "riot_driver.hpp"
 #include "riot_utils/riot_loops.hpp"
 #include "riot_utils/riot_utils.hpp"
-#include "strength/strength.hpp"
 #include "variables.hpp"
 
 using namespace parthenon::package::prelude;

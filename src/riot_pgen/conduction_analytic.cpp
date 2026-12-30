@@ -12,9 +12,13 @@
 //========================================================================================
 // This file was made in part with generative AI.
 
-// conductive thermal diffusion of sinusiodal electron temperature.
-// analytic solution = 1 + beta*sin(2*n*pi*x/L) *
-// exp(-(2*n*pi/L)^2 * (Ke/(rho*cve) * t)
+// Conductive thermal diffusion of a sinusoidal temperature (electron or ion, selected by
+// conduction_analytic/species) with a constant conductivity K:
+//   T = T0 + beta sin(k.x) exp(-|k|^2 D t),  D = K / (rho c_v),
+// with k = 2 pi (nx/Lx, ny/Ly, nz/Lz). UserWorkAfterLoop appends to
+// <problem_id>-errs.dat the volume-averaged L1 error of the temperature, the relative
+// change of the total electron and material energies (conservation), and the L1 norm of
+// the analytic change T(t) - T(0) (the size of the signal the error is measured against).
 
 #include <limits>
 
@@ -52,7 +56,6 @@ void ProblemGenerator(MeshBlock *pmb, ParameterInput *pin) {
   auto v = desc.GetPack(rc.get());
 
   // EoS (assuming single material)
-  auto hydro_pkg = pmb->packages.Get("hydro");
   auto mat_pkg = pmb->packages.Get("materials");
   const auto &ion_eos = mat_pkg->Param<RiotEOS::EOS_Array_t>("d.d.EOS");
   const auto &electron_eos = mat_pkg->Param<RiotEOS::EOS_Array_t>("d.d.electron_EOS");
@@ -173,11 +176,8 @@ void UserWorkAfterLoop(Mesh *pmesh, ParameterInput *pin, parthenon::SimTime &tm)
   namespace ccmat = cell_variables::cell_averaged::mat;
   namespace cm = cell_variables::material_averaged;
 
-  const int nvars = 6;
+  const int nvars = 7;
   auto &md = pmesh->mesh_data.Get();
-  // static auto desc = riot::MakePackDescriptor<cm::lT_cache, cm::lr_cache,
-  // ccbulk::electron_temperature,
-  // cm::rho, ccmat::rho, ccmat::volume_fraction>(md.get());
   static auto desc = MakePackDescriptor<
       cm::lT_cache, cm::lr_cache, cm::rho, ccmat::rho, ccmat::internal_energy,
       ccmat::volume_fraction, ccbulk::total_material_energy, ccbulk::momentum,
@@ -187,7 +187,6 @@ void UserWorkAfterLoop(Mesh *pmesh, ParameterInput *pin, parthenon::SimTime &tm)
   auto v = desc.GetPack(md.get());
 
   // EoS (assuming single material)
-  auto hydro_pkg = pmesh->packages.Get("hydro");
   auto mat_pkg = pmesh->packages.Get("materials");
   const auto &ion_eos = mat_pkg->Param<RiotEOS::EOS_Array_t>("d.d.EOS");
   const auto &electron_eos = mat_pkg->Param<RiotEOS::EOS_Array_t>("d.d.electron_EOS");
@@ -210,8 +209,9 @@ void UserWorkAfterLoop(Mesh *pmesh, ParameterInput *pin, parthenon::SimTime &tm)
   PARTHENON_REQUIRE(species == "electron" || species == "ion",
                     "conduction_analytic/species must be electron or ion");
   const bool ion_species = (species == "ion");
-  const Real Ke = ion_species ? ionization_options->Param<Real>("ion_conductivity")
-                              : ionization_options->Param<Real>("electron_conductivity");
+  const Real conductivity =
+      ion_species ? ionization_options->Param<Real>("ion_conductivity")
+                  : ionization_options->Param<Real>("electron_conductivity");
   const bool fully_ionized = ionization_options->Param<bool>("fully_ionized");
 
   const parthenon::RegionSize &mesh_size = pmesh->mesh_size;
@@ -255,40 +255,42 @@ void UserWorkAfterLoop(Mesh *pmesh, ParameterInput *pin, parthenon::SimTime &tm)
 
         // specific heat of the conducting species - should be constant so just pass any
         // temperature
-        const Real cve =
+        const Real cv =
             ion_species
                 ? eosi.SpecificHeatFromDensityTemperature(rho0, 1., lambda[mat_id])
                 : eose.SpecificHeatFromDensityTemperature(rho0, 1., lambda[mat_id]);
         // diffusion coefficient
-        const Real D = Ke / (rho0 * cve);
+        const Real D = conductivity / (rho0 * cv);
 
         // Analytic solution
-        const Real Te_true = constant + cell_average_solution(x, y, z, dx, dy, dz, kx, ky,
-                                                              kz, beta, D, tm.time);
+        const Real T_true = constant + cell_average_solution(x, y, z, dx, dy, dz, kx, ky,
+                                                             kz, beta, D, tm.time);
 
         // Numerical solution
-        const Real Te_num = ion_species ? v(b, ccbulk::temperature(), k, j, i)
-                                        : v(b, ccbulk::electron_temperature(), k, j, i);
-        const Real Te_initial = constant + cell_average_solution(x, y, z, dx, dy, dz, kx,
-                                                                 ky, kz, beta, D, 0.0);
+        const Real T_num = ion_species ? v(b, ccbulk::temperature(), k, j, i)
+                                       : v(b, ccbulk::electron_temperature(), k, j, i);
+        // The problem starts with Te = Ti = T_initial
+        const Real T_initial = constant + cell_average_solution(x, y, z, dx, dy, dz, kx,
+                                                                ky, kz, beta, D, 0.0);
         Real zbar_initial;
         Ionization::ComputeIonizationState(eosi.MeanAtomicMass(), eosi.MeanAtomicNumber(),
-                                           rho0, Te_initial, zbar_initial, fully_ionized);
+                                           rho0, T_initial, zbar_initial, fully_ionized);
         RiotEOS::LambdaIndexerSimple initial_lambda(zbar_initial);
         const Real electron_energy_initial =
             rho0 *
-            eose.InternalEnergyFromDensityTemperature(rho0, Te_initial, initial_lambda);
+            eose.InternalEnergyFromDensityTemperature(rho0, T_initial, initial_lambda);
         const Real ion_energy_initial = rho0 * eosi.InternalEnergyFromDensityTemperature(
-                                                   rho0, Te_initial, initial_lambda);
+                                                   rho0, T_initial, initial_lambda);
 
         // Compute errors
-        rsum.my_array[0] += vol * std::abs(Te_true - Te_num);
+        rsum.my_array[0] += vol * std::abs(T_true - T_num);
         rsum.my_array[1] += vol * v(b, ccbulk::electron_internal_energy(), k, j, i);
         rsum.my_array[2] += vol * electron_energy_initial;
         rsum.my_array[3] += vol * v(b, ccbulk::total_material_energy(), k, j, i);
         rsum.my_array[4] += vol * (electron_energy_initial + ion_energy_initial +
                                    0.5 * rho0 * velocity * velocity);
         rsum.my_array[5] += vol;
+        rsum.my_array[6] += vol * std::abs(T_true - T_initial);
       },
       RiotUtils::GlobalSum<Real, Kokkos::HostSpace, nvars>(l1_err));
   Kokkos::fence();
@@ -299,8 +301,10 @@ void UserWorkAfterLoop(Mesh *pmesh, ParameterInput *pin, parthenon::SimTime &tm)
 #endif // MPI_PARALLEL
 
   l1_err.my_array[0] /= l1_err.my_array[5];
+  l1_err.my_array[6] /= l1_err.my_array[5];
 
   const Real final_err = l1_err.my_array[0];
+  const Real decay_l1 = l1_err.my_array[6];
   const Real electron_energy_err =
       std::abs(l1_err.my_array[1] - l1_err.my_array[2]) /
       std::max(std::abs(l1_err.my_array[2]), std::numeric_limits<Real>::min());
@@ -326,8 +330,8 @@ void UserWorkAfterLoop(Mesh *pmesh, ParameterInput *pin, parthenon::SimTime &tm)
       if ((pfile = std::fopen(fname.c_str(), "w")) == nullptr) {
         PARTHENON_FAIL("Error output file could not be opened");
       }
-      std::fprintf(pfile, "# Nx1  Nx2  Nx3   Ncycle  Te-L1       Electron-Energy  "
-                          "Total-Energy");
+      std::fprintf(pfile, "# Nx1  Nx2  Nx3   Ncycle  T-L1          Electron-Energy  "
+                          "Total-Energy  Decay-L1");
       std::fprintf(pfile, "\n");
     }
 
@@ -335,8 +339,8 @@ void UserWorkAfterLoop(Mesh *pmesh, ParameterInput *pin, parthenon::SimTime &tm)
     std::fprintf(pfile, "%04d", pmesh->mesh_size.nx(X1DIR));
     std::fprintf(pfile, "  %04d", pmesh->mesh_size.nx(X2DIR));
     std::fprintf(pfile, "  %04d", pmesh->mesh_size.nx(X3DIR));
-    std::fprintf(pfile, "  %05d  %e  %e  %e", tm.ncycle, final_err, electron_energy_err,
-                 total_energy_err);
+    std::fprintf(pfile, "  %05d  %e  %e  %e  %e", tm.ncycle, final_err,
+                 electron_energy_err, total_energy_err, decay_l1);
     std::fprintf(pfile, "\n");
     std::fclose(pfile);
   }

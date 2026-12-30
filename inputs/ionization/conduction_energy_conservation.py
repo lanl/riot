@@ -11,6 +11,11 @@
 #  license in this material to reproduce, prepare derivative works, distribute copies to
 #  the public, perform publicly and display publicly, and to permit others to do so.
 # ========================================================================================
+# This file was made in part with generative AI.
+
+# Electron conduction of a Fourier mode in a partially ionized gas: the ionization state,
+# and with it the electron heat capacity, changes with temperature. Used to check that
+# conduction conserves the total electron and material energies to roundoff.
 
 import riot
 

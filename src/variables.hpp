@@ -350,7 +350,6 @@ VARIABLE_FACE(ion, Dresponse_high, false);
 VARIABLE_SCALAR(ion, diag_loc, false);
 VARIABLE_SCALAR(ion, delta, false);
 
-VARIABLE_SCALAR(ion, temperature_old, false);
 VARIABLE_SCALAR(ion, temp_tstep_criterion, false);
 VARIABLE_SCALAR(ion, conduction_energy_star, false);
 VARIABLE_SCALAR(ion, conduction_temperature_star, false);

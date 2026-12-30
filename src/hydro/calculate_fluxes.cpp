@@ -884,7 +884,8 @@ void CalculateFluxesImpl(MeshData<Real> *md, const Pack_t &v, const StrPack_t &v
           });
         }
 
-        // Electron internal energy flux, carried by the bulk Riemann velocity
+        // Electron internal energy flux: carried by the bulk Riemann velocity and
+        // upwinded on the face velocity, consistent with the material density flux
         if (do_electrons) {
           auto fv = RiotLoop::make_flux_pack_view(idx_range, v, DIR);
           RiotLoop::inner(idx_range, [&](auto kji) {

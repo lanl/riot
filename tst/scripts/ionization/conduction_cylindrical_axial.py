@@ -12,33 +12,39 @@
 # ========================================================================================
 # This file was made in part with generative AI.
 
+# Regression test: electron conduction of an axial Fourier mode in r-z cylindrical
+# coordinates on a mesh with a statically refined region. The temperature must stay
+# independent of r, decay as the analytic solution, and conserve energy. Only meaningful
+# in a -DPARTHENON_COORDINATES=UniformCylindrical build; it passes trivially otherwise.
+
 import logging
-import os
 
 import numpy as np
 from phdf import phdf
-import scripts.utils.riot as riot
+
+import scripts.utils.conduction as conduction
 
 file_id = "ionization/conduction_cylindrical_axial"
 problem_id = "conduction_cylindrical_axial"
 logger = logging.getLogger("riot" + __name__[7:])
 
+# Error relative to the analytic change T(t) - T(0); see conduction_analytic.py.
+relative_tolerance = 0.05
+
 
 def run(**kwargs):
-    logger.debug("Generating input " + __name__)
-    riot.generate(file_id + ".py")
-    error_file = "build/src/" + problem_id + "-errs.dat"
-    if os.path.exists(error_file):
-        os.remove(error_file)
-    riot.mpirun(4, file_id + ".rin", [])
+    logger.debug("Runnning test " + __name__)
+    conduction.run(file_id, problem_id, 4)
 
 
 def analyze():
+    logger.debug("Analyzing test " + __name__)
     data = phdf("build/src/" + problem_id + ".out1.final.phdf")
     if data.Coordinates != "UniformCylindrical":
         logger.warning("Skipping " + __name__ + " in a " + data.Coordinates + " build")
         return True
 
+    # spread of the temperature over r at each z
     temperature = np.squeeze(data.Get("c.c.bulk.electron_temperature", flatten=False))
     samples = {}
     for block, z_faces in enumerate(data.yf):
@@ -47,25 +53,10 @@ def analyze():
             samples.setdefault(round(float(z), 14), []).extend(
                 np.ravel(temperature[block, j, :])
             )
-    radial_error = max(np.max(values) - np.min(values) for values in samples.values())
+    radial_spread = max(np.max(values) - np.min(values) for values in samples.values())
 
-    te_l1, electron_error, total_error = np.loadtxt(
-        "build/src/" + problem_id + "-errs.dat",
-        usecols=[4, 5, 6],
-        ndmin=2,
-    )[-1]
-    analyze_status = True
-    if not np.isfinite(te_l1) or te_l1 > 1.0e-4:
-        logger.warning(f"axial cylindrical conduction L1 error = {te_l1:.15e}")
-        analyze_status = False
-    if not np.isfinite(radial_error) or radial_error > 1.0e-12:
-        logger.warning(f"spurious radial temperature variation = {radial_error:.15e}")
-        analyze_status = False
-    energy_errors = np.array([electron_error, total_error])
-    if not np.all(np.isfinite(energy_errors)) or np.max(energy_errors) > 1.0e-12:
-        logger.warning(
-            "cylindrical axial conduction failed energy conservation: "
-            f"electron={electron_error:.15e}, total={total_error:.15e}"
-        )
-        analyze_status = False
-    return analyze_status
+    errors = conduction.last_errors(problem_id)
+    axial = conduction.within(logger, "spurious radial variation", radial_spread, 1.0e-12)
+    accurate = conduction.check_decay(logger, errors, relative_tolerance)
+    conserved = conduction.check_energy(logger, errors)
+    return axial and accurate and conserved

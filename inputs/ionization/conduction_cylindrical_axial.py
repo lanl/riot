@@ -13,6 +13,14 @@
 # ========================================================================================
 # This file was made in part with generative AI.
 
+# Electron conduction of an axial (z) Fourier mode in r-z cylindrical coordinates, with a
+# statically refined region. The temperature has no radial dependence, so any radial
+# variation is spurious, and the decay is checked against the analytic solution.
+# tst/scripts/ionization/conduction_cylindrical_constant.py runs this deck with
+# overrides as a constant-state (no-flux) test.
+#
+# Requires a build with -DPARTHENON_COORDINATES=UniformCylindrical.
+
 import riot
 
 
