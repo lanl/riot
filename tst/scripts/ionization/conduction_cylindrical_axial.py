@@ -56,7 +56,9 @@ def analyze():
     radial_spread = max(np.max(values) - np.min(values) for values in samples.values())
 
     errors = conduction.last_errors(problem_id)
-    axial = conduction.within(logger, "spurious radial variation", radial_spread, 1.0e-12)
+    axial = conduction.within(
+        logger, "spurious radial variation", radial_spread, 1.0e-12
+    )
     accurate = conduction.check_decay(logger, errors, relative_tolerance)
     conserved = conduction.check_energy(logger, errors)
     return axial and accurate and conserved
