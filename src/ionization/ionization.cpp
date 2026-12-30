@@ -117,6 +117,23 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
       pin->GetOrAddReal("ionization", "electron_conductivity", 0e0,
                         "Electron thermal conductivity if constant model is selected");
   physics->AddParam("electron_conductivity", electron_conductivity);
+  const bool electron_flux_limiter = pin->GetOrAddBoolean(
+      "ionization", "electron_flux_limiter", false,
+      "Limit the electron heat flux (harmonically) to electron_flux_limit_fraction times "
+      "the free-streaming flux n_e k T_e (k T_e / m_e)^(1/2), with the limiter evaluated "
+      "at the start-of-step temperature of each conduction solve");
+  const Real electron_flux_limit_fraction = pin->GetOrAddReal(
+      "ionization", "electron_flux_limit_fraction", 0.06,
+      "Flux limiter f: fraction of the free-streaming electron heat flux "
+      "the conductive flux may reach");
+  PARTHENON_REQUIRE(electron_flux_limit_fraction > 0.0,
+                    "electron_flux_limit_fraction must be positive");
+  physics->AddParam("electron_flux_limiter", electron_flux_limiter);
+  physics->AddParam("electron_flux_limit_fraction", electron_flux_limit_fraction);
+  // Set while the residual at the start-of-step temperature is evaluated, so that the
+  // face-coefficient kernel (re)computes flux_limiter_factor then.
+  physics->AddParam<bool>("conduction_update_flux_limiter", false,
+                          parthenon::Params::Mutability::Mutable);
 
   // timestep control. options:
   // explicit: explicit diffusion stability limit dt ~ dx^2 / chi, chi = k_e / (rho c_v,e)
@@ -319,15 +336,17 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
   auto m_delta = Metadata({Metadata::Cell, Metadata::Derived, Metadata::FillGhost,
                            Metadata::WithFluxes, Metadata::GMGRestrict,
                            Metadata::GMGProlongate, OperatorSplit});
-  // Piecewise-constant prolongation of the Newton correction keeps the linearized
-  // operator monotone at refinement boundaries (see LinearizedDiffusionEquation::Ax).
-  m_delta.RegisterRefinementOps<ProlongatePiecewiseConstant, RestrictAverage>();
+  // The Newton correction is prolongated like the conduction temperature (unlimited
+  // linear), so that the linearized operator is the exact derivative of the residual at
+  // refinement boundaries (see LinearizedDiffusionEquation::Ax).
+  m_delta.RegisterRefinementOps<ProlongateSharedLinear, RestrictAverage>();
   physics->AddField<delta>(m_delta);
 
   auto m_Dcell =
       Metadata({Metadata::Derived, Metadata::OneCopy, Metadata::Cell, OperatorSplit});
   physics->AddField<Dcell>(m_Dcell);
   physics->AddField<Dcell_dT>(m_Dcell);
+  physics->AddField<free_streaming_flux>(m_Dcell);
 
   auto m_D = Metadata({Metadata::Derived, Metadata::OneCopy, Metadata::Face,
                        Metadata::GMGRestrict, Metadata::CellMemAligned, OperatorSplit});
@@ -335,6 +354,11 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
   physics->AddField<D>(m_D);
   physics->AddField<Dresponse_low>(m_D);
   physics->AddField<Dresponse_high>(m_D);
+  // Electron flux-limiter factor 1 / (1 + s) of every face, evaluated at the
+  // start-of-step temperature of each conduction solve and held fixed during it.
+  physics->AddField<flux_limiter_factor>(
+      Metadata({Metadata::Derived, Metadata::OneCopy, Metadata::Face,
+                Metadata::CellMemAligned, OperatorSplit}));
 
   auto m_c = Metadata({Metadata::Derived, Metadata::OneCopy, Metadata::Cell,
                        Metadata::GMGRestrict, OperatorSplit});
@@ -360,7 +384,24 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
   // JMM: electron temperature is computed in post-comms fill derived
   m = Metadata({Metadata::Cell, Metadata::Intensive, Metadata::Derived, Metadata::OneCopy,
                 Metadata::FillGhost});
+  // Its ghost values matter only for the conduction solve (FillDerived recomputes them
+  // from the energies otherwise), where they define the coarse/fine face gradient:
+  // unlimited linear prolongation keeps that flux second-order accurate and the residual
+  // differentiable, unlike the default minmod-limited prolongation.
+  m.RegisterRefinementOps<ProlongateSharedLinear, RestrictAverage>();
   physics->AddField<ccbulk::electron_temperature>(m);
+
+  // Work copy of the ion temperature that ion conduction is solved for, with the same
+  // prolongation as the Newton correction (see ConductionTemperatureVar). It is only
+  // exchanged by the conduction solve (OperatorSplit), not by hydro. Registered
+  // unconditionally because the conduction containers of both species list it.
+  {
+    auto m_ion_conduction =
+        Metadata({Metadata::Cell, Metadata::Intensive, Metadata::Derived,
+                  Metadata::OneCopy, Metadata::FillGhost, OperatorSplit});
+    m_ion_conduction.RegisterRefinementOps<ProlongateSharedLinear, RestrictAverage>();
+    physics->AddField<ion_conduction_temperature>(m_ion_conduction);
+  }
 
   // JMM: electron bulk number density. materials.cpp will also
   // provide per-material. Bulk is needed for things like the laser

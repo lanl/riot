@@ -103,7 +103,7 @@ where :math:`c_v` is the specific heat of the conducting species (electrons or i
                 \frac{k_B^{7/2}}{e^4\sqrt{m_e}}\,\frac{T_e^{5/2}}{\ln\Lambda},
      \qquad \alpha(\bar{Z}_m) = \frac{1}{1 + 3.3/\bar{Z}_m},
 
-and the per-material ion conductivity :math:`\kappa_{i,m}` to the Braginskii form. Either may instead be set to a constant.
+and the per-material ion conductivity :math:`\kappa_{i,m}` to the Braginskii form. Either may instead be set to a constant. The electron heat flux can optionally be limited to a fraction of the free-streaming flux (see *Electron heat-flux limiter* below).
 
 The electron and ion equations are solved by separate operator-split steps, in the order hydro, electron–ion coupling, electron conduction, ion conduction. The two paths share the same implementation and differ only in the temperature they act on (:math:`T_e` or :math:`T_i`), in the energy they update (the electron internal energy, or the ion internal energy, i.e. the total internal energy less the electron internal energy), and in the conductivity model. After each conduction step the derived thermodynamic state (pressures, per-material energies, ionization state, :math:`T_e`) is recomputed and exchanged, since conduction changes the conserved energies but not quantities derived from them and the next hydro stage reads those directly.
 
@@ -120,13 +120,29 @@ It is solved by Newton's method: each iteration solves :math:`J\,\delta = R` and
 
 Each linear system is solved with BiCGSTAB preconditioned by geometric multigrid, configured in ``<ionization/linear_solver_params>`` (see the table below). By default (``conduction_linear_forcing``) the relative tolerance of each linear solve is chosen adaptively (inexact Newton, Eisenstat–Walker choice 2: :math:`\eta_k = \gamma\,(|R_k|/|R_{k-1}|)^\alpha`, clipped to ``[conduction_linear_forcing_min, conduction_linear_forcing_max]``), so early Newton iterations are not over-solved.
 
-The line search (``conduction_line_search*``) backtracks the step :math:`s` until the RMS residual decreases sufficiently. Trial temperatures are floored at the global minimum of the start-of-step temperature, which keeps them positive; a non-finite linear-solve correction is rejected. The solve converges when the RMS of the normalized residual :math:`R/\max(|E|, |E^*|, |\rho c_v T|)` falls below ``conduction_nonlinear_tolerance``. If it fails to converge, the step is restored to its starting state and retried as ``conduction_retry_substep_divisor`` equal substeps, recursively up to ``conduction_retry_max_depth`` levels. If the deepest retry also fails, the run aborts.
+The line search (``conduction_line_search*``) backtracks the step :math:`s` until the RMS residual decreases sufficiently. Trial temperatures are floored at the global minimum of the positive start-of-step temperatures (ghost values from boundary conditions included), which keeps them positive; a non-finite linear-solve correction is rejected. The solve converges when the RMS of the normalized residual :math:`R/\max(|E|, |E^*|, |\rho c_v T|)` falls below ``conduction_nonlinear_tolerance``. If it fails to converge, the step is restored to its starting state and retried as ``conduction_retry_substep_divisor`` equal substeps, recursively up to ``conduction_retry_max_depth`` levels. If the deepest retry also fails, the run aborts.
 
 Energy is updated *conservatively*: once the temperature has converged, the conserved energy is set to :math:`E^* - \Delta t\,\nabla\!\cdot\!\mathbf{F}(T)` from the converged fluxes, rather than :math:`E(T)` from the equation of state. The two agree to the nonlinear tolerance, but the flux form telescopes exactly, so total energy is conserved to roundoff regardless of the solver tolerances. In a moving fluid only the internal energy of the conducting species is updated; the kinetic energy is not conducted.
 
-Refinement boundaries. At a coarse/fine boundary the coarse-side face flux is replaced by the sum of the fine fluxes (the flux-correction exchange), for the residual and for the final conservative update. Temperature ghost cells use linear prolongation, so the fine-side fluxes need no further correction. The Newton correction :math:`\delta` uses piecewise-constant prolongation, which drops the slope term of the exact linearization at refinement boundaries but keeps the operator monotone. This affects only how fast Newton converges, not the converged solution.
+Refinement boundaries. At a coarse/fine boundary the coarse-side face flux is replaced by the sum of the fine fluxes (the flux-correction exchange), for the residual and for the final conservative update. The ghost values of the conducting temperature are filled by unlimited linear prolongation (ion conduction works on a copy of the ion temperature, ``ion_conduction_temperature``, so that hydro's bulk temperature keeps its own prolongation), which keeps the fine-side face gradient second-order accurate and the residual differentiable; they are exchanged at the start of every solve (and after every trial) with this prolongation and floored like the trial temperatures, so every residual of a solve uses the same ghost definition. The Newton correction :math:`\delta` is prolongated the same way, so the linearized operator is the exact derivative of the residual at refinement boundaries as well (this prolongation also transfers corrections between multigrid levels). A limited (minmod) prolongation would make the residual non-differentiable there and is a poor fit for an implicit diffusion solve.
 
 Timestep control. With ``timestep_control = relative`` (the default) the next timestep is chosen so that the electron temperature changes by about ``fractional_change_scale`` in relative terms per conduction step, based on the change over the previous step (temperatures below ``T_scale_floor`` are ignored). A step that had to be completed in retry substeps is measured over the whole step, so a retry does not by itself shrink the following timesteps. ``explicit`` instead limits the step to the hydro ``cfl`` times the stability limit of explicit diffusion, :math:`1/(2\chi_e\sum_d \Delta x_d^{-2})` with the electron thermal diffusivity :math:`\chi_e = \kappa_e/(\rho c_{v,e})`. That is much more restrictive than the implicit solve needs, so it is mainly useful for comparisons with explicit schemes. Both act only through electron conduction: ion conduction has no timestep limit of its own and relies on the retry substepping.
+
+Electron heat-flux limiter
+^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+In hot, low-density plasma, such as the corona of a laser-heated target, the Spitzer–Härm flux can exceed what the electrons could carry even by free streaming, which signals the breakdown of local (diffusive) transport. Setting ``electron_flux_limiter = true`` (it is off by default) limits the electron flux through each face harmonically,
+
+.. math::
+
+     \mathbf{F} = -\frac{\kappa\,\nabla T_e}{1 + \kappa|\nabla T_e| / (f\,q_{fs})}, \qquad
+     q_{fs} = n_e\,k_B T_e \left(\frac{k_B T_e}{m_e}\right)^{1/2},
+
+so it equals the Spitzer–Härm flux where :math:`\kappa|\nabla T_e| \ll f q_{fs}` and approaches :math:`f q_{fs}` where Spitzer–Härm would exceed it. Here :math:`f` is ``electron_flux_limit_fraction`` (default 0.06), :math:`n_e` is formed from the per-material ionization states, and the face value of :math:`q_{fs}` is the mean of the two adjacent cells. The limiter applies to electron conduction only; ion conduction and the ``explicit`` timestep estimate use the unlimited conductivity.
+
+The flux limiter is a phenomenological stand-in for nonlocal electron transport, so its value is not universal. It also depends on how :math:`q_{fs}` is defined and on the form of the limiter: the value above is for this :math:`q_{fs}` (with no additional numerical factor) and this harmonic form, :math:`1/F = 1/F_{SH} + 1/(f q_{fs})`. The harmonic form always gives a smaller flux than a "sharp cutoff" :math:`\min(F_{SH}, f q_{fs})` with the same :math:`f` (half of it where :math:`F_{SH} = f q_{fs}`), and the difference between the two can be significant (Delettrez, *Can. J. Phys.* **64**, 932, 1986). Modeling laser–target experiments with this harmonic form gave :math:`f \approx 0.03` to 0.1 (Malone, McCrory & Morse, *Phys. Rev. Lett.* **34**, 721, 1975), and :math:`f = 0.06` is the standard value of direct-drive implosion modeling, e.g. in the LILAC code (Craxton et al., "Direct-drive inertial confinement fusion: A review," *Phys. Plasmas* **22**, 110501, 2015, which uses the same definition of :math:`q_{fs}` and reviews the experimental evidence for values of 0.03 to 0.06). Other regimes may call for a different value. The limiter is off by default, so that conduction is the local Spitzer–Härm transport unless a problem asks for the limiter; problems such as laser-driven targets, whose hot, low-density regions are outside the validity of local transport, should turn it on.
+
+The limiter is *lagged*: the face factor :math:`1/(1 + \kappa|\nabla T_e|/(f q_{fs}))` is evaluated once per conduction solve, from the start-of-step temperature (at the start of each retry substep too), and held fixed while Newton iterates. Each solve therefore remains a nonlinear diffusion problem for which the analytic Jacobian is exact, and energy is still conserved to roundoff. Evaluating the limiter at the Newton iterate instead makes the saturated flux behave like a nonlinear wave moving at about :math:`f (k_B T_e/m_e)^{1/2}`, and Newton then converges very poorly once that front crosses more than about a cell per step: in a laser-driven capsule problem it took an order of magnitude more Newton iterations, with frequent retries, than the lagged limiter. The price of lagging is a first-order (in time) error in the limited flux, largest where the limiter factor changes quickly, i.e. at moving heat fronts. It is controlled by the timestep: in the same problem, at the timestep of ``fractional_change_scale = 1``, lagging roughly doubled the error in :math:`T_e` (relative to a time-converged solution) compared with evaluating the limiter at the iterate, while a five times smaller timestep made the lagged result more accurate than the iterated one at the larger step, and still cheaper to compute.
 
 Using implicit conduction
 ^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -136,7 +152,8 @@ The defaults are a good starting point. In particular:
 * Keep ``conduction_linear_forcing = true`` (the default). The number of Newton iterations is set by the nonlinear tolerance and the Jacobian, not by how accurately each linear system is solved, so a loose, adaptive linear tolerance gives the same converged answer for much less work: on the ``shafranov`` test, about 3x fewer BiCGSTAB iterations than a tight fixed tolerance, with results identical to the nonlinear tolerance.
 * ``conduction_nonlinear_tolerance`` (default ``1e-6``) controls how closely the temperature satisfies the implicit equation, i.e. the consistency between :math:`T` and :math:`E(T)`. It does not affect energy conservation, which is to roundoff in any case. Tightening it costs a few Newton iterations per order of magnitude.
 * The linear tolerances in ``<ionization/linear_solver_params>`` are absolute unless ``relative_residual = true``. ``residual_tolerance`` is then an absolute bound on the RMS residual of :math:`J\delta = R`, in units of energy density (erg cm\ :math:`^{-3}`); with forcing it acts as an additional (absolute) stopping criterion alongside the adaptive relative one, so it should be small compared with typical energy densities. A solve that reaches ``max_iterations`` stops without an error, and Newton continues from its partial correction.
-* Accuracy in time is controlled by the timestep, not by the solver tolerances. Lower ``fractional_change_scale`` for a more accurate conductive front.
+* Accuracy in time is controlled by the timestep, not by the solver tolerances. Lower ``fractional_change_scale`` for a more accurate conductive front; this also reduces the error of the lagged flux limiter. A relative change of order 1 per step (``fractional_change_scale = 1``) is a large time error.
+* The electron flux limiter is off by default. Turn it on (``electron_flux_limiter = true``) where local Spitzer–Härm transport would exceed the free-streaming limit, e.g. in laser-heated coronae; ``electron_flux_limit_fraction = 0.06`` (the default) is the standard value for direct-drive laser modeling.
 
 When solves fail, the step is retried with substeps automatically. Frequent retries (``Retrying failed conduction solve ...`` messages) indicate a step that is too large for the nonlinearity: lower ``fractional_change_scale``, or raise ``conduction_nonlinear_max_iterations`` or ``conduction_retry_max_depth``. Setting ``conduction_print_nonlinear = true`` prints, on rank 0:
 
@@ -148,7 +165,7 @@ When solves fail, the step is retried with substeps automatically. Frequent retr
 
 ``<ionization/linear_solver_params>`` ``print_per_step = true`` additionally prints the residual of every BiCGSTAB iteration.
 
-Debug builds only (when ``NDEBUG`` is not defined), setting ``ionization/conduction_check_jacobian=true`` compares, at the start of every conduction solve, the analytic Jacobian applied to a rough perturbation of the temperature with the finite-difference directional derivative of the residual, prints the relative difference, and warns if it exceeds 5%. The nonlinear solve then proceeds from the unperturbed state. This is intended for validating the derivatives when adding or modifying a conductivity or equation-of-state model.
+Debug builds only (when ``NDEBUG`` is not defined), setting ``ionization/conduction_check_jacobian=true`` compares, at the start of every conduction solve, the analytic Jacobian applied to a rough perturbation of the temperature with the finite-difference directional derivative of the residual, prints the relative difference, and warns if it exceeds :math:`10^{-3}` (with an exact Jacobian it is at the finite-difference noise level, about :math:`10^{-5}`). The nonlinear solve then proceeds from the unperturbed state. This is intended for validating the derivatives when adding or modifying a conductivity or equation-of-state model.
 
 Plasma Viscosity
 ~~~~~~~~~~~~~~~~
@@ -233,6 +250,14 @@ Ionization is enabled with the ``ionization`` toggle in the ``<physics>`` block 
      - Real
      - ``0.0``
      - Constant electron conductivity (if selected).
+   * - electron_flux_limiter
+     - bool
+     - ``false``
+     - Limit the electron heat flux to ``electron_flux_limit_fraction`` times the free-streaming flux (harmonic, lagged; see *Electron heat-flux limiter*).
+   * - electron_flux_limit_fraction
+     - Real
+     - ``0.06``
+     - Flux-limiter fraction :math:`f` (must be positive).
    * - ion_thermal_conduction
      - bool
      - ``false``

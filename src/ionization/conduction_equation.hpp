@@ -81,7 +81,8 @@ CalculateLinearizedConductionFluxes(std::shared_ptr<parthenon::MeshData<Real>> &
 //----------------------------------------------------------------------------------------
 //! \fn  parthenon::TaskStatus CalculateLocalLinear
 //! \brief Local (EOS heat-capacity) part of the linearized operator:
-//! out = diag_loc * in, where diag_loc = sum_m f_m rho_m c_v,m (see SetLocal).
+//! out = diag_loc * in, where diag_loc = sum_m f_m rho_m c_v,m (set by the coefficient
+//! kernel).
 template <class var_t, class diag_loc_t>
 inline parthenon::TaskStatus
 CalculateLocalLinear(std::shared_ptr<parthenon::MeshData<Real>> &md_mat,
@@ -236,12 +237,11 @@ class LinearizedDiffusionEquation {
         depends_on,
         CalculateLinearizedConductionFluxes<var_t, D, Dresponse_low, Dresponse_high>,
         md_mat, md_in);
-    // At refinement boundaries delta's fine ghost cells hold the coarse value
-    // (piecewise-constant prolongation) and the flux uses the fine-grid spacing, as the
-    // residual does with its (linearly prolongated) temperature ghosts. This drops the
-    // slope term of the exact linearization there, but keeps the operator monotone; a
-    // rescale to the coarse-centroid distance, or linear prolongation of delta, made the
-    // Newton iteration converge more slowly or less robustly.
+    // At refinement boundaries delta's fine ghost cells are filled with the same
+    // prolongation as the conducting temperature in the residual (both unlimited linear
+    // for the electrons), and the flux uses the fine-grid spacing as the residual does,
+    // so this operator is the exact derivative of the residual flux there too. The
+    // same prolongation also transfers corrections between multigrid levels.
     return AddFluxContribution<var_t>(tl, diag | flux, md_in, md_out);
   }
 

@@ -29,12 +29,17 @@
 
 namespace Ionization {
 
-// Temperature variable of the species whose conduction is being solved.
+// Temperature variable the conduction of a species is solved for. For the electrons it is
+// the electron temperature itself. For the ions it is a work copy of the bulk (ion)
+// temperature, filled at the start of each conduction step: the solve needs its ghost
+// values prolongated like the Newton correction (unlimited linear), while the bulk
+// temperature keeps the prolongation hydro registers for it. The derived-state refresh
+// after the step recomputes the bulk temperature from the updated energies.
 template <TransportSpecies Species>
 using ConductionTemperatureVar =
     std::conditional_t<Species == TransportSpecies::Electron,
                        cell_variables::cell_averaged::bulk::electron_temperature,
-                       cell_variables::cell_averaged::bulk::temperature>;
+                       Ionization::ion_conduction_temperature>;
 
 // Whether thermal conduction of the given species is enabled.
 template <TransportSpecies Species>

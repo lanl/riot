@@ -162,6 +162,8 @@ def make_input():
         # conduction
         electron_thermal_conduction=True,
         electron_conductivity_model="spitzer_volume_average_arithmetic",
+        # verification of local (Spitzer-Harm) transport: no flux limiter
+        electron_flux_limiter=False,
         ion_thermal_conduction=True,
         ion_conductivity_model="braginskii",
         timestep_control="relative",

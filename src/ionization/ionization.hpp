@@ -101,10 +101,8 @@ template <TransportSpecies Species>
 TaskStatus SaveConductionNewtonIterate(MeshData<Real> *md_base, MeshData<Real> *md);
 
 TaskStatus StoreConductionStepStartTemperature(MeshData<Real> *md_base);
+TaskStatus LoadIonConductionTemperature(MeshData<Real> *md_base);
 TaskStatus FinalizeConductionTimestepCriterion(MeshData<Real> *md_base, Real dt);
-
-template <TransportSpecies Species>
-TaskStatus SetLocal(MeshData<Real> *md, MeshData<Real> *md_out);
 
 template <class var_t, class D_t, class rhs_t>
 parthenon::TaskStatus

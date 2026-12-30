@@ -38,6 +38,14 @@ namespace Ionization {
 
 namespace {
 
+// Turn the evaluation of the electron flux-limiter factor on or off (see
+// ComputeConductionFaceCoefficients).
+TaskStatus SetConductionFluxLimiterUpdate(Mesh *pmesh, const bool update) {
+  *pmesh->packages.Get("ionization")
+       ->MutableParam<bool>("conduction_update_flux_limiter") = update;
+  return TaskStatus::complete;
+}
+
 // Thermal diffusion coefficients of the given species (see the Calculate*Coefficient
 // kernels), so the task graph below is written once for both species.
 template <TransportSpecies Species>
@@ -55,7 +63,7 @@ TaskStatus CalculateConductionCoefficients(MeshData<Real> *md_base, MeshData<Rea
 // is applied to the analytic operator and compared with the finite-difference
 // directional derivative [R(T + eps v) - R(T)] / eps of the nonlinear residual.
 constexpr Real kJacobianCheckEpsilon = 1.e-6;
-constexpr Real kJacobianCheckWarnTolerance = 5.e-2;
+constexpr Real kJacobianCheckWarnTolerance = 1.e-3;
 
 // Save the iterate and its residual, and form the direction v = w T with w a rough
 // (cell-to-cell varying) pattern in [-1, 1].
@@ -186,6 +194,11 @@ parthenon::TaskCollection RefreshDerivedState(Mesh *pm) {
   return tc;
 }
 
+// Minimum of the positive start-of-step temperatures, ghost cells included, which floors
+// the trial temperatures of the solve. Ghost values set by physical boundary conditions
+// (e.g. a cold fixed-temperature wall) therefore lie above the floor and are kept, while
+// a ghost value that the linear prolongation at a refinement boundary has driven to or
+// below zero is excluded from the minimum and floored.
 template <TransportSpecies Species>
 TaskStatus CalculateConductionStartTemperatureMinimum(
     MeshData<Real> *md, parthenon::AllReduce<Real> *temperature_minimum) {
@@ -199,7 +212,8 @@ TaskStatus CalculateConductionStartTemperatureMinimum(
         auto temperature_star = RiotLoop::make_var_view(
             idx_range, star, Ionization::conduction_temperature_star());
         RiotLoop::inner_reduce(idx_range, [&](const auto idx, Real &minimum) {
-          minimum = std::min(minimum, temperature_star(idx));
+          const Real temperature = temperature_star(idx);
+          if (temperature > 0.0) minimum = std::min(minimum, temperature);
         });
       });
   temperature_minimum->val = std::min(temperature_minimum->val, local_minimum);
@@ -279,12 +293,13 @@ ConductionStepAttempt(Mesh *pmesh, parthenon::SimTime &tm, const Real dt,
 
   using solver_t = parthenon::solvers::BiCGSTABSolver<LinearizedDiffusionEquation<delta>>;
   using conduction_aux_vars_tl =
-      parthenon::TypeList<D, Dresponse_low, Dresponse_high, diag_loc, delta,
-                          conduction_energy_star, conduction_temperature_star,
+      parthenon::TypeList<D, Dresponse_low, Dresponse_high, flux_limiter_factor, diag_loc,
+                          delta, conduction_energy_star, conduction_temperature_star,
                           conduction_temperature_iterate, conduction_nonlinear_residual>;
 
   using all_vars_tl = parthenon::concatenate_type_lists_t<
-      parthenon::TypeList<ccbulk::electron_temperature, ccbulk::temperature>,
+      parthenon::TypeList<ccbulk::electron_temperature, ccbulk::temperature,
+                          ion_conduction_temperature>,
       conduction_aux_vars_tl>;
   using temperature = ConductionTemperatureVar<Species>;
 
@@ -350,20 +365,26 @@ ConductionStepAttempt(Mesh *pmesh, parthenon::SimTime &tm, const Real dt,
       auto coefficients =
           list.AddTask(dependency, CalculateConductionCoefficients<Species>,
                        md_base.get(), md.get(), dt);
-      // SetLocal reuses the ionization state the coefficient kernel leaves in
-      // cm::ionization_zbar, so it must run after it.
-      auto local = list.AddTask(coefficients, SetLocal<Species>, md_base.get(), md.get());
       auto flux = list.AddTask(coefficients, CalculateRHSFluxes<temperature, D, delta>,
                                md, md_rhs);
       auto zero = list.AddTask(
           flux, parthenon::solvers::utils::SetToZero<parthenon::TypeList<delta>>, md_rhs);
       auto divergence = AddFluxContribution<delta>(list, zero, md_rhs, md_rhs);
-      return list.AddTask(divergence | local, AddConductionEnergyResidual<Species>,
-                          md_base.get(), md.get(), md_rhs.get());
+      return list.AddTask(divergence, AddConductionEnergyResidual<Species>, md_base.get(),
+                          md.get(), md_rhs.get());
     };
 
+    // Fill the ghost values of the conducting temperature with the solver's own
+    // prolongation before saving T*: otherwise the first residual would use the ghost
+    // values left by FillDerived (recomputed from energies prolongated for hydro), every
+    // later residual those of this exchange, and the two disagree at refinement
+    // boundaries, which can leave the line search comparing against an unreachable
+    // baseline.
+    auto exchange_start =
+        parthenon::AddBoundaryExchangeTasks<parthenon::BoundaryType::any>(
+            none, tl, md_temperature, multilevel);
     auto reset_temperature_minimum = tl.AddTask(
-        TaskQualifier::once_per_region | TaskQualifier::local_sync, none,
+        TaskQualifier::once_per_region | TaskQualifier::local_sync, exchange_start,
         [](parthenon::AllReduce<Real> *temperature_minimum) {
           temperature_minimum->val = std::numeric_limits<Real>::max();
           return TaskStatus::complete;
@@ -389,16 +410,32 @@ ConductionStepAttempt(Mesh *pmesh, parthenon::SimTime &tm, const Real dt,
         global_temperature_minimum,
         [](std::shared_ptr<parthenon::AllReduce<Real>> temperature_minimum,
            std::shared_ptr<ConductionNewtonControl> control) {
-          PARTHENON_REQUIRE(std::isfinite(temperature_minimum->val),
-                            "The start-of-step conduction temperature minimum must be "
-                            "finite");
+          PARTHENON_REQUIRE(std::isfinite(temperature_minimum->val) &&
+                                temperature_minimum->val <
+                                    std::numeric_limits<Real>::max(),
+                            "The start-of-step conduction temperature must be positive "
+                            "somewhere");
           control->temperature_floor = temperature_minimum->val;
           return TaskStatus::complete;
         },
         newton_temperature_minimum, newton_control);
 
     // The nonlinear residual at the initial EOS-consistent state T*.
-    const auto initial_residual = add_residual(tl, set_temperature_floor);
+    // The electron flux-limiter factor is evaluated during this residual evaluation (at
+    // the start-of-step temperature) and held fixed for the rest of the solve.
+    // Floor the ghost values as for every trial (unlimited linear prolongation can
+    // undershoot next to a steep front), so all residuals of the solve see the same
+    // ghost definition.
+    auto floor_start =
+        tl.AddTask(set_temperature_floor, EnforceConductionTemperatureFloor<Species>,
+                   md_base.get(), newton_control);
+    auto update_limiter =
+        tl.AddTask(TaskQualifier::once_per_region | TaskQualifier::local_sync,
+                   floor_start, SetConductionFluxLimiterUpdate, pmesh, true);
+    auto start_residual = add_residual(tl, update_limiter);
+    const auto initial_residual =
+        tl.AddTask(TaskQualifier::once_per_region | TaskQualifier::local_sync,
+                   start_residual, SetConductionFluxLimiterUpdate, pmesh, false);
     parthenon::TaskID base_residual = initial_residual;
 #ifndef NDEBUG
     if (pkg->Param<bool>("conduction_check_jacobian")) {
@@ -641,6 +678,14 @@ parthenon::TaskCollection ConductionStep(Mesh *pmesh, parthenon::SimTime &tm,
   // whole step (retry substeps included), measured before the derived-state refresh.
   constexpr bool timestep_criterion = Species == TransportSpecies::Electron;
   const auto timeout = pmesh->task_collection_timeout_in_seconds;
+  // Ion conduction is solved for a work copy of the ion temperature (see
+  // ConductionTemperatureVar), filled once per step so that retry substeps continue from
+  // the previous substep's temperature.
+  if (Species == TransportSpecies::Ion &&
+      PerPartitionTasks(pmesh, LoadIonConductionTemperature).Execute(timeout) !=
+          TaskListStatus::complete) {
+    return FailedConductionStep();
+  }
   if (timestep_criterion &&
       PerPartitionTasks(pmesh, StoreConductionStepStartTemperature).Execute(timeout) !=
           TaskListStatus::complete) {
