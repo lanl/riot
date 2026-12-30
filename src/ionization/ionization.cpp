@@ -319,6 +319,8 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
   auto m_delta = Metadata({Metadata::Cell, Metadata::Derived, Metadata::FillGhost,
                            Metadata::WithFluxes, Metadata::GMGRestrict,
                            Metadata::GMGProlongate, OperatorSplit});
+  // Piecewise-constant prolongation of the Newton correction keeps the linearized
+  // operator monotone at refinement boundaries (see LinearizedDiffusionEquation::Ax).
   m_delta.RegisterRefinementOps<ProlongatePiecewiseConstant, RestrictAverage>();
   physics->AddField<delta>(m_delta);
 

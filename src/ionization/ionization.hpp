@@ -100,10 +100,8 @@ TaskStatus ReplaceEnergyFromConductionFlux(MeshData<Real> *md_base, MeshData<Rea
 template <TransportSpecies Species>
 TaskStatus SaveConductionNewtonIterate(MeshData<Real> *md_base, MeshData<Real> *md);
 
-template <TransportSpecies Species>
-TaskStatus FinalizeConductionTimestepCriterion(MeshData<Real> *md_base,
-                                               MeshData<Real> *md, Real dt,
-                                               bool accumulate);
+TaskStatus StoreConductionStepStartTemperature(MeshData<Real> *md_base);
+TaskStatus FinalizeConductionTimestepCriterion(MeshData<Real> *md_base, Real dt);
 
 template <TransportSpecies Species>
 TaskStatus SetLocal(MeshData<Real> *md, MeshData<Real> *md_out);

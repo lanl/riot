@@ -840,17 +840,37 @@ SaveConductionNewtonIterate<TransportSpecies::Ion>(MeshData<Real> *md_base,
                                                    MeshData<Real> *md);
 
 //----------------------------------------------------------------------------------------
-//! \fn  TaskStatus Ionization::FinalizeConductionTimestepCriterion
-//! \brief Base the next conduction timestep on the full converged Newton update.
-//!
-//! The relative timestep control follows the electron temperature only, so this does
-//! nothing for ion conduction.
-template <TransportSpecies Species>
-TaskStatus FinalizeConductionTimestepCriterion(MeshData<Real> *md_base,
-                                               MeshData<Real> *md, const Real dt,
-                                               const bool accumulate) {
-  if constexpr (Species == TransportSpecies::Ion) return TaskStatus::complete;
+//! \fn  TaskStatus Ionization::StoreConductionStepStartTemperature
+//! \brief Keep the electron temperature at the start of the (full) conduction step in
+//! temp_tstep_criterion, which nothing else reads until the step has completed.
+TaskStatus StoreConductionStepStartTemperature(MeshData<Real> *md_base) {
+  using TE = parthenon::TopologicalElement;
+  namespace ccbulk = cell_variables::cell_averaged::bulk;
+  auto state =
+      riot::MakePack<ccbulk::electron_temperature, Ionization::temp_tstep_criterion>(
+          md_base);
+  using lt = RiotUtils::LoopType<>;
+  auto idx_space =
+      lt::GetIndexSpace(IndexDomain::interior, 0, state.GetNBlocks(), md_base, TE::CC);
+  RiotLoop::outer(
+      idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
+        auto temperature =
+            RiotLoop::make_var_view(idx_range, state, ccbulk::electron_temperature());
+        auto start =
+            RiotLoop::make_var_view(idx_range, state, Ionization::temp_tstep_criterion());
+        RiotLoop::inner(idx_range,
+                        [&](const auto kji) { start(kji) = temperature(kji); });
+      });
+  return TaskStatus::complete;
+}
 
+//----------------------------------------------------------------------------------------
+//! \fn  TaskStatus Ionization::FinalizeConductionTimestepCriterion
+//! \brief Base the next conduction timestep (relative control) on the change of the
+//! electron temperature over the whole conduction step of length dt, whether or not it
+//! was completed in retry substeps. On entry temp_tstep_criterion holds the start-of-step
+//! temperature (StoreConductionStepStartTemperature); it is replaced by the criterion.
+TaskStatus FinalizeConductionTimestepCriterion(MeshData<Real> *md_base, const Real dt) {
   using TE = parthenon::TopologicalElement;
   namespace ccbulk = cell_variables::cell_averaged::bulk;
   const auto &options = md_base->GetParentPointer()->packages.Get("ionization");
@@ -859,7 +879,6 @@ TaskStatus FinalizeConductionTimestepCriterion(MeshData<Real> *md_base,
   auto state =
       riot::MakePack<ccbulk::electron_temperature, Ionization::temp_tstep_criterion>(
           md_base);
-  auto star = riot::MakePack<Ionization::conduction_temperature_star>(md);
   using lt = RiotUtils::LoopType<>;
   auto idx_space =
       lt::GetIndexSpace(IndexDomain::interior, 0, state.GetNBlocks(), md_base, TE::CC);
@@ -869,28 +888,18 @@ TaskStatus FinalizeConductionTimestepCriterion(MeshData<Real> *md_base,
             RiotLoop::make_var_view(idx_range, state, ccbulk::electron_temperature());
         auto criterion_view =
             RiotLoop::make_var_view(idx_range, state, Ionization::temp_tstep_criterion());
-        auto temperature_star = RiotLoop::make_var_view(
-            idx_range, star, Ionization::conduction_temperature_star());
         RiotLoop::inner(idx_range, [&](const auto kji) {
           const Real temperature = temperature_view(kji);
-          const Real old_temperature = temperature_star(kji);
+          const Real old_temperature = criterion_view(kji);
           const Real scale = std::max(temperature, old_temperature);
           const Real change = scale > temperature_floor
                                   ? std::abs(temperature - old_temperature) /
                                         ((scale + temperature_floor) * fractional_scale)
                                   : 0.0;
-          const Real criterion = std::min(change, 2.0) / dt;
-          Real &stored_criterion = criterion_view(kji);
-          stored_criterion =
-              accumulate ? std::max(stored_criterion, criterion) : criterion;
+          criterion_view(kji) = std::min(change, 2.0) / dt;
         });
       });
   return TaskStatus::complete;
 }
-
-template TaskStatus FinalizeConductionTimestepCriterion<TransportSpecies::Electron>(
-    MeshData<Real> *md_base, MeshData<Real> *md, const Real dt, const bool accumulate);
-template TaskStatus FinalizeConductionTimestepCriterion<TransportSpecies::Ion>(
-    MeshData<Real> *md_base, MeshData<Real> *md, const Real dt, const bool accumulate);
 
 } // namespace Ionization

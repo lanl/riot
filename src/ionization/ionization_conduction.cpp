@@ -265,7 +265,6 @@ RequireConductionNewtonConvergence(std::shared_ptr<ConductionNewtonControl> cont
 template <TransportSpecies Species>
 parthenon::TaskCollection
 ConductionStepAttempt(Mesh *pmesh, parthenon::SimTime &tm, const Real dt,
-                      const bool accumulate_timestep_criterion,
                       std::shared_ptr<ConductionNewtonControl> &attempt_control) {
 
   parthenon::TaskCollection tc;
@@ -345,8 +344,8 @@ ConductionStepAttempt(Mesh *pmesh, parthenon::SimTime &tm, const Real dt,
     // Residual R(T) at the current temperature: conductivities and the local heat
     // capacity, the face fluxes F(T) (with the coarse/fine flux-correction exchange),
     // their divergence, and the local EOS part E(T) - E*. Temperature ghosts are
-    // linearly prolongated, so these fluxes take no coarse/fine rescale (see
-    // CorrectRefinementBoundaryFluxes, which applies only to the delta operator).
+    // linearly prolongated, so the fine-grid spacing is the right distance at
+    // refinement boundaries.
     auto add_residual = [&](parthenon::TaskList &list, parthenon::TaskID dependency) {
       auto coefficients =
           list.AddTask(dependency, CalculateConductionCoefficients<Species>,
@@ -398,7 +397,7 @@ ConductionStepAttempt(Mesh *pmesh, parthenon::SimTime &tm, const Real dt,
         },
         newton_temperature_minimum, newton_control);
 
-    // The nonlinear residual at the initial EOS-consistent state.
+    // The nonlinear residual at the initial EOS-consistent state T*.
     const auto initial_residual = add_residual(tl, set_temperature_floor);
     parthenon::TaskID base_residual = initial_residual;
 #ifndef NDEBUG
@@ -530,8 +529,6 @@ ConductionStepAttempt(Mesh *pmesh, parthenon::SimTime &tm, const Real dt,
     auto final_conservative_energy =
         tl.AddTask(final_flux_divergence, ReplaceEnergyFromConductionFlux<Species>,
                    md_base.get(), md.get(), md_rhs.get());
-    tl.AddTask(final_conservative_energy, FinalizeConductionTimestepCriterion<Species>,
-               md_base.get(), md.get(), dt, accumulate_timestep_criterion);
   }
 
   return tc;
@@ -552,6 +549,20 @@ parthenon::TaskCollection RestoreFailedConductionStep(Mesh *pmesh) {
   return tc;
 }
 
+// One task per partition of the base container: f(md_base, args...).
+template <typename F, typename... Args>
+parthenon::TaskCollection PerPartitionTasks(Mesh *pmesh, F f, Args... args) {
+  parthenon::TaskCollection tc;
+  parthenon::TaskID none(0);
+  const int num_partitions = pmesh->DefaultNumPartitions();
+  auto &tr = tc.AddRegion(num_partitions);
+  for (int partition = 0; partition < num_partitions; ++partition) {
+    auto &md_base = pmesh->mesh_data.GetOrAdd("base", partition);
+    tr[partition].AddTask(none, f, md_base.get(), args...);
+  }
+  return tc;
+}
+
 parthenon::TaskCollection FailedConductionStep() {
   parthenon::TaskCollection tc;
   parthenon::TaskID none(0);
@@ -567,7 +578,7 @@ parthenon::TaskCollection FailedConductionStep() {
 //! conduction_retry_max_depth. Returns false if the step could not be completed.
 template <TransportSpecies Species>
 bool ExecuteConductionStep(Mesh *pmesh, parthenon::SimTime &tm, const Real dt,
-                           const int depth, bool &completed_substep) {
+                           const int depth) {
   const auto &pkg = pmesh->packages.Get("ionization");
   if (pkg->Param<bool>("conduction_print_nonlinear") &&
       parthenon::Globals::my_rank == 0) {
@@ -578,10 +589,8 @@ bool ExecuteConductionStep(Mesh *pmesh, parthenon::SimTime &tm, const Real dt,
   const auto timeout = pmesh->task_collection_timeout_in_seconds;
   std::shared_ptr<ConductionNewtonControl> attempt_control;
   auto status =
-      ConductionStepAttempt<Species>(pmesh, tm, dt, completed_substep, attempt_control)
-          .Execute(timeout);
+      ConductionStepAttempt<Species>(pmesh, tm, dt, attempt_control).Execute(timeout);
   if (status == TaskListStatus::complete) {
-    completed_substep = true;
     return true;
   }
   // Only a Newton non-convergence is retried. Any other failure (a task failing before
@@ -607,8 +616,7 @@ bool ExecuteConductionStep(Mesh *pmesh, parthenon::SimTime &tm, const Real dt,
            depth, divisor, substep_dt);
   }
   for (int substep = 0; substep < divisor; ++substep) {
-    if (!ExecuteConductionStep<Species>(pmesh, tm, substep_dt, depth + 1,
-                                        completed_substep)) {
+    if (!ExecuteConductionStep<Species>(pmesh, tm, substep_dt, depth + 1)) {
       return false;
     }
   }
@@ -629,8 +637,21 @@ parthenon::TaskCollection ConductionStep(Mesh *pmesh, parthenon::SimTime &tm,
   // Record the operator-split step for the relative timestep control (EstimateTimestep)
   *pkg->MutableParam<Real>("dt") = dt;
   if (!ConductionEnabled<Species>(*pkg)) return parthenon::TaskCollection();
-  bool completed_substep = false;
-  if (!ExecuteConductionStep<Species>(pmesh, tm, dt, 0, completed_substep)) {
+  // The relative timestep control follows the electron temperature change over the
+  // whole step (retry substeps included), measured before the derived-state refresh.
+  constexpr bool timestep_criterion = Species == TransportSpecies::Electron;
+  const auto timeout = pmesh->task_collection_timeout_in_seconds;
+  if (timestep_criterion &&
+      PerPartitionTasks(pmesh, StoreConductionStepStartTemperature).Execute(timeout) !=
+          TaskListStatus::complete) {
+    return FailedConductionStep();
+  }
+  if (!ExecuteConductionStep<Species>(pmesh, tm, dt, 0)) {
+    return FailedConductionStep();
+  }
+  if (timestep_criterion &&
+      PerPartitionTasks(pmesh, FinalizeConductionTimestepCriterion, dt)
+              .Execute(timeout) != TaskListStatus::complete) {
     return FailedConductionStep();
   }
   return RefreshDerivedState(pmesh);
