@@ -311,16 +311,19 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
   const std::string conduction_u_container = "conduction_u";
   const std::string conduction_rhs_container = "conduction_rhs";
 
-  // One BiCGSTAB solver (multigrid preconditioned) for all Newton linear solves of both
-  // species. Its tolerances come from <ionization/linear_solver_params>; with
-  // conduction_linear_forcing the relative tolerance is reset every Newton iteration.
-  // initial_guess_is_zero is left false, so each solve starts from the previous
-  // correction left in the conduction_u container.
-  auto bicg_solver = std::make_shared<solver_t>(
-      conduction_base_container, conduction_u_container, conduction_rhs_container, pin,
-      "ionization/linear_solver_params");
-  physics->AddParam<>("MGBiCGSTABsolver", bicg_solver);
-  if (electron_thermal_conduction || ion_thermal_conduction) {
+  // The conduction solver, its reductions and its fields exist only if conduction of
+  // some species is enabled (fields specific to one species or option only if that is).
+  const bool thermal_conduction = electron_thermal_conduction || ion_thermal_conduction;
+  if (thermal_conduction) {
+    // One BiCGSTAB solver (multigrid preconditioned) for all Newton linear solves of both
+    // species. Its tolerances come from <ionization/linear_solver_params>; with
+    // conduction_linear_forcing the relative tolerance is reset every Newton iteration.
+    // initial_guess_is_zero is left false, so each solve starts from the previous
+    // correction left in the conduction_u container.
+    auto bicg_solver = std::make_shared<solver_t>(
+        conduction_base_container, conduction_u_container, conduction_rhs_container, pin,
+        "ionization/linear_solver_params");
+    physics->AddParam<>("MGBiCGSTABsolver", bicg_solver);
     physics->AddParam<>("conduction_reductions",
                         std::make_shared<ConductionReductions>());
   }
@@ -333,37 +336,40 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
   static const parthenon::MetadataFlag OperatorSplit =
       Metadata::GetOrAddFlag(riot::metadata::OperatorSplit);
 
-  auto m_delta = Metadata({Metadata::Cell, Metadata::Derived, Metadata::FillGhost,
-                           Metadata::WithFluxes, Metadata::GMGRestrict,
-                           Metadata::GMGProlongate, OperatorSplit});
-  // The Newton correction is prolongated like the conduction temperature (unlimited
-  // linear), so that the linearized operator is the exact derivative of the residual at
-  // refinement boundaries (see LinearizedDiffusionEquation::Ax).
-  m_delta.RegisterRefinementOps<ProlongateSharedLinear, RestrictAverage>();
-  physics->AddField<delta>(m_delta);
+  if (thermal_conduction) {
+    auto m_delta = Metadata({Metadata::Cell, Metadata::Derived, Metadata::FillGhost,
+                             Metadata::WithFluxes, Metadata::GMGRestrict,
+                             Metadata::GMGProlongate, OperatorSplit});
+    // The Newton correction is prolongated like the conduction temperature (unlimited
+    // linear), so that the linearized operator is the exact derivative of the residual at
+    // refinement boundaries (see LinearizedDiffusionEquation::Ax).
+    m_delta.RegisterRefinementOps<ProlongateSharedLinear, RestrictAverage>();
+    physics->AddField<delta>(m_delta);
 
-  auto m_Dcell =
-      Metadata({Metadata::Derived, Metadata::OneCopy, Metadata::Cell, OperatorSplit});
-  physics->AddField<Dcell>(m_Dcell);
-  physics->AddField<Dcell_dT>(m_Dcell);
-  physics->AddField<free_streaming_flux>(m_Dcell);
+    auto m_Dcell =
+        Metadata({Metadata::Derived, Metadata::OneCopy, Metadata::Cell, OperatorSplit});
+    physics->AddField<Dcell>(m_Dcell);
+    physics->AddField<Dcell_dT>(m_Dcell);
 
-  auto m_D = Metadata({Metadata::Derived, Metadata::OneCopy, Metadata::Face,
-                       Metadata::GMGRestrict, Metadata::CellMemAligned, OperatorSplit});
-  m_D.RegisterRefinementOps<ProlongateSharedLinear, RestrictAverage>();
-  physics->AddField<D>(m_D);
-  physics->AddField<Dresponse_low>(m_D);
-  physics->AddField<Dresponse_high>(m_D);
-  // Electron flux-limiter factor 1 / (1 + s) of every face, evaluated at the
-  // start-of-step temperature of each conduction solve and held fixed during it.
-  physics->AddField<flux_limiter_factor>(
-      Metadata({Metadata::Derived, Metadata::OneCopy, Metadata::Face,
-                Metadata::CellMemAligned, OperatorSplit}));
+    auto m_D = Metadata({Metadata::Derived, Metadata::OneCopy, Metadata::Face,
+                         Metadata::GMGRestrict, Metadata::CellMemAligned, OperatorSplit});
+    m_D.RegisterRefinementOps<ProlongateSharedLinear, RestrictAverage>();
+    physics->AddField<D>(m_D);
+    physics->AddField<Dresponse_low>(m_D);
+    physics->AddField<Dresponse_high>(m_D);
+    // Electron flux-limiter factor 1 / (1 + s) of every face, evaluated at the
+    // start-of-step temperature of each conduction solve and held fixed during it.
+    if (electron_thermal_conduction && electron_flux_limiter) {
+      physics->AddField<flux_limiter_factor>(
+          Metadata({Metadata::Derived, Metadata::OneCopy, Metadata::Face,
+                    Metadata::CellMemAligned, OperatorSplit}));
+    }
 
-  auto m_c = Metadata({Metadata::Derived, Metadata::OneCopy, Metadata::Cell,
-                       Metadata::GMGRestrict, OperatorSplit});
-  m_c.RegisterRefinementOps<ProlongateSharedLinear, RestrictAverage>();
-  physics->AddField<diag_loc>(m_c);
+    auto m_c = Metadata({Metadata::Derived, Metadata::OneCopy, Metadata::Cell,
+                         Metadata::GMGRestrict, OperatorSplit});
+    m_c.RegisterRefinementOps<ProlongateSharedLinear, RestrictAverage>();
+    physics->AddField<diag_loc>(m_c);
+  }
 
   // JMM: electron internal energy by volume u_e is advected with the bulk
   // note that electron specific internal energy is
@@ -388,14 +394,15 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
   // from the energies otherwise), where they define the coarse/fine face gradient:
   // unlimited linear prolongation keeps that flux second-order accurate and the residual
   // differentiable, unlike the default minmod-limited prolongation.
-  m.RegisterRefinementOps<ProlongateSharedLinear, RestrictAverage>();
+  if (electron_thermal_conduction) {
+    m.RegisterRefinementOps<ProlongateSharedLinear, RestrictAverage>();
+  }
   physics->AddField<ccbulk::electron_temperature>(m);
 
   // Work copy of the ion temperature that ion conduction is solved for, with the same
   // prolongation as the Newton correction (see ConductionTemperatureVar). It is only
-  // exchanged by the conduction solve (OperatorSplit), not by hydro. Registered
-  // unconditionally because the conduction containers of both species list it.
-  {
+  // exchanged by the conduction solve (OperatorSplit), not by hydro.
+  if (ion_thermal_conduction) {
     auto m_ion_conduction =
         Metadata({Metadata::Cell, Metadata::Intensive, Metadata::Derived,
                   Metadata::OneCopy, Metadata::FillGhost, OperatorSplit});
@@ -424,15 +431,16 @@ std::shared_ptr<StateDescriptor> Initialize(ParameterInput *pin) {
       {Metadata::Cell, Metadata::Intensive, Metadata::Derived, Metadata::OneCopy});
   physics->AddField<ccbulk::ion_shear_viscosity>(m);
 
-  // timestep control
-  physics->AddField<temp_tstep_criterion>(m);
+  // timestep control (electron conduction only)
+  if (electron_thermal_conduction) physics->AddField<temp_tstep_criterion>(m);
   // conduction solver state, only needed by the operator-split conduction step
-  auto m_conduction =
-      Metadata({Metadata::Cell, Metadata::Derived, Metadata::OneCopy, OperatorSplit});
-  physics->AddField<conduction_energy_star>(m_conduction);
-  physics->AddField<conduction_temperature_star>(m_conduction);
-  physics->AddField<conduction_temperature_iterate>(m_conduction);
-  physics->AddField<conduction_nonlinear_residual>(m_conduction);
+  if (thermal_conduction) {
+    auto m_conduction =
+        Metadata({Metadata::Cell, Metadata::Derived, Metadata::OneCopy, OperatorSplit});
+    physics->AddField<conduction_temperature_star>(m_conduction);
+    physics->AddField<conduction_temperature_iterate>(m_conduction);
+    physics->AddField<conduction_nonlinear_residual>(m_conduction);
+  }
 
   // JMM: Ionization state can be computed after comms
   physics->FillDerivedMesh = FillDerivedIonization;

@@ -46,6 +46,14 @@ TaskStatus SetConductionFluxLimiterUpdate(Mesh *pmesh, const bool update) {
   return TaskStatus::complete;
 }
 
+// Trial temperatures are floored at this fraction of the minimum positive start-of-step
+// temperature. The floor only has to keep them positive: the discretization has no exact
+// discrete maximum principle (the unlimited linear prolongation of the temperature at
+// refinement boundaries can drive a coarse cell at the foot of a steep front slightly
+// below the start-of-step minimum), so a floor at the minimum itself can make the
+// solution unreachable and stall Newton.
+constexpr Real kConductionTemperatureFloorFraction = 0.5;
+
 // Thermal diffusion coefficients of the given species (see the Calculate*Coefficient
 // kernels), so the task graph below is written once for both species.
 template <TransportSpecies Species>
@@ -194,8 +202,9 @@ parthenon::TaskCollection RefreshDerivedState(Mesh *pm) {
   return tc;
 }
 
-// Minimum of the positive start-of-step temperatures, ghost cells included, which floors
-// the trial temperatures of the solve. Ghost values set by physical boundary conditions
+// Minimum of the positive start-of-step temperatures, ghost cells included, from which
+// the floor of the trial temperatures of the solve is set (see
+// kConductionTemperatureFloorFraction). Ghost values set by physical boundary conditions
 // (e.g. a cold fixed-temperature wall) therefore lie above the floor and are kept, while
 // a ghost value that the linear prolongation at a refinement boundary has driven to or
 // below zero is excluded from the minimum and floored.
@@ -268,7 +277,8 @@ RequireConductionNewtonConvergence(std::shared_ptr<ConductionNewtonControl> cont
 //! \fn  parthenon::TaskCollection Ionization::ConductionStepAttempt
 //! \brief Construct one nonlinear conduction attempt over the full step dt.
 //!
-//! Saves the start-of-step state (T*, E*), forms the residual
+//! Saves the start-of-step temperature T* (the start-of-step energy E* is the state's,
+//! which is untouched until convergence), forms the residual
 //! R(T) = E(T) - E* + dt div(F(T)), and iterates Newton steps J delta = R (analytic
 //! Jacobian, BiCGSTAB with a multigrid preconditioner), T <- T - step delta with a
 //! backtracking line search on step, until the RMS relative residual meets
@@ -294,13 +304,19 @@ ConductionStepAttempt(Mesh *pmesh, parthenon::SimTime &tm, const Real dt,
   using solver_t = parthenon::solvers::BiCGSTABSolver<LinearizedDiffusionEquation<delta>>;
   using conduction_aux_vars_tl =
       parthenon::TypeList<D, Dresponse_low, Dresponse_high, flux_limiter_factor, diag_loc,
-                          delta, conduction_energy_star, conduction_temperature_star,
+                          delta, conduction_temperature_star,
                           conduction_temperature_iterate, conduction_nonlinear_residual>;
 
   using all_vars_tl = parthenon::concatenate_type_lists_t<
       parthenon::TypeList<ccbulk::electron_temperature, ccbulk::temperature,
                           ion_conduction_temperature>,
       conduction_aux_vars_tl>;
+  // Fields specific to one species or option are only registered if that is enabled, so
+  // the solver containers hold the registered ones (the same for both species).
+  std::vector<std::string> solver_fields;
+  for (const auto &name : parthenon::GetNames<all_vars_tl>()) {
+    if (pmesh->resolved_packages->FieldPresent(name)) solver_fields.push_back(name);
+  }
   using temperature = ConductionTemperatureVar<Species>;
 
   std::shared_ptr<solver_t> bicgstab_solver =
@@ -334,9 +350,8 @@ ConductionStepAttempt(Mesh *pmesh, parthenon::SimTime &tm, const Real dt,
     auto &tl = tr[i];
     auto &md_base = pmesh->mesh_data.GetOrAdd("base", i);
 
-    // Solver work state: conductivities, heat capacity, T*, E*, Newton iterate, ...
-    auto &md = pmesh->mesh_data.Add(conduction_base_container, md_base,
-                                    parthenon::GetNames<all_vars_tl>());
+    // Solver work state: conductivities, heat capacity, T*, Newton iterate, ...
+    auto &md = pmesh->mesh_data.Add(conduction_base_container, md_base, solver_fields);
     // Newton correction delta (the solution of the linear solve).
     auto &md_u = pmesh->mesh_data.Add(conduction_u_container, md, {delta::name()});
     // Residual R, the right-hand side of the linear solve. Its face fluxes hold F(T)
@@ -352,7 +367,7 @@ ConductionStepAttempt(Mesh *pmesh, parthenon::SimTime &tm, const Real dt,
 
     // Build the solver base container from base on the multigrid partitions too
     RiotUtils::AddMultigridSolverContainers(pmesh, i, conduction_base_container,
-                                            parthenon::GetNames<all_vars_tl>());
+                                            solver_fields);
 
     const bool multilevel = pmesh->multilevel;
 
@@ -415,7 +430,8 @@ ConductionStepAttempt(Mesh *pmesh, parthenon::SimTime &tm, const Real dt,
                                     std::numeric_limits<Real>::max(),
                             "The start-of-step conduction temperature must be positive "
                             "somewhere");
-          control->temperature_floor = temperature_minimum->val;
+          control->temperature_floor =
+              kConductionTemperatureFloorFraction * temperature_minimum->val;
           return TaskStatus::complete;
         },
         newton_temperature_minimum, newton_control);

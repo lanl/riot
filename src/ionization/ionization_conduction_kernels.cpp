@@ -46,30 +46,40 @@ using RiotLimits::MAX_MATERIALS;
 //!
 //! With the electron flux limiter, both are multiplied by the face factor
 //! L = 1 / (1 + s), s = D |grad T| / Q, Q = dt f q_fs (the face mean of the
-//! free-streaming flux, dt folded in as in D), which limits |F| to f q_fs. L is evaluated
-//! at the start-of-step temperature of each solve (conduction_update_flux_limiter) and
-//! held fixed during the Newton iteration, so the solve stays a nonlinear diffusion
-//! problem and the Jacobian above remains exact for it.
+//! free-streaming flux q_fs = n_e k T_e (k T_e / m_e)^(1/2), dt folded in as in D), which
+//! limits |F| to f q_fs. L is evaluated at the start-of-step temperature of each solve
+//! (conduction_update_flux_limiter), with n_e from the ionization state the coefficient
+//! kernel has just stored at that temperature, and held fixed during the Newton
+//! iteration, so the solve stays a nonlinear diffusion problem and the Jacobian above
+//! remains exact for it.
 template <TransportSpecies Species>
 void ComputeConductionFaceCoefficients(MeshData<Real> *md, MeshData<Real> *md_out,
                                        const Real dt) {
   using TE = parthenon::TopologicalElement;
-  namespace ccbulk = cell_variables::cell_averaged::bulk;
+  namespace ccmat = cell_variables::cell_averaged::mat;
+  namespace cm = cell_variables::material_averaged;
   using temperature_t = ConductionTemperatureVar<Species>;
 
-  const auto &options = md->GetParentPointer()->packages.Get("ionization");
+  auto pm = md->GetParentPointer();
+  const auto &options = pm->packages.Get("ionization");
   const bool limit = Species == TransportSpecies::Electron &&
                      options->Param<bool>("electron_flux_limiter");
   const bool update_limiter =
       limit && options->Param<bool>("conduction_update_flux_limiter");
   const Real flux_limiter = options->Param<Real>("electron_flux_limit_fraction");
-  auto v = riot::MakePack<temperature_t, Ionization::Dcell, Ionization::Dcell_dT,
-                          Ionization::free_streaming_flux>(md);
+  auto &materials = pm->packages.Get("materials");
+  const auto &ion_eos = materials->Param<RiotEOS::EOS_Array_t>("d.d.EOS");
+  const auto &eos_from_matid =
+      materials->Param<parthenon::ParArray1D<int>>("d.EOS_from_matid");
+  const auto &nphase = materials->Param<parthenon::ParArray1D<int>>("d.nphase");
+  auto v = riot::MakePack<temperature_t, Ionization::Dcell, Ionization::Dcell_dT, cm::rho,
+                          ccmat::rho, ccmat::volume_fraction, cm::ionization_zbar>(md);
+  // flux_limiter_factor is only registered, and only viewed below, with the limiter
   auto v_out =
       riot::MakePack<Ionization::D, Ionization::Dresponse_low, Ionization::Dresponse_high,
                      Ionization::flux_limiter_factor>(md_out);
   const int nblocks = v.GetNBlocks();
-  const int ndim = md->GetParentPointer()->ndim;
+  const int ndim = pm->ndim;
 
   // Dcell and the temperature are cell-centered while D and its responses live on faces;
   // they share the cell memory layout, so one flat index addresses them all and the
@@ -86,35 +96,65 @@ void ComputeConductionFaceCoefficients(MeshData<Real> *md, MeshData<Real> *md_ou
           auto temperature = RiotLoop::make_var_view(idx_range, v, temperature_t());
           auto d_cell = RiotLoop::make_var_view(idx_range, v, Ionization::Dcell());
           auto d_cell_dt = RiotLoop::make_var_view(idx_range, v, Ionization::Dcell_dT());
-          auto q_fs =
-              RiotLoop::make_var_view(idx_range, v, Ionization::free_streaming_flux());
           auto d_face = RiotLoop::make_var_view(idx_range, v_out, te, Ionization::D());
           auto response_low =
               RiotLoop::make_var_view(idx_range, v_out, te, Ionization::Dresponse_low());
           auto response_high =
               RiotLoop::make_var_view(idx_range, v_out, te, Ionization::Dresponse_high());
+          // Fill the face coefficients, with face_factor(kji, D, grad T) the limiter
+          // factor of each face
+          auto fill = [&](const auto &face_factor) {
+            RiotLoop::inner(idx_range, [&](const auto kji) {
+              const auto [k, j, i] = idx_range.GetKJI(kji);
+              const Real d_mean = 0.5 * (d_cell(kji) + d_cell(kji - dd));
+              const Real temperature_gradient =
+                  (temperature(kji) - temperature(kji - dd)) /
+                  coords.Dxc(dim + 1, k, j, i);
+              const Real factor = face_factor(kji, d_mean, temperature_gradient);
+              d_face(kji) = factor * d_mean;
+              response_high(kji) = factor * 0.5 * d_cell_dt(kji) * temperature_gradient;
+              response_low(kji) =
+                  factor * 0.5 * d_cell_dt(kji - dd) * temperature_gradient;
+            });
+          };
+          if (!limit) {
+            fill([](const auto, const Real, const Real) { return Real(1.0); });
+            return;
+          }
           auto limiter = RiotLoop::make_var_view(idx_range, v_out, te,
                                                  Ionization::flux_limiter_factor());
-          RiotLoop::inner(idx_range, [&](const auto kji) {
-            const auto [k, j, i] = idx_range.GetKJI(kji);
-            const Real d_mean = 0.5 * (d_cell(kji) + d_cell(kji - dd));
-            const Real temperature_gradient =
-                (temperature(kji) - temperature(kji - dd)) / coords.Dxc(dim + 1, k, j, i);
-            Real factor = 1.0;
-            if (update_limiter) {
-              const Real q_face = 0.5 * dt * flux_limiter * (q_fs(kji) + q_fs(kji - dd));
-              // no free electrons: no conductive flux
-              factor =
-                  q_face > 0.0
-                      ? 1.0 / (1.0 + d_mean * std::abs(temperature_gradient) / q_face)
-                      : 0.0;
-              limiter(kji) = factor;
-            } else if (limit) {
-              factor = limiter(kji);
+          if (!update_limiter) {
+            fill([&](const auto kji, const Real, const Real) { return limiter(kji); });
+            return;
+          }
+          const int nmat = v.GetSize(b, ccmat::rho());
+          std::array<int, MAX_MATERIALS> eos_map;
+          RiotEOS::FillEosMap<ccmat::rho>(v, b, nmat, eos_from_matid, nphase, eos_map);
+          // free-streaming electron heat flux of a cell
+          auto free_streaming_flux = [&](const auto kji) {
+            Real ne = 0.0;
+            for (int m = 0; m < nmat; ++m) {
+              auto rhom = RiotLoop::make_var_view(idx_range, v, cm::rho(m));
+              auto fvm = RiotLoop::make_var_view(idx_range, v, ccmat::volume_fraction(m));
+              auto zbar_m = RiotLoop::make_var_view(idx_range, v, cm::ionization_zbar(m));
+              const Real mi =
+                  CouplingModelConstants::amu * ion_eos(eos_map[m]).MeanAtomicMass();
+              ne += fvm(kji) * rhom(kji) / mi * zbar_m(kji);
             }
-            d_face(kji) = factor * d_mean;
-            response_high(kji) = factor * 0.5 * d_cell_dt(kji) * temperature_gradient;
-            response_low(kji) = factor * 0.5 * d_cell_dt(kji - dd) * temperature_gradient;
+            const Real kT = CouplingModelConstants::kberg * temperature(kji);
+            return ne * kT * std::sqrt(kT / CouplingModelConstants::me);
+          };
+          fill([&](const auto kji, const Real d_mean, const Real temperature_gradient) {
+            const Real q_face =
+                0.5 * dt * flux_limiter *
+                (free_streaming_flux(kji) + free_streaming_flux(kji - dd));
+            // no free electrons: no conductive flux
+            const Real factor =
+                q_face > 0.0
+                    ? 1.0 / (1.0 + d_mean * std::abs(temperature_gradient) / q_face)
+                    : 0.0;
+            limiter(kji) = factor;
+            return factor;
           });
         });
   }
@@ -142,10 +182,8 @@ enum class Mixing { Arithmetic, Harmonic, ElectronDensity };
 //  * Dcell_dT, the one-sided temperature derivative of Dcell;
 //  * diag_loc = sum_m f_m rho_m c_v,m, the local heat capacity of the species: the
 //    one-sided slope of its EOS energy, or the EOS heat capacity if that is not positive;
-//  * the face coefficients D and Dresponse_{low,high}
-//  (ComputeConductionFaceCoefficients);
-//  * for the electron flux limiter, the free-streaming flux when the limiter factor is
-//    evaluated.
+//  * the face coefficients D and Dresponse_{low,high}, with the electron flux limiter
+//    if enabled (ComputeConductionFaceCoefficients).
 // linearize = false (electrons, explicit timestep control) gives only Dcell, the
 // ionization state, and the EOS electron heat capacity in diag_loc.
 template <TransportSpecies Species>
@@ -183,9 +221,6 @@ TaskStatus ConductionCoefficients(MeshData<Real> *md, MeshData<Real> *md_out,
   const Real zbar_floor = options->Param<Real>("zbar_floor");
   const Real ion_number_density_floor = options->Param<Real>("ion_number_density_floor");
   const bool fully_ionized = options->Param<bool>("fully_ionized");
-  const bool update_limiter = electron && linearize &&
-                              options->Param<bool>("electron_flux_limiter") &&
-                              options->Param<bool>("conduction_update_flux_limiter");
 
   auto &materials = pm->packages.Get("materials");
   const auto &ion_eos = materials->Param<RiotEOS::EOS_Array_t>("d.d.EOS");
@@ -198,8 +233,7 @@ TaskStatus ConductionCoefficients(MeshData<Real> *md, MeshData<Real> *md_out,
       cm::lT_cache, cm::lr_cache, cm::rho, ccmat::rho, ccbulk::electron_temperature,
       ccbulk::temperature, Ionization::ion_conduction_temperature, cm::ionization_zbar,
       ccmat::volume_fraction, ccbulk::electron_number_density, Ionization::Dcell,
-      Ionization::Dcell_dT, Ionization::conduction_temperature_star,
-      Ionization::free_streaming_flux>(md);
+      Ionization::Dcell_dT, Ionization::conduction_temperature_star>(md);
   auto v_diag = riot::MakePack<Ionization::diag_loc>(md_out);
   const int nblocks = v.GetNBlocks();
 
@@ -236,7 +270,9 @@ TaskStatus ConductionCoefficients(MeshData<Real> *md, MeshData<Real> *md_out,
             const Real ni = rhom(kji) / mi;
             const Real T = temperature(kji);
             Real zbar = znuc_m;
-            if constexpr (electron) {
+            // A plain if (on a constant): CUDA does not allow an extended lambda to
+            // capture a variable (fully_ionized) first inside an if constexpr.
+            if (electron) {
               ComputeIonizationState(mu_m, znuc_m, rhom(kji), T, zbar, fully_ionized);
               zbar_m(kji) = zbar;
             } else {
@@ -273,7 +309,7 @@ TaskStatus ConductionCoefficients(MeshData<Real> *md, MeshData<Real> *md_out,
 
             // Second point of the one-sided temperature differences
             Real tB, zB;
-            if constexpr (electron) {
+            if (electron) {
               OneSidedDifferencePoint(mu_m, znuc_m, rhom(kji), T, tstar(kji), zbar,
                                       fully_ionized, tB, zB);
             } else {
@@ -354,27 +390,6 @@ TaskStatus ConductionCoefficients(MeshData<Real> *md, MeshData<Real> *md_out,
             diag(kji) = heat_capacity;
           });
         }
-
-        // Free-streaming electron heat flux n_e k T_e (k T_e / m_e)^(1/2) for the flux
-        // limiter, with n_e from the ionization state at this temperature (needed only
-        // when the limiter factor is evaluated, at the start-of-step temperature)
-        if (update_limiter) {
-          auto q_fs =
-              RiotLoop::make_var_view(idx_range, v, Ionization::free_streaming_flux());
-          RiotLoop::inner(idx_range, [&](const auto kji) {
-            Real ne = 0.0;
-            for (int m = 0; m < nmat; ++m) {
-              auto rhom = RiotLoop::make_var_view(idx_range, v, cm::rho(m));
-              auto fvm = RiotLoop::make_var_view(idx_range, v, ccmat::volume_fraction(m));
-              auto zbar_m = RiotLoop::make_var_view(idx_range, v, cm::ionization_zbar(m));
-              const Real mi =
-                  CouplingModelConstants::amu * ion_eos(eos_map[m]).MeanAtomicMass();
-              ne += fvm(kji) * rhom(kji) / mi * zbar_m(kji);
-            }
-            const Real kT = CouplingModelConstants::kberg * tele(kji);
-            q_fs(kji) = ne * kT * std::sqrt(kT / CouplingModelConstants::me);
-          });
-        }
       });
 
   if (linearize) ComputeConductionFaceCoefficients<Species>(md, md_out, dt);
@@ -412,17 +427,17 @@ TaskStatus CalculateIonThermalDiffusionCoefficient(MeshData<Real> *md,
 
 //----------------------------------------------------------------------------------------
 //! \fn  TaskStatus Ionization::SaveConductionNewtonState
-//! \brief Save the beginning-of-step state and initialize the Newton iterate.
+//! \brief Save the beginning-of-step temperature T* and initialize the Newton iterate.
+//!
+//! The beginning-of-step energy E* needs no copy: the energies in the state are not
+//! touched until the solve has converged (ReplaceEnergyFromConductionFlux), so they are
+//! E* throughout the solve.
 template <TransportSpecies Species>
 TaskStatus SaveConductionNewtonState(MeshData<Real> *md_base, MeshData<Real> *md) {
   using TE = parthenon::TopologicalElement;
-  namespace ccbulk = cell_variables::cell_averaged::bulk;
 
-  auto state =
-      riot::MakePack<ConductionTemperatureVar<Species>, ccbulk::electron_internal_energy,
-                     ccbulk::internal_energy>(md_base);
-  auto newton = riot::MakePack<Ionization::conduction_energy_star,
-                               Ionization::conduction_temperature_star,
+  auto state = riot::MakePack<ConductionTemperatureVar<Species>>(md_base);
+  auto newton = riot::MakePack<Ionization::conduction_temperature_star,
                                Ionization::conduction_temperature_iterate>(md);
 
   using lt = RiotUtils::LoopType<>;
@@ -430,18 +445,16 @@ TaskStatus SaveConductionNewtonState(MeshData<Real> *md_base, MeshData<Real> *md
       lt::GetIndexSpace(IndexDomain::entire, 0, newton.GetNBlocks(), md, TE::CC);
   RiotLoop::outer(
       idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
-        auto pv = RiotLoop::make_pack_view(idx_range, state);
-        auto energy_star = RiotLoop::make_var_view(idx_range, newton,
-                                                   Ionization::conduction_energy_star());
+        auto temperature_view = RiotLoop::make_var_view(
+            idx_range, state, ConductionTemperatureVar<Species>());
         auto temperature_star = RiotLoop::make_var_view(
             idx_range, newton, Ionization::conduction_temperature_star());
         auto temperature_iterate = RiotLoop::make_var_view(
             idx_range, newton, Ionization::conduction_temperature_iterate());
         RiotLoop::inner(idx_range, [&](const auto kji) {
-          const Real temperature = pv(ConductionTemperatureVar<Species>(), kji);
+          const Real temperature = temperature_view(kji);
           temperature_star(kji) = temperature;
           temperature_iterate(kji) = temperature;
-          energy_star(kji) = ConductionEnergy<Species>(pv, kji);
         });
       });
 
@@ -536,14 +549,13 @@ template TaskStatus ApplyConductionNewtonTemperature<TransportSpecies::Ion>(
 
 //----------------------------------------------------------------------------------------
 //! \fn  TaskStatus Ionization::ReplaceEnergyFromConductionFlux
-//! \brief Conservatively replace the Newton energy iterate by E* - div(F).
+//! \brief Conservatively replace the conducting species' energy E* by E* - div(F).
 template <TransportSpecies Species>
 TaskStatus ReplaceEnergyFromConductionFlux(MeshData<Real> *md_base, MeshData<Real> *md,
                                            MeshData<Real> *md_flux_divergence) {
   using TE = parthenon::TopologicalElement;
   namespace ccbulk = cell_variables::cell_averaged::bulk;
   auto flux_divergence = riot::MakePack<Ionization::delta>(md_flux_divergence);
-  auto newton = riot::MakePack<Ionization::conduction_energy_star>(md);
   auto state = riot::MakePack<ccbulk::total_material_energy, ccbulk::internal_energy,
                               ccbulk::electron_internal_energy>(md_base);
   using lt = RiotUtils::LoopType<>;
@@ -551,8 +563,7 @@ TaskStatus ReplaceEnergyFromConductionFlux(MeshData<Real> *md_base, MeshData<Rea
       IndexDomain::interior, 0, flux_divergence.GetNBlocks(), md_flux_divergence, TE::CC);
   RiotLoop::outer(
       idx_space, KOKKOS_LAMBDA(const lt::idx_range_t &idx_range, const int b) {
-        auto energy_star = RiotLoop::make_var_view(idx_range, newton,
-                                                   Ionization::conduction_energy_star());
+        auto pv = RiotLoop::make_pack_view(idx_range, state);
         auto divergence =
             RiotLoop::make_var_view(idx_range, flux_divergence, Ionization::delta());
         auto electron_energy =
@@ -562,7 +573,7 @@ TaskStatus ReplaceEnergyFromConductionFlux(MeshData<Real> *md_base, MeshData<Rea
         auto internal_energy =
             RiotLoop::make_var_view(idx_range, state, ccbulk::internal_energy());
         RiotLoop::inner(idx_range, [&](const auto kji) {
-          const Real old_energy = energy_star(kji);
+          const Real old_energy = ConductionEnergy<Species>(pv, kji);
           const Real new_energy = old_energy - divergence(kji);
           // The conserved energies are untouched during the solve, so the update is the
           // change in the conducting species' energy. The bulk internal energy, from
@@ -612,12 +623,13 @@ TaskStatus AddConductionEnergyResidual(MeshData<Real> *md_base, MeshData<Real> *
   const auto &eos_from_matid =
       materials->Param<parthenon::ParArray1D<int>>("d.EOS_from_matid");
   const auto &nphase = materials->Param<parthenon::ParArray1D<int>>("d.nphase");
+  // E* is the species energy in the state, which is not touched during the solve
   auto state = riot::MakePack<cm::lT_cache, cm::lr_cache, cm::rho, ccmat::rho,
                               ccmat::volume_fraction, ConductionTemperatureVar<Species>,
-                              cm::ionization_zbar>(md_base);
+                              cm::ionization_zbar, ccbulk::electron_internal_energy,
+                              ccbulk::internal_energy>(md_base);
   auto nonlinear =
-      riot::MakePack<Ionization::conduction_energy_star,
-                     Ionization::conduction_nonlinear_residual, Ionization::diag_loc>(md);
+      riot::MakePack<Ionization::conduction_nonlinear_residual, Ionization::diag_loc>(md);
   auto rhs = riot::MakePack<Ionization::delta>(md_rhs);
   using lt = RiotUtils::LoopType<>;
   auto idx_space =
@@ -630,8 +642,7 @@ TaskStatus AddConductionEnergyResidual(MeshData<Real> *md_base, MeshData<Real> *
         auto temperature_view = RiotLoop::make_var_view(
             idx_range, state, ConductionTemperatureVar<Species>());
         auto rhs_view = RiotLoop::make_var_view(idx_range, rhs, Ionization::delta());
-        auto energy_star = RiotLoop::make_var_view(idx_range, nonlinear,
-                                                   Ionization::conduction_energy_star());
+        auto pv = RiotLoop::make_pack_view(idx_range, state);
         auto heat_capacity =
             RiotLoop::make_var_view(idx_range, nonlinear, Ionization::diag_loc());
         auto normalized_residual = RiotLoop::make_var_view(
@@ -655,10 +666,11 @@ TaskStatus AddConductionEnergyResidual(MeshData<Real> *md_base, MeshData<Real> *
             energy += volume_fraction * rho *
                       eos.InternalEnergyFromDensityTemperature(rho, temperature, lambda);
           }
-          const Real residual = rhs_view(kji) + energy - energy_star(kji);
+          const Real energy_star = ConductionEnergy<Species>(pv, kji);
+          const Real residual = rhs_view(kji) + energy - energy_star;
           rhs_view(kji) = residual;
           const Real scale =
-              std::max({std::abs(energy), std::abs(energy_star(kji)),
+              std::max({std::abs(energy), std::abs(energy_star),
                         std::abs(heat_capacity(kji) * temperature), Real(1.e-100)});
           normalized_residual(kji) = residual / scale;
         });

@@ -344,7 +344,6 @@ VARIABLE_FACE(rmg, DeltaX, false);
 namespace Ionization {
 VARIABLE_FACE(ion, D, false);
 VARIABLE_FACE(ion, flux_limiter_factor, false);
-VARIABLE_SCALAR(ion, free_streaming_flux, false);
 VARIABLE_SCALAR(ion, Dcell, false);
 VARIABLE_SCALAR(ion, Dcell_dT, false);
 VARIABLE_FACE(ion, Dresponse_low, false);
@@ -353,7 +352,6 @@ VARIABLE_SCALAR(ion, diag_loc, false);
 VARIABLE_SCALAR(ion, delta, false);
 
 VARIABLE_SCALAR(ion, temp_tstep_criterion, false);
-VARIABLE_SCALAR(ion, conduction_energy_star, false);
 VARIABLE_SCALAR(ion, conduction_temperature_star, false);
 VARIABLE_SCALAR(ion, ion_conduction_temperature, false);
 VARIABLE_SCALAR(ion, conduction_temperature_iterate, false);
