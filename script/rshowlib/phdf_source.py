@@ -10,12 +10,15 @@
 # license in this material to reproduce, prepare derivative works, distribute copies to
 # the public, perform publicly and display publicly, and to permit others to do so.
 # ========================================================================================
+# This file was made with the assistance of generative AI.
 
 """PHDF discovery and field selection without GUI dependencies."""
 
+from collections import OrderedDict
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+import time
 from typing import Protocol
 
 import numpy as np
@@ -35,7 +38,8 @@ from .models import (
     SliceSpec,
     VariableInfo,
 )
-from .ranges import coordinate_edges
+from .chunks import read_cells
+from .ranges import block_edges, edge_bounds
 
 SLICE_AXES = {
     SlicePlane.XY: (0, 1, 2),
@@ -43,7 +47,12 @@ SLICE_AXES = {
     SlicePlane.YZ: (1, 2, 0),
 }
 AXIS_NAMES = ("x", "y", "z")
-BLOCK_CACHE_SIZE = 8
+# Selected fields kept per open dump, so redrawing never goes back to disk.
+BLOCK_CACHE_BYTES = 512 * 1024 * 1024
+# How long a dump's list of neighboring dumps is trusted before the directory is
+# checked again. Every redraw asks for it many times, and each check is a round trip
+# to the file server on a network filesystem.
+NEIGHBOR_REFRESH_SECONDS = 1.0
 
 
 @dataclass(frozen=True)
@@ -88,8 +97,18 @@ _SERIES_CACHE: dict[tuple[Path, str], tuple[int, tuple[Path, ...]]] = {}
 _SERIES_CACHE_LIMIT = 32
 
 
+def _frame_order(path: Path):
+    """Sort key putting numbered frames in numeric order, then ``final`` and ``now``.
+
+    Frame numbers are zero-padded to five digits, so past 99999 plain name order
+    would interleave them.
+    """
+    frame = path.stem.rpartition(".")[2]
+    return (0, int(frame), path.name) if frame.isdigit() else (1, 0, path.name)
+
+
 def neighboring_dumps(path: Path) -> tuple[Path, ...]:
-    """Discover sorted PHDF frames belonging to the same output series.
+    """Discover the ordered PHDF frames belonging to the same output series.
 
     Listing a directory is the expensive part, and playback asks for it once per
     frame (and many times per frame through ``DumpDataset.info``). The result is
@@ -97,7 +116,11 @@ def neighboring_dumps(path: Path) -> tuple[Path, ...]:
     ``stat`` of the directory, whose modification time changes whenever a frame
     is added or removed, so live output series are still picked up.
     """
-    resolved = Path(path).expanduser().resolve()
+    return _series_of(Path(path).expanduser().resolve())
+
+
+def _series_of(resolved: Path) -> tuple[Path, ...]:
+    """:func:`neighboring_dumps` for a path that is already resolved."""
     key = phdf_series_key(resolved)
     if key is None:
         return (resolved,)
@@ -116,7 +139,7 @@ def neighboring_dumps(path: Path) -> tuple[Path, ...]:
         for candidate in directory.glob("*.phdf")
         if phdf_series_key(candidate) == key
     )
-    result = tuple(sorted(candidates))
+    result = tuple(sorted(candidates, key=_frame_order))
     if len(_SERIES_CACHE) >= _SERIES_CACHE_LIMIT:
         _SERIES_CACHE.pop(next(iter(_SERIES_CACHE)))
     _SERIES_CACHE[(directory, key)] = (stamp, result)
@@ -188,8 +211,13 @@ class DumpDataset:
                 )
             self._dimension = self._infer_dimension()
             self._variables = tuple(self._make_variable_info(name) for name in names)
-            self._block_cache = {}
+            self._by_name = {info.name: info for info in self._variables}
+            self._block_cache = OrderedDict()
+            self._block_cache_bytes = 0
             self._edge_cache = {}
+            self._bounds_cache = {}
+            self._info = None
+            self._info_checked = 0.0
         except (PhdfDependencyError, NoPlottableVariablesError):
             self.close()
             raise
@@ -222,23 +250,25 @@ class DumpDataset:
 
     @property
     def info(self) -> DumpInfo:
-        neighbors = neighboring_dumps(self.path)
-        cached = getattr(self, "_info", None)
-        if cached is not None and cached.neighboring_dumps == neighbors:
-            return cached
-        time = getattr(self._reader, "Time", None)
-        try:
-            time = None if time is None else float(time)
-        except (TypeError, ValueError):
-            time = None
-        self._info = DumpInfo(
-            self.path,
-            neighbors,
-            self._variables,
-            self._dimension,
-            time,
-        )
+        now = time.monotonic()
+        if (
+            self._info is not None
+            and now - self._info_checked < NEIGHBOR_REFRESH_SECONDS
+        ):
+            return self._info
+        self._info_checked = now
+        neighbors = _series_of(self.path)
+        if self._info is None or self._info.neighboring_dumps != neighbors:
+            self._info = DumpInfo(
+                self.path, neighbors, self._variables, self._dimension, self._time()
+            )
         return self._info
+
+    def _time(self) -> float | None:
+        try:
+            return float(self._reader.Time)
+        except (AttributeError, TypeError, ValueError):
+            return None
 
     @property
     def x_coordinates(self) -> np.ndarray:
@@ -265,11 +295,20 @@ class DumpDataset:
             ) from exc
 
     def coordinate_edges(self, axis: int) -> np.ndarray:
+        """Cell faces of every block along ``axis``, shape ``(blocks, cells + 1)``.
+
+        The faces stored in the dump are used when the reader provides them. Only
+        they are right on curvilinear meshes, where the cell coordinates are volume
+        centroids and the midpoints between them are not the faces.
+        """
         if axis not in self._edge_cache:
-            coordinates = self.coordinates(axis)
-            self._edge_cache[axis] = np.stack(
-                [coordinate_edges(block) for block in coordinates]
-            )
+            centers = self.coordinates(axis)
+            faces = getattr(self._reader, AXIS_NAMES[axis] + "f", None)
+            if faces is not None:
+                faces = np.asarray(faces, dtype=float)
+                if faces.shape != (centers.shape[0], centers.shape[-1] + 1):
+                    faces = None
+            self._edge_cache[axis] = block_edges(centers) if faces is None else faces
         return self._edge_cache[axis]
 
     @staticmethod
@@ -281,19 +320,15 @@ class DumpDataset:
         return horizontal, vertical, normal
 
     def slice_bounds(self, plane: SlicePlane) -> tuple[float, float, float]:
-        normal = SLICE_AXES[plane][2]
-        edges = self.coordinate_edges(normal)
-        low = float(np.nanmin(edges))
-        high = float(np.nanmax(edges))
-        differences = np.abs(np.diff(edges, axis=-1)).ravel()
-        differences = differences[np.isfinite(differences) & (differences > 0)]
-        step = float(differences.min()) if differences.size else max(high - low, 1.0)
-        return low, high, step
+        axis = SLICE_AXES[plane][2]
+        if axis not in self._bounds_cache:
+            self._bounds_cache[axis] = edge_bounds(self.coordinate_edges(axis))
+        return self._bounds_cache[axis]
 
     def variable_info(self, name: str) -> VariableInfo:
         try:
-            return next(info for info in self._variables if info.name == name)
-        except StopIteration as exc:
+            return self._by_name[name]
+        except KeyError as exc:
             raise UnknownVariableError(
                 f"Variable '{name}' is absent from {self.path.name}"
             ) from exc
@@ -313,30 +348,25 @@ class DumpDataset:
                     f"Selector {axis} for {selection.variable} is {index}; valid range is 0..{size - 1}"
                 )
         if selection in self._block_cache:
+            self._block_cache.move_to_end(selection)
             return self._block_cache[selection]
         try:
             field = self._field_source(selection.variable)
             if self._dimension is PlotDimension.THREE_D:
                 spec = self._resolved_slice(selection.slice_spec)
                 normal = SLICE_AXES[spec.plane][2]
-                blocks = []
+                cuts = []
                 for block, cell in self._slice_selection(spec):
                     plane = [slice(None)] * 3
                     plane[2 - normal] = cell
-                    array = np.asarray(
-                        field[(block,) + selection.indices + tuple(plane)]
-                    )
-                    if spec.swap_axes:
-                        array = array.T
-                    blocks.append(array)
-                blocks = tuple(blocks)
+                    cuts.append((block, tuple(plane)))
+                blocks = read_cells(field, cuts, selection.indices)
+                if spec.swap_axes:
+                    blocks = tuple(block.T for block in blocks)
             else:
-                field = np.asarray(field)
                 spatial = (slice(None),) * self._dimension.value
-                blocks = tuple(
-                    np.asarray(field[(block,) + selection.indices + spatial])
-                    for block in range(field.shape[0])
-                )
+                cuts = [(block, spatial) for block in range(info.shape[0])]
+                blocks = read_cells(field, cuts, selection.indices)
         except InvalidSelectionError:
             raise
         except Exception as exc:
@@ -348,9 +378,13 @@ class DumpDataset:
             raise InvalidSelectionError(
                 f"Selected data for {selection.variable} is not {expected_dimension}-D"
             )
-        if len(self._block_cache) >= BLOCK_CACHE_SIZE:
-            self._block_cache.pop(next(iter(self._block_cache)))
         self._block_cache[selection] = blocks
+        self._block_cache_bytes += sum(block.nbytes for block in blocks)
+        while (
+            self._block_cache_bytes > BLOCK_CACHE_BYTES and len(self._block_cache) > 1
+        ):
+            _selection, dropped = self._block_cache.popitem(last=False)
+            self._block_cache_bytes -= sum(block.nbytes for block in dropped)
         return blocks
 
     def plane_edges(
@@ -424,19 +458,18 @@ class DumpDataset:
         return tuple(selection)
 
     def _field_source(self, variable: str):
-        if self._dimension is PlotDimension.THREE_D and not getattr(
-            self._reader, "IncludesGhost", 0
+        """The stored field when it can be indexed directly, else its full array."""
+        node = self._reader.fid[variable]
+        # Every plottable field is cell centered, so the file holds exactly the array
+        # ``Get`` returns; reading it directly loads only the selected component.
+        if hasattr(node, "__getitem__") and (
+            getattr(self._reader, "OutputFormatVersion", 3) >= 3
         ):
-            node = self._reader.fid[variable]
-            topology = getattr(node, "attrs", {}).get("TopologicalLocation", "Cell")
-            if isinstance(topology, bytes):
-                topology = topology.decode()
-            if str(topology) == "Cell" and len(node.shape) >= 4:
-                return node
+            return node
         field = self._reader.Get(variable, flatten=False)
         if field is None:
             raise InvalidSelectionError(f"Could not read '{variable}'")
-        return field
+        return np.asarray(field)
 
     def close(self) -> None:
         reader, self._reader = self._reader, None

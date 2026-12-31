@@ -20,6 +20,12 @@ from unittest.mock import patch
 from test_rshow_lineout_reflection import Fake2D, SELECTION
 
 
+def toggle(frame, text, row):
+    """Click the check box labeled ``text`` in a row of a list."""
+    boxes = [child for child in frame.winfo_children() if child.cget("text") == text]
+    boxes[row].invoke()
+
+
 class TkPanelsTest(unittest.TestCase):
     def setUp(self):
         try:
@@ -33,12 +39,11 @@ class TkPanelsTest(unittest.TestCase):
             self.app.withdraw()
         except (ImportError, tkinter.TclError) as exc:
             self.skipTest("Tk is unavailable: {}".format(exc))
-        viewer = self.app.viewer
+        viewer = self.app._viewer
         viewer.session._dataset = Fake2D()
         viewer.session._dataset.close = lambda: None
         viewer._primary = SELECTION
-        self.app.variable_combo["values"] = ["f"]
-        self.app._display_open_dump(viewer.session._dataset.info)
+        self.app._refresh_after_open()
 
     def tearDown(self):
         self.app.destroy()
@@ -48,7 +53,7 @@ class TkPanelsTest(unittest.TestCase):
         self.app._panels.append(
             self.app._panels[0].__class__(SELECTION, self.app._panels[0].settings)
         )
-        self.app._refresh_panel_list()
+        self.app._refresh_panels()
 
     def test_settings_follow_the_selected_panel(self):
         app = self.app
@@ -56,13 +61,13 @@ class TkPanelsTest(unittest.TestCase):
         self.add_panel()
         app.cmap_var.set("plasma")
         app.log_var.set(True)
-        app.plot()
+        app._panel_edited()
         app._select_panel(1)
         self.assertEqual(app.cmap_var.get(), initial)
         self.assertFalse(app.log_var.get())
         app.cmap_var.set("gray")
-        app.plot()
-        request = app.viewer.plot_request()
+        app._panel_edited()
+        request = app._viewer.plot_request()
         self.assertEqual(
             [panel.settings.colormap for panel in request.panels], ["plasma", "gray"]
         )
@@ -76,10 +81,10 @@ class TkPanelsTest(unittest.TestCase):
         self.add_panel()
         app.apply_all_var.set(True)
         app.mesh_var.set(True)
-        app.plot()
+        app._panel_edited()
         app.cmap_var.set("gray")
         app.apply_all_var.set(False)
-        app.plot()
+        app._panel_edited()
         settings = [panel.settings for panel in app._panels]
         self.assertTrue(all(item.show_block_outlines for item in settings))
         self.assertEqual(settings[1].colormap, initial)
@@ -87,14 +92,13 @@ class TkPanelsTest(unittest.TestCase):
     def test_hide_and_lineout_are_per_panel(self):
         app = self.app
         self.add_panel()
-        app._hidden_vars[1].set(True)
-        app._hidden_toggled(1)
-        self.assertTrue(app.viewer.plot_request().panels[1].settings.hidden)
+        toggle(app.panel_rows_frame, "Hide", 1)
+        self.assertTrue(app._viewer.plot_request().panels[1].settings.hidden)
         self.assertEqual(len(app.figure.axes), 1)
         app._select_panel(1)
         app.lineout_mode_var.set(True)
-        app._lineout_mode_toggled()
-        panels = app.viewer.plot_request().panels
+        app._panel_edited()
+        panels = app._viewer.plot_request().panels
         self.assertFalse(panels[0].settings.as_lineout)
         self.assertTrue(panels[1].settings.as_lineout)
 
@@ -114,21 +118,21 @@ class TkPanelsTest(unittest.TestCase):
         app = self.app
         self.add_panel()
         app.show_vars["show_colorbar"].set(False)
-        app.plot()
-        panels = app.viewer.plot_request().panels
+        app._panel_edited()
+        panels = app._viewer.plot_request().panels
         self.assertFalse(panels[0].settings.show_colorbar)
         self.assertTrue(panels[1].settings.show_colorbar)
         app.show_vars["show_ticks"].set(False)
         app.apply_all_var.set(True)
-        app.plot()
+        app._panel_edited()
         self.assertFalse(any(p.settings.show_ticks for p in app._panels[:1]))
 
     def test_remove_keeps_at_least_one_panel(self):
         app = self.app
-        app.remove_line_panel()
+        app._remove_panel()
         self.assertEqual(len(app._panels), 1)
         self.add_panel()
-        app.remove_line_panel()
+        app._remove_panel()
         self.assertEqual(len(app._panels), 1)
 
 
@@ -155,9 +159,8 @@ class TkDatasetsTest(unittest.TestCase):
         def reader(path):
             return FakeReader(self.times[path], self.times[path], ("rho",), 1)
 
-        self.app.viewer.close()
-        self.app.viewer = RshowViewer(reader, lambda path: self.times[path])
-        self.app.session = self.app.viewer.session
+        self.app._viewer.close()
+        self.app._viewer = RshowViewer(reader, lambda path: self.times[path])
 
     def tearDown(self):
         self.app.destroy()
@@ -175,21 +178,21 @@ class TkDatasetsTest(unittest.TestCase):
         return paths
 
     def labels(self):
-        return [entry.label for entry in self.app.viewer.datasets]
+        return [entry.label for entry in self.app._viewer.datasets]
 
     def test_a_dataset_can_be_renamed(self):
         first = self.series("one", "run.out0", (0.0, 1.0))
         second = self.series("two", "run.out0", (0.0, 1.0))
-        self.app._add_dataset(first[0])
-        self.app._add_dataset(second[0])
+        self.app.add_dataset(first[0])
+        self.app.add_dataset(second[0])
         with patch("rshowlib.tk_app.simpledialog.askstring", return_value="baseline"):
-            self.app._rename_dataset(1)
+            self.app._ask_dataset_name(1)
         self.assertEqual(self.labels(), ["one/run.out0", "baseline"])
         with patch("rshowlib.tk_app.simpledialog.askstring", return_value=""):
-            self.app._rename_dataset(1)
+            self.app._ask_dataset_name(1)
         self.assertEqual(self.labels(), ["one/run.out0", "two/run.out0"])
         with patch("rshowlib.tk_app.simpledialog.askstring", return_value=None):
-            self.app._rename_dataset(0)  # cancelled
+            self.app._ask_dataset_name(0)  # cancelled
         self.assertEqual(self.labels()[0], "one/run.out0")
 
     def test_rows_use_the_shortest_unambiguous_names(self):
@@ -197,11 +200,11 @@ class TkDatasetsTest(unittest.TestCase):
         second = self.series("runB", "t.out1", (0.0, 1.0, 2.0))
         other = self.series("runA", "u.out2", (0.0, 1.0, 2.0))
         app = self.app
-        app.load_dump(first[0])
+        app._open_dump(first[0])
         self.assertEqual(self.labels(), ["t.out1"])
-        app._add_dataset(second[0])
+        app.add_dataset(second[0])
         self.assertEqual(self.labels(), ["runA/t.out1", "runB/t.out1"])
-        app._add_dataset(other[0])
+        app.add_dataset(other[0])
         self.assertEqual(self.labels(), ["runA/t.out1", "runB/t.out1", "u.out2"])
         texts = [
             child.cget("text")
@@ -215,71 +218,69 @@ class TkDatasetsTest(unittest.TestCase):
         first = self.series("a", "t.out1", (0.0, 1.0))
         second = self.series("b", "t.out1", (0.0, 1.0))
         app = self.app
-        app.load_dump(first[0])
-        app._add_dataset(second[0])
-        app._dataset_hidden_vars[1].set(True)
-        app._dataset_hidden_toggled(1)
-        self.assertTrue(app.viewer.datasets[1].hidden)
-        self.assertEqual(len(app.viewer.visible_datasets()), 1)
-        app._dataset_hidden_vars[0].set(True)
-        app._dataset_hidden_toggled(0)  # everything hidden must not crash
-        self.assertEqual(app.viewer.visible_datasets(), ())
-        app._dataset_linked_vars[1].set(False)
-        app._dataset_linked_toggled(1)
-        self.assertFalse(app.viewer.datasets[1].linked)
+        app._open_dump(first[0])
+        app.add_dataset(second[0])
+        toggle(app.dataset_rows_frame, "Hide", 1)
+        self.assertTrue(app._viewer.datasets[1].hidden)
+        self.assertEqual(len(app._viewer.visible_datasets()), 1)
+        toggle(app.dataset_rows_frame, "Hide", 0)  # everything hidden must not crash
+        self.assertEqual(app._viewer.visible_datasets(), ())
+        toggle(app.dataset_rows_frame, "Link", 1)
+        self.assertFalse(app._viewer.datasets[1].linked)
 
     def test_stepping_the_active_dataset_moves_linked_ones_only(self):
         first = self.series("a", "t.out1", (0.0, 1.0, 2.0))
         second = self.series("b", "t.out1", (0.0, 1.0, 2.0))
         third = self.series("c", "t.out1", (0.0, 1.0, 2.0))
         app = self.app
-        app.load_dump(first[0])
-        app._add_dataset(second[0])
-        app._add_dataset(third[0])
-        app._dataset_linked_vars[2].set(False)
-        app._dataset_linked_toggled(2)
-        app.step_dump(1)
-        paths = [entry.path for entry in app.viewer.datasets]
+        app._open_dump(first[0])
+        app.add_dataset(second[0])
+        app.add_dataset(third[0])
+        toggle(app.dataset_rows_frame, "Link", 2)
+        app._select_dataset(0)
+        app._step_dump(1)
+        paths = [entry.path for entry in app._viewer.datasets]
         self.assertEqual(paths, [first[1], second[1], third[0]])
         # make the unlinked series the active one: it moves alone
         app._select_dataset(2)
         self.assertEqual(list(app.dump_combo["values"]), [p.name for p in third])
-        app.step_dump(1)
-        paths = [entry.path for entry in app.viewer.datasets]
+        app._step_dump(1)
+        paths = [entry.path for entry in app._viewer.datasets]
         self.assertEqual(paths, [first[1], second[1], third[1]])
         # choosing a dump in the combo acts on the active dataset too
-        app.dump_var.set(third[2].name)
-        app._dump_selected()
-        self.assertEqual(app.viewer.datasets[2].path, third[2])
-        self.assertEqual(app.viewer.datasets[0].path, first[1])
+        app.dump_combo.current(2)
+        app.dump_combo.event_generate("<<ComboboxSelected>>")
+        self.assertEqual(app._viewer.datasets[2].path, third[2])
+        self.assertEqual(app._viewer.datasets[0].path, first[1])
 
     def test_close_promotes_and_closing_everything_is_safe(self):
         first = self.series("a", "t.out1", (0.0, 1.0))
         second = self.series("b", "t.out1", (0.0, 1.0))
         app = self.app
-        app.load_dump(first[0])
-        app._add_dataset(second[0])
-        app.close_dataset()  # the active (first) one
-        self.assertEqual([e.path for e in app.viewer.datasets], [second[0]])
-        self.assertEqual(app.dump_path, second[0])
-        app.close_dataset()
-        self.assertEqual(app.viewer.datasets, ())
-        self.assertIsNone(app.dump_path)
+        app._open_dump(first[0])
+        app.add_dataset(second[0])
+        app._select_dataset(0)
+        app._close_dataset()
+        self.assertEqual([e.path for e in app._viewer.datasets], [second[0]])
+        self.assertEqual(app.current_path, second[0])
+        app._close_dataset()
+        self.assertEqual(app._viewer.datasets, ())
+        self.assertIsNone(app.current_path)
         self.assertEqual(len(app.figure.axes), 0)
-        app.close_dataset()  # nothing left: still fine
+        app._close_dataset()  # nothing left: still fine
 
     def test_match_mode_follows_time_or_index(self):
         first = self.series("a", "t.out1", (0.0, 10.0, 20.0))
         second = self.series("b", "t.out1", (0.0, 18.0))
         app = self.app
-        app.load_dump(first[1])
-        app._add_dataset(second[0])
-        self.assertEqual(app.viewer.datasets[1].path, second[1])  # nearest in time
+        app.add_dataset(first[1])
+        app.add_dataset(second[0])
+        self.assertEqual(app._viewer.datasets[1].path, second[1])  # nearest in time
         app.match_mode_var.set("Match by output index")
         app._match_mode_changed()
-        app.load_dump(first[0])
-        self.assertEqual(app.viewer.datasets[1].path, second[0])
-        self.assertEqual(app.viewer.match_mode.value, "index")
+        app._open_dump(first[0])
+        self.assertEqual(app._viewer.datasets[1].path, second[0])
+        self.assertEqual(app._viewer.match_mode.value, "index")
 
 
 if __name__ == "__main__":

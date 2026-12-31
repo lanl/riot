@@ -19,7 +19,7 @@ import unittest
 
 import numpy as np
 
-from rshowlib import PlotDimension, RshowViewer
+from rshowlib import LineoutSpec, PanelSettings, PlotDimension, RshowViewer
 from rshowlib.errors import InvalidSelectionError, UnknownVariableError
 from rshowlib.phdf_source import plottable_variables
 
@@ -126,22 +126,23 @@ class RobustnessTests(unittest.TestCase):
             self.assertEqual(viewer.dump_info.path, info.path)
             self.assertIsNotNone(viewer.primary_selection)
             self.assertEqual(
-                viewer.lineout_state is not None, info.dimension is PlotDimension.TWO_D
+                viewer.lineout_state_for(LineoutSpec()) is not None,
+                info.dimension is PlotDimension.TWO_D,
             )
             self.assertIsNone(viewer.slice_state)
             request = viewer.plot_request()
             self.assertEqual(request.render_mode.value, "slice_2d")
 
-    def test_lineout_mode_does_not_survive_a_non_2d_dump(self):
+    def test_lineout_setting_is_harmless_for_other_dimensions(self):
         viewer = self.viewer()
         viewer.open(self.dump("two.out1.00000.phdf"))
         viewer.select_primary("rho", (0,))
-        viewer.set_render_mode("lineout_1d")
-        self.assertTrue(viewer.lineout_active)
+        viewer.set_panel_settings(0, PanelSettings(as_lineout=True))
+        two_d = viewer.suggested_ranges().limits
         viewer.open(self.dump("one.out1.00000.phdf"))
-        self.assertFalse(viewer.lineout_active)
-        self.assertEqual(viewer.plot_request().render_mode.value, "slice_2d")
-        self.assertIsNone(viewer.plot_request().lineout)
+        self.assertEqual(viewer.plot_request().panels[0].settings.as_lineout, True)
+        one_d = viewer.suggested_ranges().limits  # an ordinary line plot
+        self.assertEqual((one_d.x_min, one_d.x_max), (two_d.x_min, two_d.x_max))
 
     def test_one_dimensional_comparison_overlays_run_b_on_the_same_axis(self):
         import matplotlib
@@ -219,7 +220,7 @@ class RobustnessTests(unittest.TestCase):
         from matplotlib.figure import Figure
 
         from rshowlib import FieldSelection, PanelLayout, PlotStyle, RshowRenderer
-        from rshowlib.rendering import RshowRenderer as Renderer
+        from rshowlib.layout import owner_texts
 
         long_name = "a_rather_long_simulation_name_that_makes_titles_wide"
         viewer = self.viewer()
@@ -234,7 +235,7 @@ class RobustnessTests(unittest.TestCase):
             )
             renderer = RshowRenderer()
             if not fit:
-                renderer._fit_text = lambda *args, **kwargs: None
+                renderer._layout._fit_text = lambda *args, **kwargs: None
             figure = Figure(figsize=(5, 2.6))
             FigureCanvasAgg(figure)
             viewer.render(renderer, figure, (500, 260))
@@ -245,7 +246,7 @@ class RobustnessTests(unittest.TestCase):
             renderer = figure.canvas.get_renderer()
             boxes = []
             for index, axis in enumerate(figure.axes):
-                for texts in Renderer._owner_texts(axis).values():
+                for texts in owner_texts(axis).values():
                     for text in texts:
                         extent = text.get_window_extent(renderer)
                         if extent.width > 0:
@@ -430,7 +431,7 @@ class RobustnessTests(unittest.TestCase):
         viewer.open(self.dump("two.out1.00000.phdf"))
         viewer.select_primary("rho", (0,))
         viewer.add_dataset(self.dump("two.out2.00000.phdf"))
-        viewer.set_render_mode("lineout_1d")
+        viewer.set_panel_settings(0, PanelSettings(as_lineout=True))
         figure = Figure(figsize=(8, 5))
         FigureCanvasAgg(figure)
         result = viewer.render(RshowRenderer(), figure, (800, 500))

@@ -34,6 +34,7 @@ from rshowlib import (
     RshowRenderer,
     RshowViewer,
 )
+from rshowlib.layout import drawn_tick_labels
 from test_rshow_lineout_reflection import Fake2D
 
 F = FieldSelection("f")
@@ -49,7 +50,11 @@ def render(panels, comparison=None, renderer=None, **request_fields):
         **request_fields,
     )
     result = (renderer or RshowRenderer()).render(
-        figure, Fake2D(), request, (800, 600), comparison_dataset=comparison
+        figure,
+        Fake2D(),
+        request,
+        (800, 600),
+        extra_datasets=() if comparison is None else (comparison,),
     )
     return figure, result
 
@@ -76,7 +81,7 @@ class PerPanelRenderTests(unittest.TestCase):
         self.assertEqual(result.panel_count, 2)
         image, line = figure.axes
         self.assertEqual(len(image.collections), 2)
-        self.assertEqual(len(line.lines), 3)  # two blocks and the join between them
+        self.assertEqual(len(line.lines), 1)  # one polyline through both blocks
         self.assertIn("y = 0.7", result.title)
 
     def test_settings_are_applied_per_panel(self):
@@ -192,13 +197,14 @@ class ViewerPanelTests(unittest.TestCase):
         self.assertEqual((reflected.x_min, reflected.x_max), (-4.0, 4.0))
         self.assertEqual((plain.x_min, plain.x_max), (0.0, 4.0))
 
-    def test_global_helpers_still_apply_to_every_panel(self):
+    def test_style_leaves_the_panels_alone(self):
         viewer = self.make_viewer()
-        viewer.set_panels([PanelSpec(F), PanelSpec(F)])
-        viewer.set_reflection(x_min=True)
-        self.assertTrue(all(panel.settings.reflection.x_min for panel in viewer.panels))
-        viewer.set_style(PlotStyle(log_floor=1e-3))  # leaves panels alone
-        self.assertTrue(all(panel.settings.reflection.x_min for panel in viewer.panels))
+        mirrored = PanelSettings(reflection=Reflection(x_min=True))
+        viewer.set_panels([PanelSpec(F, mirrored), PanelSpec(F)])
+        viewer.set_style(PlotStyle(log_floor=1e-3))
+        self.assertEqual(
+            [panel.settings.reflection.x_min for panel in viewer.panels], [True, False]
+        )
 
 
 if __name__ == "__main__":
@@ -511,17 +517,6 @@ class NumberFormatTests(unittest.TestCase):
 
 
 class HeldTextTests(unittest.TestCase):
-    def test_held_scales_never_relax_between_frames(self):
-        renderer = RshowRenderer()
-        renderer.hold_text_scales(True)
-        renderer._held_scales[("s",)] = {(0, "tick"): 0.5}
-        held = renderer._held_scales[("s",)]
-        for tag, factor in {(0, "tick"): 0.9, (1, "tick"): 0.7}.items():
-            held[tag] = min(held.get(tag, 1.0), factor)
-        self.assertEqual(held, {(0, "tick"): 0.5, (1, "tick"): 0.7})
-        renderer.hold_text_scales(False)
-        self.assertEqual(renderer._held_scales, {})
-
     def test_holding_keeps_font_sizes_constant_across_frames(self):
         renderer = RshowRenderer()
         renderer.hold_text_scales(True)
@@ -540,7 +535,7 @@ class TickTextTests(unittest.TestCase):
         axis.set_yscale("log")
         axis.set_ylim(1.0, 1.05)  # a narrow log view: most 10^n ticks are outside
         figure.canvas.draw()
-        drawn = RshowRenderer._drawn_tick_labels(axis.yaxis)
+        drawn = drawn_tick_labels(axis.yaxis)
         self.assertTrue(drawn)
         low, high = axis.get_ylim()
         for label in drawn:

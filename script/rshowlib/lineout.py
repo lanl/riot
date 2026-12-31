@@ -10,6 +10,7 @@
 # license in this material to reproduce, prepare derivative works, distribute copies to
 # the public, perform publicly and display publicly, and to permit others to do so.
 # ========================================================================================
+# This file was made with the assistance of generative AI.
 
 """2-D lineouts and boundary reflections, independent of any GUI toolkit."""
 
@@ -26,6 +27,7 @@ from .models import (
     PlotDimension,
     Reflection,
 )
+from .ranges import edge_bounds
 
 AXIS_NAMES = ("x", "y")
 
@@ -38,12 +40,7 @@ def lineout_axes(direction: LineoutDirection) -> tuple[int, int]:
 def lineout_bounds(dataset, direction: LineoutDirection) -> tuple[float, float, float]:
     """Extent and smallest cell size of the axis a lineout is positioned on."""
     _along, across = lineout_axes(direction)
-    edges = dataset.coordinate_edges(across)
-    low, high = float(np.nanmin(edges)), float(np.nanmax(edges))
-    widths = np.abs(np.diff(edges, axis=-1)).ravel()
-    widths = widths[np.isfinite(widths) & (widths > 0)]
-    step = float(widths.min()) if widths.size else max(high - low, 1.0)
-    return low, high, step
+    return edge_bounds(dataset.coordinate_edges(across))
 
 
 def mirror_values(values, boundary: float):
@@ -141,6 +138,7 @@ class LineoutView:
         self.info = replace(dataset.info, dimension=PlotDimension.ONE_D)
         self._cells = self._locate_cells()
         self._rows = self._build_rows()
+        self.x_coordinates = np.stack([x_values for _index, x_values, _ in self._rows])
 
     @property
     def path(self):
@@ -156,6 +154,10 @@ class LineoutView:
 
     def variable_info(self, name):
         return self._dataset.variable_info(name)
+
+    def coordinate_edges(self, _axis: int = 0) -> np.ndarray:
+        """Cell faces along the line, one row per plotted piece."""
+        return self._edges
 
     def _locate_cells(self):
         position = self.spec.position
@@ -183,22 +185,20 @@ class LineoutView:
             if self._along == 0
             else (self.reflection.y_min, self.reflection.y_max)
         )
-        edges = self._dataset.coordinate_edges(self._along)
-        bounds = (float(np.nanmin(edges)), float(np.nanmax(edges)))
+        faces = self._dataset.coordinate_edges(self._along)
         rows = [
             (index, np.asarray(coordinates[block], dtype=float), False)
             for index, (block, _cell) in enumerate(self._cells)
         ]
-        originals = list(rows)
-        for flag, boundary in zip(flags, bounds):
+        edges = [faces[block] for block, _cell in self._cells]
+        originals = list(zip(rows, edges))
+        for flag, boundary in zip(flags, edge_bounds(faces)):
             if flag:
-                for index, x_values, _ in originals:
+                for (index, x_values, _), block_faces in originals:
                     rows.append((index, mirror_values(x_values, boundary), True))
+                    edges.append(mirror_values(block_faces, boundary))
+        self._edges = np.stack(edges)
         return tuple(rows)
-
-    @property
-    def x_coordinates(self) -> np.ndarray:
-        return np.stack([x_values for _index, x_values, _ in self._rows])
 
     def select_blocks(self, selection):
         fields = self._dataset.select_blocks(selection)

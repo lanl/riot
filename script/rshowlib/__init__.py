@@ -10,6 +10,7 @@
 # license in this material to reproduce, prepare derivative works, distribute copies to
 # the public, perform publicly and display publicly, and to permit others to do so.
 # ========================================================================================
+# This file was made with the assistance of generative AI.
 
 """Reusable, backend-neutral implementation of the rshow PHDF viewer."""
 
@@ -51,7 +52,6 @@ from .models import (
     DEFAULT_LINE_COLORS,
     AxisLimits,
     CameraState,
-    ComparisonMode,
     DatasetEntry,
     MatchMode,
     DumpInfo,
@@ -114,7 +114,6 @@ __all__ = [
     "DEFAULT_LINE_COLORS",
     "AxisLimits",
     "CameraState",
-    "ComparisonMode",
     "DatasetEntry",
     "MatchMode",
     "DumpDataset",

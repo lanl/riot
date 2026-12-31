@@ -10,24 +10,29 @@
 # license in this material to reproduce, prepare derivative works, distribute copies to
 # the public, perform publicly and display publicly, and to permit others to do so.
 # ========================================================================================
+# This file was made with the assistance of generative AI.
 
-"""Toolkit-independent appearance helpers shared by the Qt and Tk front ends."""
+"""Themes and colormaps shared by the front ends."""
 
-from __future__ import annotations
+from dataclasses import replace
 
-from types import ModuleType
-from typing import Any, List, Optional, Sequence
-
+from .models import (
+    GridStyle,
+    PanelMargins,
+    PlotAppearance,
+    PlotColors,
+    PlotLayoutStyle,
+    PlotStrokes,
+    PlotTypography,
+    publication_appearance,
+)
 from .texfonts import style_appearance
 
-DARK_PLOT_BACKGROUND = "#091321"
-DARK_AXES_BACKGROUND = DARK_PLOT_BACKGROUND
-LIGHT_PLOT_BACKGROUND = "white"
+DARK_BACKGROUND = "#091321"
 LEGACY_THEME_IDS = {"riotui-dark": "dark"}
 THEMES = (("dark", "Dark"), ("classic", "Classic Light"))
 DEFAULT_THEME = "dark"
 DEFAULT_COLORMAP = "inferno"
-COLORMAP_DEFAULT_VERSION = 5
 
 
 def normalize_theme(theme: str) -> str:
@@ -36,7 +41,7 @@ def normalize_theme(theme: str) -> str:
 
 
 def theme_background(theme: str) -> str:
-    return DARK_PLOT_BACKGROUND if theme == "dark" else LIGHT_PLOT_BACKGROUND
+    return DARK_BACKGROUND if theme == "dark" else "white"
 
 
 def available_colormaps() -> tuple[str, ...]:
@@ -75,127 +80,61 @@ def colormap_name(name: str, reverse: bool) -> str:
     return name[:-2] if name.endswith("_r") else name + "_r"
 
 
-def restore_colormap_setting(settings: Any, prefix: str) -> str:
-    colormap_key = "{}/colormap".format(prefix)
-    version_key = "{}/colormapDefaultVersion".format(prefix)
-    colormap = str(settings.value(colormap_key, DEFAULT_COLORMAP))
-    version = int(settings.value(version_key, 1))
-    if version < COLORMAP_DEFAULT_VERSION or not is_valid_colormap(colormap):
-        colormap = DEFAULT_COLORMAP
-        version = 0
-    if version < COLORMAP_DEFAULT_VERSION:
-        colormap = DEFAULT_COLORMAP
-        settings.setValue(colormap_key, colormap)
-    settings.setValue(version_key, COLORMAP_DEFAULT_VERSION)
-    return colormap
-
-
-def supports_plot_appearance(rshow: ModuleType) -> bool:
-    return "plot_appearance_v1" in getattr(rshow, "RSHOW_CAPABILITIES", ())
-
-
-def supports_render_customizer(rshow: ModuleType) -> bool:
-    return "render_customizer_v1" in getattr(rshow, "RSHOW_CAPABILITIES", ())
-
-
-def parse_y_axis_labels(text: str) -> List[str]:
-    text = text.strip()
-    return [] if not text else [label.strip() for label in text.split("|")]
-
-
-def customize_render(
-    rshow: ModuleType, artifacts: Any, theme: str, y_axis_labels: Sequence[str]
-) -> None:
-    """Render customizer shared by the front ends (grid, labels, theme details)."""
-    for axis in artifacts.data_axes:
-        axis.set_axisbelow(True)
-    for axis, label in zip(artifacts.data_axes, y_axis_labels):
-        if label:
-            axis.set_ylabel(label)
-    plotted_images = {
-        rshow.PlotDimension.TWO_D,
-        getattr(rshow.PlotDimension, "THREE_D", None),
-    }
-    if theme == "dark" and artifacts.dimension in plotted_images:
-        for axis in artifacts.data_axes:
-            axis.grid(False, axis="both", which="both")
+def _dark_appearance() -> PlotAppearance:
+    return replace(
+        publication_appearance(),
+        colors=PlotColors(
+            figure_background=DARK_BACKGROUND,
+            axes_background=DARK_BACKGROUND,
+            text="#d8e5f3",
+            title="#f4f8fc",
+            axis_label="#c2d1e0",
+            tick="#91a6bd",
+            spine="#3a526e",
+            grid="#38516d",
+            block_outline="#8aa2ba",
+            colorbar_outline="#49637f",
+            line_palette=(
+                "#47d7b3",
+                "#68b5ff",
+                "#ffad66",
+                "#d895ff",
+                "#f4d35e",
+                "#ff7085",
+                "#65d9e8",
+                "#b7c7d8",
+            ),
+            colormap_bad=DARK_BACKGROUND,
+            colormap_under="#17263a",
+            colormap_over="#f4d35e",
+        ),
+        typography=PlotTypography(font_family=("DejaVu Sans",), title_weight="bold"),
+        strokes=PlotStrokes(
+            data_line_width=1.8,
+            block_outline_width=0.65,
+            spine_width=0.8,
+            colorbar_outline_width=0.8,
+            major_tick_width=0.8,
+            minor_tick_width=0.6,
+            major_tick_length=4.5,
+            minor_tick_length=2.5,
+        ),
+        grid=GridStyle(
+            visible=True, line_style="--", line_width=0.65, alpha=0.38, on_images=False
+        ),
+        layout=PlotLayoutStyle(
+            one_dimensional=PanelMargins(0.105, 0.965, 0.14, 0.90, 0.30, 0.19),
+            two_dimensional=PanelMargins(0.08, 0.875, 0.12, 0.90, 0.38, 0.18),
+            title_y=0.975,
+            colorbar_size=0.035,
+            colorbar_padding=0.025,
+        ),
+    )
 
 
 def build_plot_appearance(
-    rshow: ModuleType, theme: str, text_rendering: str = "standard"
-) -> Optional[Any]:
-    if not supports_plot_appearance(rshow):
-        return None
-    publication_factory = getattr(rshow, "publication_appearance", None)
-    publication = publication_factory() if callable(publication_factory) else None
-    if theme != "dark":
-        return style_appearance(publication, text_rendering)
-    colors = rshow.PlotColors(
-        figure_background=DARK_PLOT_BACKGROUND,
-        axes_background=DARK_AXES_BACKGROUND,
-        text="#d8e5f3",
-        title="#f4f8fc",
-        axis_label="#c2d1e0",
-        tick="#91a6bd",
-        spine="#3a526e",
-        grid="#38516d",
-        block_outline="#8aa2ba",
-        colorbar_outline="#49637f",
-        line_palette=(
-            "#47d7b3",
-            "#68b5ff",
-            "#ffad66",
-            "#d895ff",
-            "#f4d35e",
-            "#ff7085",
-            "#65d9e8",
-            "#b7c7d8",
-        ),
-        colormap_bad=DARK_AXES_BACKGROUND,
-        colormap_under="#17263a",
-        colormap_over="#f4d35e",
-    )
-    typography = rshow.PlotTypography(
-        font_family=("DejaVu Sans",),
-        title_weight="bold",
-        axis_label_weight="normal",
-    )
-    strokes = rshow.PlotStrokes(
-        data_line_width=1.8,
-        block_outline_width=0.65,
-        spine_width=0.8,
-        colorbar_outline_width=0.8,
-        major_tick_width=0.8,
-        minor_tick_width=0.6,
-        major_tick_length=4.5,
-        minor_tick_length=2.5,
-    )
-    grid = rshow.GridStyle(
-        visible=True,
-        axis="both",
-        which="major",
-        line_style="--",
-        line_width=0.65,
-        alpha=0.38,
-    )
-    layout = rshow.PlotLayoutStyle(
-        one_dimensional=rshow.PanelMargins(0.105, 0.965, 0.14, 0.90, 0.30, 0.19),
-        two_dimensional=rshow.PanelMargins(0.08, 0.875, 0.12, 0.90, 0.38, 0.18),
-        title_y=0.975,
-        colorbar_size=0.035,
-        colorbar_padding=0.025,
-    )
-    appearance_values = {
-        "colors": colors,
-        "typography": typography,
-        "strokes": strokes,
-        "grid": grid,
-        "layout": layout,
-        "rasterize_mesh": True,
-    }
-    if publication is not None:
-        for name in ("ticks", "numbers", "lighting"):
-            value = getattr(publication, name, None)
-            if value is not None:
-                appearance_values[name] = value
-    return style_appearance(rshow.PlotAppearance(**appearance_values), text_rendering)
+    theme: str, text_rendering: str = "standard"
+) -> PlotAppearance:
+    """The complete plot appearance of a theme."""
+    base = _dark_appearance() if theme == "dark" else publication_appearance()
+    return style_appearance(base, text_rendering)

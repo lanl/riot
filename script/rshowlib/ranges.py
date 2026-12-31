@@ -10,6 +10,7 @@
 # license in this material to reproduce, prepare derivative works, distribute copies to
 # the public, perform publicly and display publicly, and to permit others to do so.
 # ========================================================================================
+# This file was made with the assistance of generative AI.
 
 """Pure selection, range, and layout helpers."""
 
@@ -42,6 +43,28 @@ def coordinate_edges(centers: np.ndarray) -> np.ndarray:
             [centers[-1] + (centers[-1] - mids[-1])],
         )
     )
+
+
+def block_edges(centers: np.ndarray) -> np.ndarray:
+    """:func:`coordinate_edges` of every block (row) of ``centers`` at once."""
+    centers = np.asarray(centers, dtype=float)
+    centers = centers.reshape(centers.shape[0], -1)
+    if centers.size == 0:
+        raise InvalidRangeError("Coordinates must be a nonempty 1-D array")
+    if centers.shape[1] == 1:
+        return np.hstack((centers - 0.5, centers + 0.5))
+    mids = 0.5 * (centers[:, :-1] + centers[:, 1:])
+    return np.hstack(
+        (2.0 * centers[:, :1] - mids[:, :1], mids, 2.0 * centers[:, -1:] - mids[:, -1:])
+    )
+
+
+def edge_bounds(edges: np.ndarray) -> tuple[float, float, float]:
+    """``(low, high, smallest cell size)`` of an axis from its blocks' cell faces."""
+    low, high = float(np.nanmin(edges)), float(np.nanmax(edges))
+    widths = np.abs(np.diff(edges, axis=-1)).ravel()
+    widths = widths[np.isfinite(widths) & (widths > 0)]
+    return low, high, float(widths.min()) if widths.size else max(high - low, 1.0)
 
 
 def parse_indices(text: str, expected_count: int) -> tuple[int, ...]:
@@ -88,10 +111,18 @@ def finite_range(
     arrays = [np.asarray(block).ravel() for block in blocks]
     if not arrays:
         raise InvalidRangeError("No field blocks are available")
-    values = np.concatenate(arrays)
-    values = values[np.isfinite(values)]
+    values = arrays[0] if len(arrays) == 1 else np.concatenate(arrays)
+    threshold = max(float(floor), 0.0)
+    if values.size:
+        # NaN and infinities propagate to the extrema, so ordinary data needs no masks.
+        low, high = float(values.min()), float(values.max())
+        if math.isfinite(low) and math.isfinite(high):
+            if not positive or low > threshold:
+                return widen_degenerate_range(low, high, positive)
+        else:
+            values = values[np.isfinite(values)]
     if positive:
-        values = values[values > max(float(floor), 0.0)]
+        values = values[values > threshold]
     if values.size == 0:
         qualifier = "positive " if positive else "finite "
         raise InvalidRangeError(f"The selected field contains no {qualifier}values")

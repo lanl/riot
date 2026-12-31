@@ -10,6 +10,7 @@
 # license in this material to reproduce, prepare derivative works, distribute copies to
 # the public, perform publicly and display publicly, and to permit others to do so.
 # ========================================================================================
+# This file was made with the assistance of generative AI.
 
 """Background loading of the next dump so file I/O overlaps with rendering."""
 
@@ -40,10 +41,8 @@ class DumpPrefetcher:
     ignored; failures are swallowed because the caller simply opens the dump itself
     and reports the error in the normal way.
 
-    With one slot (the default) a new request replaces the pending one. With several
-    slots, :meth:`want` keeps a whole set of dumps loading in the order given, so
-    playback of several datasets at once can have the next frames of all of them
-    ready.
+    :meth:`want` keeps a whole set of dumps loading in the order given, so playback of
+    several datasets at once can have the next frames of all of them ready.
     """
 
     def __init__(
@@ -92,15 +91,6 @@ class DumpPrefetcher:
             )
         self._pending[path] = self._executor.submit(self._load, path, tuple(selections))
 
-    def request(self, path: Path, selections: Sequence[FieldSelection] = ()) -> None:
-        """Also load ``path``; the oldest request is dropped when out of slots."""
-        path = Path(path).expanduser().resolve()
-        if path in self._pending:
-            return
-        while len(self._pending) >= self._slots:
-            self._drop(next(iter(self._pending)))
-        self._submit(path, selections)
-
     def want(self, paths, selections: Sequence[FieldSelection] = ()) -> None:
         """Make ``paths`` (nearest first, at most the slot count) the loading set.
 
@@ -123,9 +113,6 @@ class DumpPrefetcher:
         path = Path(path).expanduser().resolve()
         future = self._pending.pop(path, None)
         if future is None:
-            if self._slots == 1:  # a single-slot prefetch is useless once missed
-                for other in list(self._pending):
-                    self._drop(other)
             return None
         try:
             dataset, signature = future.result()

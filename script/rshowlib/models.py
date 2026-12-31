@@ -10,6 +10,7 @@
 # license in this material to reproduce, prepare derivative works, distribute copies to
 # the public, perform publicly and display publicly, and to permit others to do so.
 # ========================================================================================
+# This file was made with the assistance of generative AI.
 
 """Backend-neutral request and result models for rshow."""
 
@@ -44,7 +45,6 @@ class SlicePlane(Enum):
 class RenderMode(Enum):
     SLICE_2D = "slice_2d"
     SCENE_3D = "scene_3d"
-    LINEOUT_1D = "lineout_1d"
 
 
 class LineoutDirection(Enum):
@@ -65,9 +65,6 @@ class MatchMode(Enum):
 
     TIME = "time"
     INDEX = "index"
-
-
-ComparisonMode = MatchMode  # earlier name, kept for existing imports
 
 
 class ResultTransition(Enum):
@@ -213,7 +210,7 @@ class PlotStrokes:
 
 @dataclass(frozen=True)
 class GridStyle:
-    """Grid visibility and line presentation."""
+    """Grid visibility and line presentation (``on_images``: also over images)."""
 
     visible: bool = False
     axis: str = "both"
@@ -221,6 +218,7 @@ class GridStyle:
     line_style: str = "-"
     line_width: float = 0.8
     alpha: float = 1.0
+    on_images: bool = True
 
 
 @dataclass(frozen=True)
@@ -383,22 +381,18 @@ class PlotRequest:
     """What to draw.
 
     ``panels`` (when nonempty) is authoritative: the first entry is the primary panel
-    and each carries its own :class:`PanelSettings`, so the request's ``limits``,
-    ``lineout``, ``reflection`` and the per-panel fields of ``style`` are ignored. When
-    ``panels`` is empty the renderer derives the panels from ``primary`` and
-    ``additional_panels`` plus those request-wide fields.
+    and each carries its own :class:`PanelSettings`, so the request's ``limits`` and the
+    per-panel fields of ``style`` are ignored. When ``panels`` is empty the renderer
+    derives the panels from ``primary``, ``additional_panels``, ``limits`` and ``style``.
     """
 
     primary: FieldSelection
     additional_panels: tuple[FieldSelection, ...] = ()
     limits: AxisLimits = field(default_factory=AxisLimits)
     style: PlotStyle = field(default_factory=PlotStyle)
-    value_ranges: tuple[tuple[FieldSelection, float, float], ...] = ()
     render_mode: RenderMode = RenderMode.SLICE_2D
     scene_slices: tuple[SceneSlice, ...] = ()
     camera: CameraState = field(default_factory=CameraState)
-    lineout: LineoutSpec | None = None
-    reflection: Reflection = field(default_factory=Reflection)
     panels: tuple[PanelSpec, ...] = ()
 
 

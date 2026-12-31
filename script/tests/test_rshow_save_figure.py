@@ -15,7 +15,6 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
 
 import matplotlib
 
@@ -141,28 +140,6 @@ class SaveDialogTests(unittest.TestCase):
         remembered = SaveFigureDialog(None, {"format": "pdf", "dpi": 600})
         self.assertEqual(remembered.options()["format"], "pdf")
         self.assertEqual(remembered.options()["dpi"], 600.0)
-
-    def test_publication_save_passes_only_supported_options(self):
-        from types import SimpleNamespace
-        from unittest.mock import Mock
-
-        from rshowlib.qt_app import save_publication_figure
-
-        received = {}
-
-        def modern(figure, destination, dpi=None, quality=None, transparent=False):
-            received.update(dpi=dpi, quality=quality, transparent=transparent)
-
-        save_publication_figure(
-            SimpleNamespace(save_figure=modern),
-            SimpleNamespace(refresh_rasters=Mock()),
-            object(),
-            Path("a.png"),
-            dpi=150,
-            quality=80,
-            transparent=True,
-        )
-        self.assertEqual(received, {"dpi": 150, "quality": 80, "transparent": True})
 
 
 if __name__ == "__main__":

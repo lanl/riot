@@ -81,7 +81,6 @@ class CapturingRenderer:
         dataset,
         request,
         canvas_size,
-        comparison_dataset=None,
         extra_datasets=(),
         run_labels=(),
     ):
@@ -90,7 +89,7 @@ class CapturingRenderer:
             dataset,
             request,
             canvas_size,
-            comparison_dataset,
+            None,
             tuple(extra_datasets),
             tuple(run_labels),
         )
@@ -378,26 +377,6 @@ class ViewerTests(unittest.TestCase):
             viewer.close_dataset(0)  # the renamed dataset becomes the primary
             self.assertEqual(viewer.datasets[0].label, "kept")
 
-    def test_datasets_can_be_renamed_and_the_name_reaches_the_renderer(self):
-        first = self.add_series("run.out0", (0.0,))
-        second = self.add_series("other.out0", (0.0,), 100.0)
-        with self.viewer() as viewer:
-            viewer.open(first[0])
-            viewer.add_dataset(second[0])
-            viewer.select_primary("rho")
-            viewer.set_dataset_name(1, "  my   baseline ")
-            entries = viewer.datasets
-            self.assertEqual([e.label for e in entries], ["run.out0", "my baseline"])
-            self.assertEqual(entries[1].default_label, "other.out0")
-            renderer = CapturingRenderer()
-            viewer.render(renderer, object(), (640, 480))
-            self.assertEqual(renderer.call[6], ("run.out0", "my baseline"))
-            viewer.set_dataset_name(1, "")  # blank restores the automatic name
-            self.assertEqual(viewer.datasets[1].label, "other.out0")
-            viewer.set_dataset_name(1, "kept")
-            viewer.close_dataset(0)  # the renamed dataset becomes the primary
-            self.assertEqual(viewer.datasets[0].label, "kept")
-
     def test_closing_datasets_promotes_the_next_one(self):
         first = self.add_series("run.out0", (0.0,))
         second = self.add_series("other.out0", (0.0,), 100.0)
@@ -411,6 +390,59 @@ class ViewerTests(unittest.TestCase):
             viewer.close_dataset(0)
             self.assertIsNone(viewer.dataset)
             self.assertEqual(viewer.datasets, ())
+
+    def test_a_promoted_dataset_is_a_new_result(self):
+        first = self.add_series("run.out0", (0.0, 1.0))
+        second = self.add_series("other.out0", (0.0,), 100.0)
+        with self.viewer() as viewer:
+            viewer.open(first[0])
+            viewer.add_dataset(second[0])
+            viewer.step(1)
+            self.assertIs(viewer.last_result_transition, ResultTransition.SAME_SERIES)
+            viewer.close_dataset(0)  # its limits must not be kept for the other one
+            self.assertIs(viewer.last_result_transition, ResultTransition.NEW_RESULT)
+
+    def test_a_locked_scale_holds_while_any_dataset_is_stepped(self):
+        first = self.add_series("run.out0", (0.0, 1.0, 2.0))
+        second = self.add_series("other.out0", (0.0, 1.0, 2.0), 100.0)
+        with self.viewer() as viewer:
+            viewer.open(first[0])
+            viewer.add_dataset(second[0])
+            viewer.select_primary("rho")
+            viewer.set_value_scale_locked(True)
+            locked = viewer.plot_request().panels[0].locked_range
+            for index in (0, 1):  # the first dataset, then the second, drives
+                viewer.step(1, index=index)
+                self.assertEqual(viewer.plot_request().panels[0].locked_range, locked)
+
+    def test_stepping_past_the_end_does_not_read_the_dump_again(self):
+        first = self.add_series("run.out0", (0.0, 1.0))
+        with self.viewer() as viewer:
+            viewer.open(first[1])
+            dataset = viewer.dataset
+            self.assertIsNone(viewer.step(1))
+            self.assertIs(viewer.dataset, dataset)
+
+    def test_a_linked_dataset_falls_back_to_the_nearest_readable_dump(self):
+        first = self.add_series("run.out0", (0.0, 1.0, 2.0, 3.0))
+        second = self.add_series("other.out0", (0.0, 1.0, 2.0, 3.0))
+        with self.viewer() as viewer:
+            viewer.open(first[0])
+            viewer.add_dataset(second[0])
+            del self.offsets[second[3]]  # still being written: opening it fails
+            viewer.open(first[3])
+            self.assertEqual(viewer.datasets[1].path, second[2])
+
+    def test_reloading_reads_simulation_times_again(self):
+        first = self.add_series("run.out0", (0.0, 1.0))
+        second = self.add_series("other.out0", (0.0, 1.0))
+        with self.viewer() as viewer:
+            viewer.open(first[0])
+            viewer.add_dataset(second[0])
+            viewer.step(1)
+            self.times[second[0]], self.times[second[1]] = 1.0, 9.0  # run again
+            viewer.reload()
+            self.assertEqual(viewer.datasets[1].path, second[0])
 
     def test_series_are_named_by_the_shortest_unambiguous_path(self):
         first = self.add_series("run.out0", (0.0,))
@@ -484,8 +516,7 @@ class ViewerTests(unittest.TestCase):
             request = viewer.plot_request()
             self.assertEqual(request.limits.x_min, -1.0)
             self.assertTrue(request.style.fast_render)
-            self.assertEqual(len(request.value_ranges), 1)
-            self.assertGreater(request.value_ranges[0][2], 100.0)
+            self.assertGreater(request.panels[0].locked_range[1], 100.0)
             renderer = CapturingRenderer()
             self.assertEqual(viewer.render(renderer, object(), (640, 480)), "rendered")
             self.assertIs(renderer.call[5][0], viewer.session_for(1).dataset)

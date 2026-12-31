@@ -18,13 +18,15 @@ import unittest
 import numpy as np
 
 from rshowlib import (
+    AxisLimits,
     FieldSelection,
     LineoutDirection,
     LineoutSpec,
     LineoutView,
+    PanelSettings,
+    PanelSpec,
     PlotDimension,
     Reflection,
-    RenderMode,
     RshowViewer,
     reflect_blocks,
     reflected_extent,
@@ -166,48 +168,60 @@ class ViewerLineoutTests(unittest.TestCase):
         viewer._primary = SELECTION
         return viewer
 
-    def test_state_steps_and_clamps_to_the_domain(self):
-        viewer = self.make_viewer()
-        state = viewer.lineout_state
-        self.assertEqual((state.minimum, state.maximum, state.step), (0.0, 2.0, 1.0))
-        self.assertEqual(viewer.set_lineout("y").spec.direction, LineoutDirection.Y)
-        self.assertEqual(viewer.lineout_state.maximum, 4.0)
-        self.assertEqual(viewer.set_lineout(position=3.5).spec.position, 3.5)
-        self.assertEqual(viewer.step_lineout(5).spec.position, 4.0)
-        self.assertEqual(viewer.step_lineout(-1).spec.position, 3.0)
+    def use(self, viewer, **settings):
+        viewer.set_panels([PanelSpec(SELECTION, PanelSettings(**settings))])
 
-    def test_request_carries_mode_lineout_and_reflection(self):
+    def test_state_clamps_to_the_domain(self):
         viewer = self.make_viewer()
-        self.assertEqual(viewer.plot_request().render_mode, RenderMode.SLICE_2D)
-        self.assertIsNone(viewer.plot_request().lineout)
-        viewer.set_render_mode(RenderMode.LINEOUT_1D)
-        viewer.set_lineout("x", 1.5)
-        viewer.set_reflection(x_min=True)
-        request = viewer.plot_request()
-        self.assertEqual(request.render_mode, RenderMode.LINEOUT_1D)
-        self.assertEqual(request.lineout, LineoutSpec(LineoutDirection.X, 1.5))
-        self.assertTrue(request.reflection.x_min)
+        state = viewer.lineout_state_for(LineoutSpec())
+        self.assertEqual((state.minimum, state.maximum, state.step), (0.0, 2.0, 1.0))
+        self.assertEqual(state.spec.position, 1.0)
+        along_y = LineoutSpec(LineoutDirection.Y, 99.0)
+        self.assertEqual(viewer.lineout_state_for(along_y).spec.position, 4.0)
 
     def test_suggested_ranges_describe_the_line_or_the_reflected_image(self):
         viewer = self.make_viewer()
-        viewer.set_reflection(x_min=True)
+        mirrored = Reflection(x_min=True)
+        self.use(viewer, reflection=mirrored)
         limits = viewer.suggested_ranges().limits
         self.assertEqual((limits.x_min, limits.x_max), (-4.0, 4.0))
-        viewer.set_render_mode(RenderMode.LINEOUT_1D)
-        viewer.set_lineout("x", 0.7)
+        self.use(
+            viewer,
+            reflection=mirrored,
+            as_lineout=True,
+            lineout=LineoutSpec(position=0.7),
+        )
         limits = viewer.suggested_ranges().limits
         self.assertEqual((limits.x_min, limits.x_max), (-4.0, 4.0))
         self.assertLess(limits.y_min, 5.5)  # y limits are the plotted values now
         self.assertGreater(limits.y_max, 35.5)
 
-    def test_lineout_mode_is_ignored_for_other_dimensions(self):
+    def test_lineouts_exist_only_for_two_dimensional_dumps(self):
         viewer = self.make_viewer()
         viewer.session._dataset.info = DumpInfo(
             Fake2D.path, (), (VariableInfo("f", (2, 2), ()),), PlotDimension.ONE_D, 0.0
         )
-        viewer.set_render_mode(RenderMode.LINEOUT_1D)
-        self.assertIsNone(viewer.lineout_state)
-        self.assertEqual(viewer.plot_request().render_mode, RenderMode.SLICE_2D)
+        self.assertIsNone(viewer.lineout_state_for(LineoutSpec()))
+
+    def test_locking_the_scale_holds_the_y_range_of_lines_and_typed_limits(self):
+        viewer = self.make_viewer()
+        self.use(viewer, as_lineout=True)
+        viewer.set_value_scale_locked(True)
+        first = viewer.suggested_ranges().limits
+
+        class Brighter(Fake2D):
+            def select_blocks(self, selection):
+                return tuple(10.0 * b for b in super().select_blocks(selection))
+
+        viewer.session._dataset = Brighter()
+        viewer.session._dataset.close = lambda: None
+        limits = viewer.suggested_ranges().limits
+        self.assertEqual((limits.y_min, limits.y_max), (first.y_min, first.y_max))
+        # limits typed while locked become the locked ones; blank ones stay
+        self.use(viewer, as_lineout=True, limits=AxisLimits(y_max=77.0))
+        viewer.lock_range(0)
+        limits = viewer.suggested_ranges().limits
+        self.assertEqual((limits.y_min, limits.y_max), (first.y_min, 77.0))
 
 
 if __name__ == "__main__":

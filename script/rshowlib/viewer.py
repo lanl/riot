@@ -10,6 +10,7 @@
 # license in this material to reproduce, prepare derivative works, distribute copies to
 # the public, perform publicly and display publicly, and to permit others to do so.
 # ========================================================================================
+# This file was made with the assistance of generative AI.
 
 """Toolkit-independent viewer state and orchestration."""
 
@@ -22,10 +23,8 @@ from .models import (
     CameraState,
     DatasetEntry,
     MatchMode,
-    LineoutDirection,
     LineoutSpec,
     LineoutState,
-    Reflection,
     FieldSelection,
     PanelSettings,
     PanelSpec,
@@ -53,6 +52,8 @@ from .session import RshowSession
 
 # Dumps that may be loading ahead at once (frames x datasets during playback).
 PREFETCH_SLOTS = 6
+# Dumps tried, nearest first, when a linked dataset's matching dump cannot be read.
+SYNC_CANDIDATES = 8
 
 
 @dataclass
@@ -63,7 +64,27 @@ class _Run:
     hidden: bool = False
     linked: bool = True
     name: str = ""  # chosen by the user; blank means the automatic name
-    times: dict = field(default_factory=dict)
+    times: dict = field(default_factory=dict)  # simulation time of each dump
+
+    @property
+    def info(self):
+        return self.session.dump_info
+
+    @property
+    def position(self) -> int:
+        """Index of the open dump in its series (0 if it is not listed)."""
+        info = self.info
+        try:
+            return info.neighboring_dumps.index(info.path)
+        except ValueError:
+            return 0
+
+
+def _placed(position: float | None, low: float, high: float) -> float:
+    """``position`` moved into ``[low, high]``; the middle when it is ``None``."""
+    if position is None:
+        return 0.5 * (low + high)
+    return min(max(float(position), low), high)
 
 
 class RshowViewer:
@@ -74,7 +95,7 @@ class RshowViewer:
         reader_factory: PhdfReaderFactory = default_reader_factory,
         time_reader=dump_time,
     ):
-        self._reader_factory = reader_factory
+        self.reader_factory = reader_factory
         self.session = RshowSession(reader_factory)
         self._prefetcher = DumpPrefetcher(reader_factory, slots=PREFETCH_SLOTS)
         self._time_reader = time_reader
@@ -87,14 +108,13 @@ class RshowViewer:
         self._additional_panels = ()
         self._panel_settings = (PanelSettings(),)
         self._slice_spec = SliceSpec()
-        self._lineout_spec = LineoutSpec()
         self._notices = []
-        self._reflection = Reflection()
-        self._limits = AxisLimits()
         self._style = PlotStyle()
         self._value_scale_locked = False
-        self._locked_ranges = {}
-        self._series_ranges = {}
+        # Value (and, for lines, y) limits kept while the scale is locked, by panel
+        # content: found when first shown, and found over a whole series.
+        self._locked_ranges: dict[tuple, AxisLimits] = {}
+        self._series_ranges: dict[tuple, AxisLimits] = {}
         self._last_result_transition = ResultTransition.NEW_RESULT
         self._render_mode = RenderMode.SLICE_2D
         self._scene_slices = ()
@@ -131,29 +151,21 @@ class RshowViewer:
     def datasets(self) -> tuple[DatasetEntry, ...]:
         """Every open dataset with its short unambiguous name and state."""
         runs = self._runs()
-        names = unambiguous_names([run.session.dump_info.path for run in runs])
-        entries = []
-        for index, (run, name) in enumerate(zip(runs, names)):
-            info = run.session.dump_info
-            paths = info.neighboring_dumps
-            try:
-                position = paths.index(info.path)
-            except ValueError:
-                position = 0
-            entries.append(
-                DatasetEntry(
-                    index,
-                    run.name or name,
-                    info.path,
-                    paths,
-                    position,
-                    info.time,
-                    run.hidden,
-                    run.linked,
-                    name,
-                )
+        names = unambiguous_names([run.info.path for run in runs])
+        return tuple(
+            DatasetEntry(
+                index,
+                run.name or name,
+                run.info.path,
+                run.info.neighboring_dumps,
+                run.position,
+                run.info.time,
+                run.hidden,
+                run.linked,
+                name,
             )
-        return tuple(entries)
+            for index, (run, name) in enumerate(zip(runs, names))
+        )
 
     def visible_labels(self) -> tuple[str, ...]:
         return tuple(entry.label for entry in self.datasets if not entry.hidden)
@@ -189,27 +201,8 @@ class RshowViewer:
         ):
             return None
         low, high, step = self.dataset.slice_bounds(self._slice_spec.plane)
-        position = self._slice_spec.position
-        if position is None:
-            position = 0.5 * (low + high)
-        else:
-            position = min(max(position, low), high)
+        position = _placed(self._slice_spec.position, low, high)
         return SliceState(replace(self._slice_spec, position=position), low, high, step)
-
-    @property
-    def lineout_state(self) -> LineoutState | None:
-        """Lineout position limits for a 2-D dump, or ``None`` for other dumps."""
-        if self.dataset is None or self.dump_info.dimension is not PlotDimension.TWO_D:
-            return None
-        low, high, step = lineout_bounds(self.dataset, self._lineout_spec.direction)
-        position = self._lineout_spec.position
-        if position is None:
-            position = 0.5 * (low + high)
-        else:
-            position = min(max(position, low), high)
-        return LineoutState(
-            replace(self._lineout_spec, position=position), low, high, step
-        )
 
     def lineout_state_for(self, spec: LineoutSpec) -> LineoutState | None:
         """Position limits for ``spec`` on the open 2-D dump (``None`` otherwise).
@@ -219,20 +212,8 @@ class RshowViewer:
         if self.dataset is None or self.dump_info.dimension is not PlotDimension.TWO_D:
             return None
         low, high, step = lineout_bounds(self.dataset, spec.direction)
-        position = spec.position
-        position = (
-            0.5 * (low + high) if position is None else min(max(position, low), high)
-        )
+        position = _placed(spec.position, low, high)
         return LineoutState(replace(spec, position=position), low, high, step)
-
-    @property
-    def reflection(self) -> Reflection:
-        return self._reflection
-
-    @property
-    def lineout_active(self) -> bool:
-        """True when the primary panel of a 2-D dump is shown as a 1-D lineout."""
-        return self._panel_lineout(self._panel_settings[0])
 
     def _panel_lineout(self, settings: PanelSettings) -> bool:
         return (
@@ -276,20 +257,26 @@ class RshowViewer:
             and self._same_result_series(previous_path, info.path)
             else ResultTransition.NEW_RESULT
         )
-        if self._last_result_transition is ResultTransition.NEW_RESULT:
-            self.clear_series_ranges()
-            self._camera = replace(
-                self._camera,
-                x_limits=None,
-                y_limits=None,
-                z_limits=None,
-            )
-        self._normalize_selections()
-        self._normalize_slice()
-        self._normalize_lineout()
-        self._normalize_scene_slices()
+        self._normalize_for_result()
+        self._primary_run.times[info.path] = info.time
         self._reconcile_runs()
         return info
+
+    def _normalize_for_result(self) -> None:
+        """Bring selections, positions and limits in line with the primary dataset."""
+        if self._last_result_transition is ResultTransition.NEW_RESULT:
+            self._primary_run.times.clear()
+            self.clear_locked_ranges()
+            self._series_ranges.clear()
+            self._camera = replace(
+                self._camera, x_limits=None, y_limits=None, z_limits=None
+            )
+        self._normalize_selections()
+        state = self.slice_state
+        if state is not None:
+            self._slice_spec = state.spec
+        self._normalize_lineouts()
+        self._normalize_scene_slices()
 
     def consume_notices(self) -> list[str]:
         """Return and clear messages about state changed automatically (not errors)."""
@@ -306,10 +293,9 @@ class RshowViewer:
         """
         for run in list(self._extra_runs):
             try:
-                for selection in (self._primary, *self._additional_panels):
-                    if selection is not None:
-                        run.session.dataset.variable_info(selection.variable)
-                if run.session.dump_info.dimension is not self.dump_info.dimension:
+                for selection in self._shown_selections():
+                    run.session.dataset.variable_info(selection.variable)
+                if run.info.dimension is not self.dump_info.dimension:
                     raise InvalidSelectionError("it has a different dimensionality")
             except Exception as exc:
                 self._drop_run(run, exc)
@@ -330,28 +316,6 @@ class RshowViewer:
             f"{name} was closed because it does not match: {brief(reason, 300)}"
         )
 
-    def prefetch(self, path: Path | None) -> None:
-        """Start loading ``path`` (typically the next frame) in the background.
-
-        The dump and the currently selected fields are read on a worker thread so
-        the next :meth:`open` of the same path is nearly instant. Call it right
-        after opening a frame, before rendering it, so loading overlaps drawing.
-        It is a hint: any failure is ignored and :meth:`open` loads normally.
-        """
-        if path is None or self.dataset is None or self._primary is None:
-            return
-        path = Path(path)
-        if path == self.dump_info.path:
-            return
-        try:
-            selections = tuple(
-                self._resolved_selection(selection)
-                for selection in (self._primary, *self._additional_panels)
-            )
-            self._prefetcher.want([path], selections)
-        except Exception:
-            pass
-
     def prefetch_next(
         self, loop: bool = False, index: int = 0, depth: int | None = None
     ) -> None:
@@ -369,12 +333,7 @@ class RshowViewer:
             return
         try:
             driver = runs[index]
-            info = driver.session.dump_info
-            paths = info.neighboring_dumps
-            try:
-                position = paths.index(info.path)
-            except ValueError:
-                return
+            paths, position = driver.info.neighboring_dumps, driver.position
             followers = (
                 [run for run in runs if run is not driver and run.linked]
                 if driver.linked
@@ -382,7 +341,7 @@ class RshowViewer:
             )
             if depth is None:
                 depth = max(1, min(3, PREFETCH_SLOTS // (1 + len(followers))))
-            current = {run.session.dump_info.path for run in runs}
+            current = {run.info.path for run in runs}
             targets = []
             for step in range(1, depth + 1):
                 target = position + step
@@ -397,11 +356,7 @@ class RshowViewer:
                 ]:
                     if path not in current and path not in targets:
                         targets.append(path)
-            selections = tuple(
-                self._resolved_selection(selection)
-                for selection in (self._primary, *self._additional_panels)
-            )
-            self._prefetcher.want(targets, selections)
+            self._prefetcher.want(targets, tuple(self._shown_selections()))
         except Exception:
             pass
 
@@ -409,12 +364,12 @@ class RshowViewer:
         """Re-read dataset ``index`` from disk (every dataset when ``None``)."""
         if self.dump_info is None:
             raise DumpOpenError("No dump is open")
-        if index is not None:
-            return self.open_in(index, self._run_at(index).session.dump_info.path)
-        info = self.open(self.dump_info.path)
-        for position in range(1, len(self._runs())):
-            self.open_in(position, self._runs()[position].session.dump_info.path)
-        return info
+        chosen = range(len(self._runs())) if index is None else (index,)
+        for position in chosen:  # the series may have been written again
+            self._run_at(position).times.clear()
+        for position in chosen:
+            self.open_in(position, self._run_at(position).info.path)
+        return self.dump_info
 
     def session_for(self, index: int) -> RshowSession:
         """The session holding dataset ``index`` (0 is :attr:`session`)."""
@@ -431,14 +386,17 @@ class RshowViewer:
         if index == 0:
             return self.open(path)
         run = self._run_at(index)
+        previous = run.info.path
         info = self._open_in_run(run, Path(path))
+        run.times[info.path] = info.time
+        if not self._same_result_series(previous, info.path):
+            self.clear_locked_ranges()
         if run.linked:
             self._sync_runs(run)
-        self.clear_locked_ranges()
         return info
 
     def _open_in_run(self, run: "_Run", path: Path):
-        staged = RshowSession(self._reader_factory)
+        staged = RshowSession(self.reader_factory)
         try:
             info = self._open_staged(
                 staged, (path,), self._adopt_prefetched(staged, path)
@@ -450,34 +408,28 @@ class RshowViewer:
         return info
 
     def step(self, amount: int, index: int = 0):
-        """Step dataset ``index`` by ``amount`` dumps (linked datasets follow)."""
+        """Step dataset ``index`` by ``amount`` dumps (linked datasets follow).
+
+        Stepping past either end stays on the last (or first) dump without reading it
+        again. Returns the dump's information, or ``None`` if it did not change.
+        """
         run = self._run_at(index)
-        info = run.session.dump_info
-        paths = info.neighboring_dumps
-        try:
-            current = paths.index(info.path)
-        except ValueError:
-            current = 0
-        return self.open_in(index, paths[max(0, min(len(paths) - 1, current + amount))])
+        paths = run.info.neighboring_dumps
+        target = paths[max(0, min(len(paths) - 1, run.position + amount))]
+        return None if target == run.info.path else self.open_in(index, target)
 
     def next_path(self, loop: bool = False, index: int = 0) -> Path | None:
+        """The dump after the current one (``None`` at the end unless looping)."""
         runs = self._runs()
-        if not runs or not 0 <= index < len(runs):
+        if not 0 <= index < len(runs):
             return None
-        info = runs[index].session.dump_info
-        paths = info.neighboring_dumps
-        try:
-            position = paths.index(info.path) + 1
-        except ValueError:
-            position = 0
+        paths, position = runs[index].info.neighboring_dumps, runs[index].position + 1
         if position < len(paths):
             return paths[position]
-        return paths[0] if loop and paths else None
+        return paths[0] if loop else None
 
     def select_primary(self, variable: str, indices=()) -> FieldSelection:
         selection = self._validate_selection(FieldSelection(variable, tuple(indices)))
-        if selection != self._primary:
-            self.clear_locked_ranges()
         self._primary = selection
         return self._resolved_selection(selection)
 
@@ -488,8 +440,6 @@ class RshowViewer:
             )
             for panel in panels
         )
-        if normalized != self._additional_panels:
-            self.clear_locked_ranges()
         self._additional_panels = normalized
         self._panel_settings = self._fit_settings(
             self._panel_settings, len(normalized) + 1
@@ -516,9 +466,7 @@ class RshowViewer:
             )
             for panel in panels
         )
-        settings = tuple(self._validated_settings(panel.settings) for panel in panels)
-        if selections != (self._primary, *self._additional_panels):
-            self.clear_locked_ranges()
+        settings = tuple(panel.settings for panel in panels)
         self._primary = selections[0]
         self._additional_panels = selections[1:]
         self._panel_settings = settings
@@ -527,22 +475,10 @@ class RshowViewer:
     def set_panel_settings(self, index: int, settings: PanelSettings) -> PanelSettings:
         if not 0 <= index < len(self._panel_settings):
             raise InvalidSelectionError(f"There is no panel {index}")
-        settings = self._validated_settings(settings)
         updated = list(self._panel_settings)
         updated[index] = settings
         self._panel_settings = tuple(updated)
         return settings
-
-    @staticmethod
-    def _validated_settings(settings: PanelSettings) -> PanelSettings:
-        if not isinstance(settings, PanelSettings):
-            raise InvalidSelectionError("Panel settings are required")
-        return settings
-
-    def _apply_to_all_panels(self, **fields) -> None:
-        self._panel_settings = tuple(
-            replace(settings, **fields) for settings in self._panel_settings
-        )
 
     def set_slice(
         self,
@@ -562,71 +498,17 @@ class RshowViewer:
             and selected_plane is self._slice_spec.plane
         ):
             selected_position = self._slice_spec.position
-        previous = self._slice_spec
         self._slice_spec = SliceSpec(selected_plane, selected_position, selected_swap)
-        self._normalize_slice()
-        if self._slice_spec != previous:
-            self.clear_locked_ranges()
-        return self.slice_state
-
-    def set_lineout(
-        self,
-        direction: LineoutDirection | str | None = None,
-        position: float | None = None,
-        reset_position: bool = False,
-    ) -> LineoutState | None:
-        selected = (
-            self._lineout_spec.direction
-            if direction is None
-            else LineoutDirection(direction)
-        )
-        selected_position = None if reset_position else position
-        if (
-            position is None
-            and not reset_position
-            and selected is self._lineout_spec.direction
-        ):
-            selected_position = self._lineout_spec.position
-        previous = self._lineout_spec
-        self._lineout_spec = LineoutSpec(selected, selected_position)
-        state = self.lineout_state
+        state = self.slice_state
         if state is not None:
-            self._lineout_spec = state.spec
-        if self._lineout_spec != previous:
-            self.clear_locked_ranges()
-        self._apply_to_all_panels(lineout=self._lineout_spec)
+            self._slice_spec = state.spec
         return state
-
-    def step_lineout(self, cells: int) -> LineoutState | None:
-        state = self.lineout_state
-        if state is None:
-            return None
-        position = min(
-            max(state.spec.position + cells * state.step, state.minimum), state.maximum
-        )
-        return self.set_lineout(position=position)
-
-    def set_reflection(
-        self, reflection: Reflection | None = None, **flags
-    ) -> Reflection:
-        """Set which domain boundaries a 2-D plot or lineout is mirrored across."""
-        selected = (
-            reflection if reflection is not None else replace(self._reflection, **flags)
-        )
-        if selected != self._reflection:
-            self.clear_locked_ranges()
-        self._reflection = selected
-        self._apply_to_all_panels(reflection=selected)
-        return selected
 
     def step_slice(self, cells: int) -> SliceState | None:
         state = self.slice_state
         if state is None:
             return None
-        position = min(
-            max(state.spec.position + cells * state.step, state.minimum), state.maximum
-        )
-        return self.set_slice(position=position)
+        return self.set_slice(position=state.spec.position + cells * state.step)
 
     def set_render_mode(self, mode: RenderMode | str) -> RenderMode:
         selected = RenderMode(mode)
@@ -636,12 +518,7 @@ class RshowViewer:
             state = self.slice_state
             if state is not None:
                 self._scene_slices = (SceneSlice(state.spec),)
-        was_lineout = self._render_mode is RenderMode.LINEOUT_1D
         self._render_mode = selected
-        if selected is RenderMode.LINEOUT_1D:
-            self._apply_to_all_panels(as_lineout=True)
-        elif was_lineout:
-            self._apply_to_all_panels(as_lineout=False)
         return selected
 
     def set_scene_slices(self, slices) -> tuple[SceneSlice, ...]:
@@ -717,7 +594,6 @@ class RshowViewer:
         if additional_panels is not None:
             self.set_additional_panels(additional_panels)
         if limits is not None:
-            self._limits = limits
             self._panel_settings = tuple(
                 replace(
                     settings,
@@ -731,23 +607,20 @@ class RshowViewer:
             )
         if style is not None:
             self._style = style
-            self._apply_to_all_panels(
-                colormap=style.colormap,
-                logarithmic=style.logarithmic,
-                show_block_outlines=style.show_block_outlines,
-                equal_aspect=style.equal_aspect,
+            self._panel_settings = tuple(
+                replace(
+                    settings,
+                    colormap=style.colormap,
+                    logarithmic=style.logarithmic,
+                    show_block_outlines=style.show_block_outlines,
+                    equal_aspect=style.equal_aspect,
+                )
+                for settings in self._panel_settings
             )
 
     def set_style(self, style: PlotStyle) -> None:
         """Set the figure-wide style without touching any panel's own settings."""
         self._style = style
-
-    def clear_series_ranges(self) -> None:
-        self._series_ranges.clear()
-
-    @property
-    def series_ranges_active(self) -> bool:
-        return bool(self._series_ranges) and self._value_scale_locked
 
     def find_series_ranges(self, progress=None) -> list[AxisLimits] | None:
         """Find every panel's value range over all open series and lock to it.
@@ -765,13 +638,11 @@ class RshowViewer:
             raise DumpOpenError("No dump is open")
         panels = self.panels
         series = [
-            tuple(run.session.dump_info.neighboring_dumps)
-            or (run.session.dump_info.path,)
-            for run in (self._visible_runs() or self._runs())
+            run.info.neighboring_dumps for run in (self._visible_runs() or self._runs())
         ]
         total = sum(len(paths) for paths in series)
         found = [None] * len(panels)
-        reader = RshowSession(self._reader_factory)
+        reader = RshowSession(self.reader_factory)
         done = 0
         try:
             for paths in series:
@@ -785,7 +656,7 @@ class RshowViewer:
                         continue
                     for index, panel in enumerate(panels):
                         try:
-                            limits = self._series_limits(reader.dataset, (), panel)
+                            limits = self._value_limits(reader.dataset, panel)
                         except Exception:
                             continue
                         found[index] = (
@@ -809,35 +680,20 @@ class RshowViewer:
                 ] = limits
         return results
 
-    def _series_limits(self, dataset, extra, panel) -> AxisLimits:
+    def _value_limits(self, dataset, panel) -> AxisLimits:
         settings = panel.settings
-        selection = replace(
-            panel.selection,
-            slice_spec=(
-                self.slice_state.spec
-                if self.dump_info.dimension is PlotDimension.THREE_D
-                else None
-            ),
-        )
-        datasets = (dataset, *extra)
-        if self._panel_lineout(settings):
-            datasets = tuple(
-                LineoutView(item, settings.lineout, settings.reflection)
-                for item in datasets
-            )
         limits = suggest_ranges(
-            datasets[0],
-            selection,
+            self._view(dataset, settings),
+            panel.selection,
             settings.logarithmic,
             self._style.log_floor,
-            datasets[1:],
         ).limits
-        return AxisLimits(
-            y_min=limits.y_min,
-            y_max=limits.y_max,
-            value_min=limits.value_min,
-            value_max=limits.value_max,
-        )
+        return self._only_values(limits)
+
+    @staticmethod
+    def _only_values(limits: AxisLimits) -> AxisLimits:
+        """The part of ``limits`` that depends on field values, not on the mesh."""
+        return replace(limits, x_min=None, x_max=None)
 
     @staticmethod
     def _union_limits(first: AxisLimits, second: AxisLimits) -> AxisLimits:
@@ -893,10 +749,9 @@ class RshowViewer:
             and self.dump_info.dimension is PlotDimension.THREE_D
             and self._scene_slices
         ):
-            datasets = self.visible_datasets() or (self.dataset,)
             blocks = tuple(
                 block
-                for dataset in datasets
+                for dataset in shown
                 for scene_slice in self._scene_slices
                 if scene_slice.visible
                 for block in dataset.select_blocks(
@@ -907,19 +762,20 @@ class RshowViewer:
                 blocks, settings.logarithmic, self._style.log_floor
             )
             limits = replace(limits, value_min=low, value_max=high)
+        line = lineout or self.dump_info.dimension is PlotDimension.ONE_D
         if self._value_scale_locked:
-            low, high = self._range_for(
-                selected, limits.value_min, limits.value_max, settings
+            locked = self._locked_limits(selected, settings)
+            if locked is None:
+                locked = self._only_values(limits)
+                self._locked_ranges[self._range_key(selected, settings)] = locked
+            limits = replace(
+                limits, value_min=locked.value_min, value_max=locked.value_max
             )
-            limits = replace(limits, value_min=low, value_max=high)
-            series = self._series_ranges.get(self._range_key(selected, settings))
-            if series is not None and (
-                lineout or self.dump_info.dimension is PlotDimension.ONE_D
-            ):
-                limits = replace(limits, y_min=series.y_min, y_max=series.y_max)
+            if line:
+                limits = replace(limits, y_min=locked.y_min, y_max=locked.y_max)
         if preserve_spatial_limits:
             current = settings.limits
-            if self.dump_info.dimension is PlotDimension.ONE_D or lineout:
+            if line:
                 limits = replace(limits, x_min=current.x_min, x_max=current.x_max)
             else:
                 limits = replace(
@@ -931,57 +787,48 @@ class RshowViewer:
                 )
         return replace(ranges, limits=limits)
 
+    def lock_range(self, panel: int) -> None:
+        """Lock panel ``panel`` to the value limits it is currently set to.
+
+        Call it when the user types limits while the value scale is locked. Limits left
+        blank stay as they were locked.
+        """
+        if not self._value_scale_locked:
+            return
+        spec = self.panels[panel]
+        current = self.suggested_ranges(spec.selection, panel=panel).limits
+        chosen = {
+            name: value
+            for name in ("y_min", "y_max", "value_min", "value_max")
+            if (value := getattr(spec.settings.limits, name)) is not None
+        }
+        self._locked_ranges[self._range_key(spec.selection, spec.settings)] = (
+            self._only_values(replace(current, **chosen))
+        )
+
     def plot_request(self) -> PlotRequest:
         primary = self._require_selection()
-        additional = self.additional_panels
-        dimension = self.dump_info.dimension
         panels = []
-        for selection, settings in zip((primary, *additional), self._panel_settings):
-            if dimension is PlotDimension.TWO_D and settings.as_lineout:
-                settings = replace(
-                    settings, lineout=self.lineout_state_for(settings.lineout).spec
+        for index, panel in enumerate(self.panels):
+            settings, locked = panel.settings, None
+            if self._panel_lineout(settings):
+                spec = self.lineout_state_for(settings.lineout).spec
+                settings = replace(settings, lineout=spec)
+            if self._value_scale_locked:
+                limits = (
+                    self._locked_limits(panel.selection, settings)
+                    or self.suggested_ranges(panel.selection, panel=index).limits
                 )
-            locked = (
-                self._range_for(selection, settings=settings)
-                if self._value_scale_locked
-                else None
-            )
-            panels.append(PanelSpec(selection, settings, locked))
-        value_ranges = tuple(
-            (panel.selection, *panel.locked_range)
-            for panel in panels
-            if panel.locked_range is not None
-        )
-        first = panels[0].settings
-        lineout_panel = next(
-            (
-                panel.settings
-                for panel in panels
-                if dimension is PlotDimension.TWO_D and panel.settings.as_lineout
-            ),
-            None,
-        )
-        if dimension is PlotDimension.THREE_D:
-            mode = (
-                self._render_mode
-                if self._render_mode is not RenderMode.LINEOUT_1D
-                else RenderMode.SLICE_2D
-            )
-        elif lineout_panel is not None:
-            mode = RenderMode.LINEOUT_1D
-        else:
-            mode = RenderMode.SLICE_2D
+                locked = limits.value_min, limits.value_max
+            panels.append(PanelSpec(panel.selection, settings, locked))
         return PlotRequest(
             primary,
-            additional,
-            first.limits,
+            self.additional_panels,
+            panels[0].settings.limits,
             self._style,
-            value_ranges,
-            mode,
+            self._render_mode,
             self._scene_slices,
             self._camera,
-            None if lineout_panel is None else lineout_panel.lineout,
-            first.reflection,
             tuple(panels),
         )
 
@@ -1006,7 +853,7 @@ class RshowViewer:
         """
         if self.dataset is None:
             return self.open(path)
-        staged = RshowSession(self._reader_factory)
+        staged = RshowSession(self.reader_factory)
         try:
             initial = staged.open(Path(path))
             candidates = (initial.path,) + tuple(
@@ -1026,7 +873,7 @@ class RshowViewer:
                 self._notices.append(
                     f"The new dataset stays at the dump you chose: {brief(exc, 300)}"
                 )
-        return run.session.dump_info
+        return run.info
 
     def close_dataset(self, index: int) -> None:
         """Close dataset ``index``; closing the primary promotes the next one."""
@@ -1046,11 +893,10 @@ class RshowViewer:
         self._primary_run.linked = successor.linked
         self._primary_run.name = successor.name
         self._primary_run.times = successor.times
-        successor.session.close()
-        self._normalize_selections()
-        self._normalize_slice()
-        self._normalize_lineout()
-        self._normalize_scene_slices()
+        # What is shown first is now another result: limits chosen for the closed one
+        # do not carry over.
+        self._last_result_transition = ResultTransition.NEW_RESULT
+        self._normalize_for_result()
 
     def set_dataset_name(self, index: int, name: str) -> None:
         """Give dataset ``index`` a name of your own (blank restores the automatic one).
@@ -1090,15 +936,16 @@ class RshowViewer:
 
     def _run_time(self, run: "_Run", path: Path) -> float | None:
         path = Path(path)
-        if path not in run.times:
-            run.times[path] = self._time_reader(path)
-        return run.times[path]
+        time = run.times.get(path)
+        if time is None:  # unread, or unreadable so far (it may be being written)
+            time = run.times[path] = self._time_reader(path)
+        return time
 
     def _match_path(self, run: "_Run", driver: "_Run", driver_path: Path | None = None):
         """The dump of ``run`` that corresponds to the driver's dump."""
-        driver_info = driver.session.dump_info
+        driver_info = driver.info
         driver_path = driver_info.path if driver_path is None else Path(driver_path)
-        paths = run.session.dump_info.neighboring_dumps
+        paths = run.info.neighboring_dumps
         if self._match_mode is MatchMode.TIME:
             target = (
                 driver_info.time
@@ -1118,11 +965,15 @@ class RshowViewer:
 
     def _sync_one(self, run: "_Run", driver: "_Run") -> None:
         target = self._match_path(run, driver)
-        if target == run.session.dump_info.path:
+        if target == run.info.path:
             return
-        paths = run.session.dump_info.neighboring_dumps
-        candidates = (target,) + tuple(path for path in paths if path != target)
-        staged = RshowSession(self._reader_factory)
+        # If that dump cannot be read (it may still be being written), show the
+        # nearest one that can.
+        paths = run.info.neighboring_dumps
+        wanted = paths.index(target)
+        nearest = sorted(range(len(paths)), key=lambda i: abs(i - wanted))
+        candidates = [paths[i] for i in nearest[:SYNC_CANDIDATES]]
+        staged = RshowSession(self.reader_factory)
         try:
             self._open_staged(
                 staged, candidates, self._adopt_prefetched(staged, target)
@@ -1179,7 +1030,7 @@ class RshowViewer:
         runs = self._runs()
         if not runs:
             raise DumpOpenError("No dump is open")
-        frames = runs[0].session.dump_info.neighboring_dumps
+        frames = runs[0].info.neighboring_dumps
         plans, labels = [], []
         for entry, run in zip(self.datasets, runs):
             if run.hidden:
@@ -1191,7 +1042,7 @@ class RshowViewer:
                     self._match_path(run, runs[0], path) for path in frames
                 )
             else:
-                per_frame = (run.session.dump_info.path,) * len(frames)
+                per_frame = (run.info.path,) * len(frames)
             plans.append(tuple(per_frame))
             labels.append(entry.label)
         if not plans:
@@ -1213,8 +1064,6 @@ class RshowViewer:
 
     @staticmethod
     def _same_result_series(first: Path, second: Path) -> bool:
-        first = Path(first).expanduser().resolve()
-        second = Path(second).expanduser().resolve()
         if first == second:
             return True
         first_key = phdf_series_key(first)
@@ -1241,9 +1090,8 @@ class RshowViewer:
                     and info.dimension is not self.dump_info.dimension
                 ):
                     raise InvalidSelectionError("it has a different dimensionality")
-                for selection in (self._primary, *self._additional_panels):
-                    if selection is not None:
-                        staged.dataset.variable_info(selection.variable)
+                for selection in self._shown_selections():
+                    staged.dataset.variable_info(selection.variable)
                 return info
             except Exception as exc:
                 problems.append(f"{Path(candidate).name}: {exc}")
@@ -1270,6 +1118,12 @@ class RshowViewer:
             run.session.dataset.variable_info(selection.variable)
         self.dataset.select_blocks(self._resolved_selection(selection))
         return FieldSelection(selection.variable, tuple(selection.indices))
+
+    def _shown_selections(self) -> list[FieldSelection]:
+        """The field of every panel (none before the first dump is open)."""
+        if self._primary is None:
+            return []
+        return [self.primary_selection, *self.additional_panels]
 
     def _resolved_selection(self, selection: FieldSelection) -> FieldSelection:
         slice_spec = (
@@ -1326,29 +1180,17 @@ class RshowViewer:
             for index, size in zip(selection.indices, variable.selectable_shape)
         )
 
-    def _normalize_slice(self) -> None:
-        state = self.slice_state
-        if state is not None:
-            self._slice_spec = state.spec
-
-    def _normalize_lineout(self) -> None:
-        state = self.lineout_state
-        if state is not None:
-            self._lineout_spec = state.spec
-        # Each panel's lineout must stay inside the (possibly new) domain.
-        self._panel_settings = tuple(
-            (
+    def _normalize_lineouts(self) -> None:
+        """Move each panel's lineout inside the (possibly new) domain."""
+        if self.lineout_state_for(LineoutSpec()) is not None:
+            self._panel_settings = tuple(
                 replace(settings, lineout=self.lineout_state_for(settings.lineout).spec)
-                if self.lineout_state_for(settings.lineout) is not None
-                else settings
+                for settings in self._panel_settings
             )
-            for settings in self._panel_settings
-        )
 
-    def _view(self, dataset, settings: PanelSettings | None = None):
+    def _view(self, dataset, settings: PanelSettings):
         """Return ``dataset`` or, for a lineout panel, its 1-D lineout view."""
-        settings = self._panel_settings[0] if settings is None else settings
-        if dataset is None or not self._panel_lineout(settings):
+        if not self._panel_lineout(settings):
             return dataset
         return LineoutView(dataset, settings.lineout, settings.reflection)
 
@@ -1363,10 +1205,7 @@ class RshowViewer:
         normalized = []
         for item in self._scene_slices:
             low, high, _ = self.dataset.slice_bounds(item.spec.plane)
-            position = item.spec.position
-            if position is None:
-                position = 0.5 * (low + high)
-            position = min(max(float(position), low), high)
+            position = _placed(item.spec.position, low, high)
             normalized.append(replace(item, spec=replace(item.spec, position=position)))
         self._scene_slices = tuple(normalized)
 
@@ -1377,6 +1216,11 @@ class RshowViewer:
             raise InvalidSelectionError("Scene slice opacity must be between 0 and 1")
         return replace(item, opacity=opacity, visible=bool(item.visible))
 
+    def _locked_limits(self, selection, settings) -> AxisLimits | None:
+        """The value limits this panel content is locked to, once they are known."""
+        key = self._range_key(selection, settings)
+        return self._locked_ranges.get(key) or self._series_ranges.get(key)
+
     def _range_key(self, selection, settings):
         return (
             selection,
@@ -1385,29 +1229,3 @@ class RshowViewer:
             settings.lineout if self._panel_lineout(settings) else None,
             settings.reflection,
         )
-
-    def _range_for(
-        self,
-        selection: FieldSelection,
-        suggested_low: float | None = None,
-        suggested_high: float | None = None,
-        settings: PanelSettings | None = None,
-    ) -> tuple[float, float]:
-        settings = self._panel_settings[0] if settings is None else settings
-        key = self._range_key(selection, settings)
-        series = self._series_ranges.get(key)
-        if series is not None:
-            return series.value_min, series.value_max
-        if key not in self._locked_ranges:
-            if suggested_low is None or suggested_high is None:
-                datasets = self.visible_datasets() or (self.dataset,)
-                blocks = tuple(
-                    block
-                    for dataset in datasets
-                    for block in self._view(dataset, settings).select_blocks(selection)
-                )
-                suggested_low, suggested_high = finite_range(
-                    blocks, settings.logarithmic, self._style.log_floor
-                )
-            self._locked_ranges[key] = (suggested_low, suggested_high)
-        return self._locked_ranges[key]

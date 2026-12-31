@@ -10,6 +10,7 @@
 # license in this material to reproduce, prepare derivative works, distribute copies to
 # the public, perform publicly and display publicly, and to permit others to do so.
 # ========================================================================================
+# This file was made with the assistance of generative AI.
 
 """TeX-style text rendering for publication-quality figures.
 
@@ -192,7 +193,7 @@ def custom_text(text: str) -> str:
 def style_appearance(appearance: Any, mode: str) -> Any:
     """Return ``appearance`` with fonts and number formats for a TeX-style mode."""
     mode = normalize_text_rendering(mode)
-    if appearance is None or mode == STANDARD:
+    if mode == STANDARD:
         return appearance
     return replace(
         appearance,

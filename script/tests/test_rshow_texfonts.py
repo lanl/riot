@@ -12,7 +12,6 @@
 # ========================================================================================
 
 import unittest
-from types import SimpleNamespace
 from unittest.mock import patch
 
 import matplotlib as mpl
@@ -79,17 +78,11 @@ class TexFontsTests(unittest.TestCase):
         )
 
     def test_theme_appearances_pass_through_text_rendering(self):
-        import rshowlib
-
         for theme in ("dark", "classic"):
-            plain = appearance.build_plot_appearance(rshowlib, theme)
-            tex = appearance.build_plot_appearance(rshowlib, theme, "computer_modern")
+            plain = appearance.build_plot_appearance(theme)
+            tex = appearance.build_plot_appearance(theme, "computer_modern")
             self.assertNotEqual(plain.typography.font_family, ("cmr10",))
             self.assertEqual(tex.typography.font_family, ("cmr10",))
-        unsupported = SimpleNamespace(RSHOW_CAPABILITIES=set())
-        self.assertIsNone(
-            appearance.build_plot_appearance(unsupported, "dark", "computer_modern")
-        )
 
 
 class ComputerModernRenderTests(unittest.TestCase):

@@ -44,6 +44,7 @@ from rshowlib import (
     export_movie,
     publication_appearance,
 )
+from rshowlib.context import resolve_context
 
 
 class FakeDataset:
@@ -59,11 +60,8 @@ class FakeDataset:
             return (np.array([1.0, 2.0]),)
         return (np.array([[1.0, 2.0], [3.0, 4.0]]),)
 
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *_args):
-        return None
+    def close(self):
+        pass
 
 
 def make_figure():
@@ -172,9 +170,8 @@ class AppearanceTests(unittest.TestCase):
 
     def test_three_dimensional_auto_zoom_uses_canvas_aspect(self):
         request = PlotRequest(FieldSelection("rho"))
-        renderer = RshowRenderer()
-        square = renderer._context(request, (700, 700))
-        wide = renderer._context(request, (1400, 700))
+        square = resolve_context(request.style, (700, 700))
+        wide = resolve_context(request.style, (1400, 700))
         self.assertEqual(square.three_dimensional_zoom, 1.0)
         self.assertEqual(wide.three_dimensional_zoom, 1.25)
 
@@ -184,7 +181,7 @@ class AppearanceTests(unittest.TestCase):
         )
         request = replace(request, style=PlotStyle(appearance=fixed))
         self.assertEqual(
-            renderer._context(request, (1400, 700)).three_dimensional_zoom,
+            resolve_context(request.style, (1400, 700)).three_dimensional_zoom,
             1.0,
         )
 
@@ -197,8 +194,9 @@ class AppearanceTests(unittest.TestCase):
         axis = figure.axes[0]
         self.assertEqual(axis.lines[0].get_color(), DEFAULT_LINE_COLORS[0])
         self.assertAlmostEqual(axis.lines[0].get_linewidth(), 1.54)
-        self.assertEqual(axis.lines[1].get_color(), "black")
-        self.assertAlmostEqual(axis.lines[1].get_linewidth(), 0.495)
+        (outlines,) = axis.collections
+        self.assertTrue(np.allclose(outlines.get_color()[0], to_rgba("black")))
+        self.assertAlmostEqual(outlines.get_linewidth()[0], 0.495)
         self.assertTrue(np.allclose(figure.get_facecolor(), to_rgba("white")))
         self.assertTrue(np.allclose(axis.get_facecolor(), to_rgba("white")))
         self.assertAlmostEqual(axis.spines["left"].get_linewidth(), 1.1)

@@ -10,8 +10,9 @@
 # license in this material to reproduce, prepare derivative works, distribute copies to
 # the public, perform publicly and display publicly, and to permit others to do so.
 # ========================================================================================
+# This file was made with the assistance of generative AI.
 
-"""Which per-panel limits "Apply changes to all panels" may copy between panels."""
+"""What "Apply changes to all panels" and "Copy to all" carry between panels."""
 
 from dataclasses import replace
 
@@ -101,3 +102,20 @@ def propagate_changes(
     if limits:
         result = replace(result, limits=replace(result.limits, **limits))
     return result
+
+
+def copy_settings(
+    source: PanelSettings, target: PanelSettings, one_dimensional: bool = False
+) -> PanelSettings:
+    """Return ``target`` with the look of ``source`` ("Copy to all").
+
+    Its variable's own settings stay: hidden state, labels, name, color range, and
+    limits that mean something else on ``source``.
+    """
+    updates = {name: getattr(source, name) for name in _PLAIN_FIELDS}
+    result = replace(
+        target, lineout=source.lineout, reflection=source.reflection, **updates
+    )
+    shared = shareable_limits(source, result, one_dimensional)
+    limits = {name: getattr(source.limits, name) for name in shared}
+    return replace(result, limits=replace(result.limits, **limits))

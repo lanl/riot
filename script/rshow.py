@@ -11,6 +11,7 @@
 # license in this material to reproduce, prepare derivative works, distribute copies to
 # the public, perform publicly and display publicly, and to permit others to do so.
 # ========================================================================================
+# This file was made with the assistance of generative AI.
 
 """Backward-compatible entry point for the rshow PHDF viewer."""
 
@@ -19,6 +20,12 @@ import os
 import sys
 
 FRONTENDS = {"qt": "rshowlib.qt_app", "tk": "rshowlib.tk_app"}
+
+
+def display_available() -> bool:
+    """False on a Linux machine without a display (for example over plain ``ssh``)."""
+    variables = ("DISPLAY", "WAYLAND_DISPLAY", "QT_QPA_PLATFORM")
+    return not sys.platform.startswith("linux") or any(map(os.environ.get, variables))
 
 
 def main(argv=None) -> int:
@@ -48,6 +55,13 @@ def main(argv=None) -> int:
             file=sys.stderr,
         )
         return 2
+    if not display_available() and not {"-h", "--help"} & set(remaining):
+        # Qt would abort the process here without a word about the reason.
+        print(
+            "rshow: no display is available (over ssh, connect with 'ssh -X')",
+            file=sys.stderr,
+        )
+        return 1
     order = (
         ["qt", "tk"] if choice == "auto" else [choice, "tk" if choice == "qt" else "qt"]
     )

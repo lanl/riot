@@ -10,6 +10,7 @@
 # license in this material to reproduce, prepare derivative works, distribute copies to
 # the public, perform publicly and display publicly, and to permit others to do so.
 # ========================================================================================
+# This file was made with the assistance of generative AI.
 
 """Backend-neutral still-image and animation export."""
 
@@ -117,47 +118,30 @@ def save_figure(
         raise RshowError(f"Could not save figure to {destination}: {exc}") from exc
 
 
-def _content_frame_size(
-    path,
-    extra_paths,
-    run_labels,
-    figure,
-    request,
-    renderer,
-    reader_factory,
-    width,
-    height,
-):
-    """Even pixel size for movie frames that fit the plot's content.
+def _even(inches: float) -> int:
+    """Pixels at the movie resolution, rounded down to the even number H.264 needs."""
+    return max(2, int(round(inches * MOVIE_DPI)) // 2 * 2)
 
-    The first dump is rendered at the window size and measured; the frame keeps the
-    content's aspect ratio and fills the same box as the window. Falls back to the
-    window size if anything goes wrong.
-    """
-    extras = []
-    try:
-        for extra in extra_paths:
-            extras.append(DumpDataset(extra, reader_factory))
-        with DumpDataset(path, reader_factory) as dataset:
-            renderer.render(
-                figure,
-                dataset,
-                request,
-                (width, height),
-                extra_datasets=tuple(extras),
-                run_labels=run_labels,
-            )
-            box = content_bbox(figure)
-        full_width, full_height = width / MOVIE_DPI, height / MOVIE_DPI
-        scale = min(full_width / box.width, full_height / box.height)
-        new_width = max(2, int(round(box.width * scale * MOVIE_DPI)) // 2 * 2)
-        new_height = max(2, int(round(box.height * scale * MOVIE_DPI)) // 2 * 2)
-        return new_width, new_height
-    except Exception:
-        return width, height
-    finally:
-        for extra in extras:
-            extra.close()
+
+def _movie_writer(suffix: str, fps: float):
+    if suffix not in {".mp4", ".gif"}:
+        raise ExportDependencyError("Movie filename must end in .mp4 or .gif")
+    name, instruction = "pillow", "install Pillow"
+    if suffix == ".mp4":
+        configure_ffmpeg()
+        name, instruction = "ffmpeg", "install ffmpeg"
+    if not animation.writers.is_available(name):
+        raise ExportDependencyError(
+            f"{name} is unavailable; {instruction} to export {suffix} files"
+        )
+    if suffix == ".gif":
+        return animation.PillowWriter(fps=fps)
+    return animation.FFMpegWriter(
+        fps=fps,
+        codec="libx264",
+        extra_args=["-pix_fmt", "yuv420p", "-movflags", "+faststart"],
+        metadata={"artist": "PHDF Plot Viewer"},
+    )
 
 
 def export_movie(
@@ -177,126 +161,95 @@ def export_movie(
 
     ``extra_paths`` holds, for every further dataset drawn next to the main one, the
     dump to use at each frame (same length as ``paths``); ``run_labels`` name all
-    the datasets.
+    the datasets. ``figure`` only provides the size and resolution to draw at. The
+    movie appears at ``destination`` once it is complete; a file already there is left
+    alone if the export fails or is cancelled.
     """
-    paths = tuple(Path(path) for path in paths)
     destination = Path(destination)
+    frames = list(
+        zip(*(tuple(Path(p) for p in plan) for plan in (paths, *(extra_paths or ()))))
+    )
     if not math.isfinite(fps) or fps <= 0:
         raise ExportDependencyError("Frames per second must be finite and positive")
     if len(paths) < 2:
         raise ExportDependencyError("Movie export requires at least two PHDF dumps")
-    suffix = destination.suffix.lower()
-    if suffix not in {".mp4", ".gif"}:
-        raise ExportDependencyError("Movie filename must end in .mp4 or .gif")
-    writer_name = "ffmpeg" if suffix == ".mp4" else "pillow"
-    if suffix == ".mp4":
-        configure_ffmpeg()
-    if not animation.writers.is_available(writer_name):
-        instruction = "install ffmpeg" if suffix == ".mp4" else "install Pillow"
-        raise ExportDependencyError(
-            f"{writer_name} is unavailable; {instruction} to export {suffix} files"
-        )
-    writer = (
-        animation.FFMpegWriter(
-            fps=fps,
-            codec="libx264",
-            extra_args=["-pix_fmt", "yuv420p", "-movflags", "+faststart"],
-            metadata={"artist": "PHDF Plot Viewer"},
-        )
-        if suffix == ".mp4"
-        else animation.PillowWriter(fps=fps)
-    )
-    extra_paths = tuple(tuple(Path(p) for p in plan) for plan in (extra_paths or ()))
-    if any(len(plan) != len(paths) for plan in extra_paths):
+    if any(len(plan) != len(paths) for plan in extra_paths or ()):
         raise ExportDependencyError("Each extra dataset needs one dump per movie frame")
-    primary_prefetch = DumpPrefetcher(reader_factory)
-    extra_prefetch = [DumpPrefetcher(reader_factory) for _ in extra_paths]
-    original_size = tuple(figure.get_size_inches())
-    # Frames are drawn on a private off-screen figure. Rendering into the window's
-    # own figure resizes and clears it dozens of times while its canvas keeps
-    # repainting (the progress dialog runs the event loop), which shows up in the
-    # app as flicker and noise.
-    figure = Figure(figsize=original_size, dpi=figure.dpi)
-    FigureCanvasAgg(figure)
-    width = max(2, int(round(original_size[0] * MOVIE_DPI)) // 2 * 2)
-    height = max(2, int(round(original_size[1] * MOVIE_DPI)) // 2 * 2)
-    locked_size = (width / MOVIE_DPI, height / MOVIE_DPI)
-    hold = getattr(renderer, "hold_text_scales", None)
-    if callable(hold):
-        hold(True)  # fixed type sizes from frame to frame
-    try:
-        figure.set_size_inches(*locked_size, forward=False)
-        # Fit the frame to the plot instead of the window: measure the first frame
-        # and size every frame to its content.
-        width, height = _content_frame_size(
-            paths[0],
-            tuple(plan[0] for plan in extra_paths),
-            tuple(run_labels),
-            figure,
-            request,
-            renderer,
-            reader_factory,
-            width,
-            height,
-        )
-        locked_size = (width / MOVIE_DPI, height / MOVIE_DPI)
-        figure.set_size_inches(*locked_size, forward=False)
-        with mpl.rc_context({"savefig.bbox": None}):
-            with writer.saving(figure, str(destination), dpi=MOVIE_DPI):
-                for number, path in enumerate(paths, start=1):
-                    if is_cancelled is not None and is_cancelled():
-                        raise ExportCancelled("Movie export was cancelled")
-                    # Load the following frame while this one renders.
-                    if number < len(paths):
-                        selections = (request.primary, *request.additional_panels)
-                        primary_prefetch.request(paths[number], selections)
-                        for prefetcher, plan in zip(extra_prefetch, extra_paths):
-                            prefetcher.request(plan[number], selections)
-                    primary_dataset = primary_prefetch.take(path) or DumpDataset(
-                        path, reader_factory
-                    )
-                    with primary_dataset as dataset:
-                        extras = [
-                            prefetcher.take(plan[number - 1])
-                            or DumpDataset(plan[number - 1], reader_factory)
-                            for prefetcher, plan in zip(extra_prefetch, extra_paths)
-                        ]
-                        try:
-                            renderer.render(
-                                figure,
-                                dataset,
-                                request,
-                                (width, height),
-                                extra_datasets=tuple(extras),
-                                run_labels=tuple(run_labels),
-                            )
-                            renderer.refresh_rasters(figure, dpi=MOVIE_DPI)
-                            figure.set_size_inches(*locked_size, forward=False)
-                            writer.grab_frame()
-                        finally:
-                            for extra in extras:
-                                extra.close()
-                    if on_progress is not None:
-                        on_progress(number, len(paths), path)
-        if destination.exists() and destination.stat().st_size < MIN_VALID_MOVIE_BYTES:
-            raise ExportDependencyError(
-                f"The movie file is only {destination.stat().st_size} bytes; no valid frames were written"
+    writer = _movie_writer(destination.suffix.lower(), fps)
+    partial = destination.with_name(
+        f".{destination.stem}.partial-{os.getpid()}{destination.suffix}"
+    )
+    # Frames are drawn on a private off-screen figure: drawing on the window's own
+    # would resize and clear it while its canvas keeps repainting.
+    canvas = Figure(figsize=figure.get_size_inches(), dpi=figure.dpi)
+    FigureCanvasAgg(canvas)
+    # The datasets of the current frame, and of the next one while it is drawn.
+    prefetcher = DumpPrefetcher(reader_factory, slots=2 * len(frames[0]))
+    selections = (request.primary, *request.additional_panels)
+
+    def draw(dumps) -> None:
+        size = tuple(_even(length) for length in canvas.get_size_inches())
+        datasets = []
+        try:
+            for path in dumps:
+                datasets.append(
+                    prefetcher.take(path) or DumpDataset(path, reader_factory)
+                )
+            renderer.render(
+                canvas,
+                datasets[0],
+                request,
+                size,
+                extra_datasets=tuple(datasets[1:]),
+                run_labels=tuple(run_labels),
             )
-    except (ExportCancelled, RshowError):
-        destination.unlink(missing_ok=True)
-        raise
+            renderer.refresh_rasters(canvas, dpi=MOVIE_DPI)
+        finally:
+            for dataset in datasets:
+                dataset.close()
+
+    renderer.hold_text_scales(True)  # fixed type sizes from frame to frame
+    try:
+        # Size the frames to the plot rather than the window: draw the first dump at the
+        # window's size and fit its content's shape into the same box.
+        draw(frames[0])
+        box, full = content_bbox(canvas), canvas.get_size_inches()
+        scale = min(full[0] / box.width, full[1] / box.height)
+        inches = [_even(side * scale) / MOVIE_DPI for side in (box.width, box.height)]
+        canvas.set_size_inches(*inches, forward=False)
+        with (
+            mpl.rc_context({"savefig.bbox": None}),
+            writer.saving(canvas, str(partial), dpi=MOVIE_DPI),
+        ):
+            for number, dumps in enumerate(frames, start=1):
+                if is_cancelled is not None and is_cancelled():
+                    raise ExportCancelled("Movie export was cancelled")
+                if number < len(frames):  # load the next frame while drawing this one
+                    prefetcher.want((*dumps, *frames[number]), selections)
+                draw(dumps)
+                writer.grab_frame()
+                if on_progress is not None:
+                    on_progress(number, len(frames), dumps[0])
+        written = partial.stat().st_size if partial.exists() else None
+        if written is not None:
+            if written < MIN_VALID_MOVIE_BYTES:
+                raise ExportDependencyError(
+                    f"The movie file is only {written} bytes; no valid frames were written"
+                )
+            os.replace(partial, destination)
     except Exception as exc:
-        destination.unlink(missing_ok=True)
-        extra = getattr(exc, "stderr", None) or getattr(exc, "output", None)
-        if isinstance(extra, bytes):
-            extra = extra.decode(errors="replace")
+        # Closing a movie without frames fails too; report what stopped it first.
+        cause = exc.__context__ if isinstance(exc.__context__, ExportCancelled) else exc
+        if isinstance(cause, RshowError):
+            raise cause from None
         detail = f"Could not export movie: {exc}"
-        if extra:
-            detail += f"\n\nffmpeg output:\n{str(extra).strip()[-1500:]}"
+        output = getattr(exc, "stderr", None) or getattr(exc, "output", None)
+        if isinstance(output, bytes):
+            output = output.decode(errors="replace")
+        if output:
+            detail += f"\n\nffmpeg output:\n{str(output).strip()[-1500:]}"
         raise ExportDependencyError(detail) from exc
     finally:
-        if callable(hold):
-            hold(False)
-        primary_prefetch.close()
-        for prefetcher in extra_prefetch:
-            prefetcher.close()
+        partial.unlink(missing_ok=True)
+        renderer.hold_text_scales(False)
+        prefetcher.close()

@@ -16,7 +16,6 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import patch
 
 from rshowlib import appearance
@@ -67,37 +66,9 @@ class AppearanceHelperTest(unittest.TestCase):
         self.assertEqual(appearance.normalize_theme("classic"), "classic")
         self.assertEqual(appearance.normalize_theme("bogus"), appearance.DEFAULT_THEME)
 
-    def test_invalid_stored_colormap_falls_back_to_default(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            preferences = Preferences(Path(directory) / "p.json")
-            preferences.setValue("visualization/colormap", "not_a_map")
-            preferences.setValue(
-                "visualization/colormapDefaultVersion",
-                appearance.COLORMAP_DEFAULT_VERSION,
-            )
-            self.assertEqual(
-                appearance.restore_colormap_setting(preferences, "visualization"),
-                appearance.DEFAULT_COLORMAP,
-            )
-            preferences.setValue("visualization/colormap", "viridis")
-            self.assertEqual(
-                appearance.restore_colormap_setting(preferences, "visualization"),
-                "viridis",
-            )
-
-    def test_customizer_sets_labels_and_hides_grid_only_for_dark_images(self) -> None:
-        from unittest.mock import Mock
-
-        rshow = SimpleNamespace(PlotDimension=SimpleNamespace(TWO_D="2d", THREE_D="3d"))
-        axes = [Mock(), Mock()]
-        artifacts = SimpleNamespace(data_axes=axes, dimension="2d")
-        appearance.customize_render(rshow, artifacts, "dark", ["A", ""])
-        axes[0].set_ylabel.assert_called_once_with("A")
-        axes[1].set_ylabel.assert_not_called()
-        axes[0].grid.assert_called_once()
-        axes[1].grid.reset_mock()
-        appearance.customize_render(rshow, artifacts, "classic", [])
-        self.assertEqual(axes[1].grid.call_count, 0)
+    def test_dark_theme_grids_are_for_line_plots_only(self) -> None:
+        self.assertTrue(appearance.build_plot_appearance("dark").grid.visible)
+        self.assertFalse(appearance.build_plot_appearance("dark").grid.on_images)
 
 
 class TkFrontendTest(unittest.TestCase):

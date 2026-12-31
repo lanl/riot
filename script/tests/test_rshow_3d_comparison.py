@@ -12,7 +12,6 @@
 # ========================================================================================
 
 from pathlib import Path
-from types import SimpleNamespace
 import unittest
 
 import numpy as np
@@ -24,6 +23,7 @@ from rshowlib import (
     DumpDataset,
     FieldSelection,
     PlotDimension,
+    PlotLightingStyle,
     PlotRequest,
     PlotStyle,
     RenderMode,
@@ -33,6 +33,7 @@ from rshowlib import (
     SliceSpec,
     suggest_ranges,
 )
+from rshowlib.rendering import _light_colors
 
 
 class ArrayNode:
@@ -121,7 +122,7 @@ class ThreeDimensionalComparisonTests(unittest.TestCase):
         ) as comparison:
             plot = figure()
             result = renderer.render(
-                plot, primary, request, comparison_dataset=comparison
+                plot, primary, request, extra_datasets=(comparison,)
             )
             self.assertEqual(result.panel_count, 2)
             self.assertEqual(len(captured[0].data_axes), 2)
@@ -303,14 +304,11 @@ class ThreeDimensionalComparisonTests(unittest.TestCase):
     def test_plane_lighting_is_two_sided_and_preserves_alpha(self):
         colors = np.ones((2, 2, 4))
         colors[..., 3] = 0.4
-        context = SimpleNamespace(
-            lighting_enabled=True,
-            light_direction=(0.2, -0.5, 0.8),
-            light_ambient=0.6,
-            light_diffuse=0.4,
+        lighting = PlotLightingStyle(
+            direction=(0.2, -0.5, 0.8), ambient=0.6, diffuse=0.4
         )
-        x_lit = RshowRenderer._light_3d_colors(colors, 0, context)
-        z_lit = RshowRenderer._light_3d_colors(colors, 2, context)
+        x_lit = _light_colors(colors, 0, lighting)
+        z_lit = _light_colors(colors, 2, lighting)
         self.assertTrue(np.allclose(x_lit[..., 3], 0.4))
         self.assertTrue(np.allclose(z_lit[..., 3], 0.4))
         self.assertGreater(z_lit[0, 0, 0], x_lit[0, 0, 0])

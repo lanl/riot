@@ -65,7 +65,7 @@ class PrefetchTests(unittest.TestCase):
 
     def test_take_returns_the_dataset_opened_on_a_worker_thread(self):
         prefetcher = DumpPrefetcher(self.factory)
-        prefetcher.request(self.paths[1], (FieldSelection("rho", (0,)),))
+        prefetcher.want([self.paths[1]], (FieldSelection("rho", (0,)),))
         dataset = prefetcher.take(self.paths[1])
         self.assertEqual(dataset.path, self.paths[1])
         self.assertEqual(self.log, [("run.out1.00001.phdf", self.log[0][1])])
@@ -76,9 +76,9 @@ class PrefetchTests(unittest.TestCase):
     def test_wrong_path_missing_request_and_changed_file_yield_nothing(self):
         prefetcher = DumpPrefetcher(self.factory)
         self.assertIsNone(prefetcher.take(self.paths[0]))
-        prefetcher.request(self.paths[1])
+        prefetcher.want([self.paths[1]])
         self.assertIsNone(prefetcher.take(self.paths[2]))
-        prefetcher.request(self.paths[1])
+        prefetcher.want([self.paths[1]])
         next(iter(prefetcher._pending.values())).result()
         self.paths[1].write_bytes(b"changed contents")
         self.assertIsNone(prefetcher.take(self.paths[1]))
@@ -101,7 +101,7 @@ class PrefetchTests(unittest.TestCase):
             raise RuntimeError("unreadable")
 
         prefetcher = DumpPrefetcher(failing)
-        prefetcher.request(self.paths[1])
+        prefetcher.want([self.paths[1]])
         self.assertIsNone(prefetcher.take(self.paths[1]))
         prefetcher.close()
 
@@ -109,7 +109,7 @@ class PrefetchTests(unittest.TestCase):
         viewer = RshowViewer(self.factory, time_reader=lambda _path: 0.0)
         viewer.open(self.paths[0])
         viewer.select_primary("rho", (0,))
-        viewer.prefetch(self.paths[1])
+        viewer.prefetch_next(depth=1)
         info = viewer.open(self.paths[1])
         self.assertEqual(info.path, self.paths[1])
         self.assertEqual(
@@ -162,10 +162,9 @@ class PrefetchTests(unittest.TestCase):
 
     def test_prefetch_without_selection_or_for_current_dump_is_a_no_op(self):
         viewer = RshowViewer(self.factory, time_reader=lambda _path: 0.0)
-        viewer.prefetch(self.paths[1])
-        viewer.open(self.paths[0])
-        viewer.prefetch(self.paths[0])
-        viewer.prefetch(None)
+        viewer.prefetch_next()  # nothing is open yet
+        viewer.open(self.paths[2])
+        viewer.prefetch_next()  # already at the last dump
         self.assertEqual(len(self.log), 1)
         viewer.close()
 

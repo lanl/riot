@@ -19,13 +19,13 @@ import matplotlib
 matplotlib.use("Agg")
 from matplotlib.figure import Figure
 
-from rshowlib.rendering import RshowRenderer
+from rshowlib.context import resolve_context
+from rshowlib.layout import layout_signature
 
 
 @dataclass(frozen=True)
 class Context:
     font_size: float = 12.0
-    colormap: object = None
 
 
 class LayoutSignatureTests(unittest.TestCase):
@@ -38,14 +38,7 @@ class LayoutSignatureTests(unittest.TestCase):
         return figure, axis
 
     def signature(self, figure, axis, **context):
-        return RshowRenderer._layout_signature(figure, [axis], [], Context(**context))
-
-    def test_signature_ignores_colormap_object_identity(self):
-        figure, axis = self.figure()
-        first = self.signature(figure, axis, colormap=object())
-        second = self.signature(figure, axis, colormap=object())
-        self.assertIsNotNone(first)
-        self.assertEqual(first, second)
+        return layout_signature(figure, [axis], [], Context(**context))
 
     def test_signature_changes_with_tick_label_text_and_fonts(self):
         figure, axis = self.figure()
@@ -55,10 +48,18 @@ class LayoutSignatureTests(unittest.TestCase):
         figure, axis = self.figure()
         self.assertNotEqual(self.signature(figure, axis, font_size=14.0), baseline)
 
+    def test_labels_differing_only_in_digits_share_a_layout(self):
+        figure, axis = self.figure(ylim=(1.2, 1.8))
+        baseline = self.signature(figure, axis)
+        axis.set_ylim(3.2, 3.8)
+        self.assertEqual(self.signature(figure, axis), baseline)
+        axis.set_ylim(-3.8, -3.2)  # the minus sign takes room
+        self.assertNotEqual(self.signature(figure, axis), baseline)
+
     def test_limits_matter_only_when_aspect_depends_on_them(self):
-        figure, axis = self.figure(xlim=(0.0, 1.0), aspect="auto")
+        figure, axis = self.figure(xlim=(0.0, 0.91), aspect="auto")
         auto_a = self.signature(figure, axis)
-        axis.set_xlim(0.0, 0.999)  # same tick strings, different limits
+        axis.set_xlim(0.0, 0.92)  # same tick strings, different limits
         self.assertEqual(self.signature(figure, axis), auto_a)
         figure, axis = self.figure(xlim=(0.0, 1.0), aspect="equal")
         equal_a = self.signature(figure, axis)
@@ -79,12 +80,7 @@ class LayoutSignatureTests(unittest.TestCase):
 
 class FontScaleTests(unittest.TestCase):
     def context(self, scale, publication=False):
-        from rshowlib import (
-            FieldSelection,
-            PlotRequest,
-            PlotStyle,
-            publication_appearance,
-        )
+        from rshowlib import PlotStyle, publication_appearance
 
         style = PlotStyle(
             font_scale=scale,
@@ -92,9 +88,7 @@ class FontScaleTests(unittest.TestCase):
                 publication_appearance() if publication else PlotStyle().appearance
             ),
         )
-        return RshowRenderer()._context(
-            PlotRequest(FieldSelection("f"), style=style), (800, 600)
-        )
+        return resolve_context(style, (800, 600))
 
     def test_font_scale_defaults_to_one_and_scales_every_text_size(self):
         for publication in (False, True):

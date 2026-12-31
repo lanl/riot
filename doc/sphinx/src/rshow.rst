@@ -33,7 +33,8 @@ Front ends
 
 rshow has two front ends over the same toolkit-independent ``rshowlib`` core:
 a Qt front end (``rshowlib.qt_app``) and a Tk front end (``rshowlib.tk_app``).
-Both provide the same features, described below, with the same control names.
+Both provide the same features, described below, with the same control names,
+because everything they do is implemented once (see :ref:`rshow-new-frontend`).
 The two front ends also share one preferences file (see
 :ref:`rshow-preferences`), so a theme or colormap chosen in one is used by the
 other.
@@ -83,7 +84,7 @@ same directory are excluded.
 Basic plotting
 --------------
 
-1. Select **Open dump...** and choose a PHDF file.
+1. Select **Open...** in the **Datasets** section and choose a PHDF file.
 2. Choose a field from **Variable**.
 3. If the field has non-spatial dimensions, enter one comma-separated integer
    per dimension in **Selector indices**. For example, an indexed vector or
@@ -108,9 +109,9 @@ reverses the horizontal and vertical axes without changing the slice plane.
 
 Only blocks intersected by the selected plane are read from a cell-centered
 PHDF field. Slices on AMR block boundaries select one side consistently, so
-cells are not duplicated. Slice and domain bounds are derived from coordinate
-edges, so the displayed extent includes the full cells rather than stopping at
-their centers.
+cells are not duplicated. Slice and domain bounds are the cell faces stored in the
+dump, so the displayed extent includes the full cells rather than stopping at
+their centers, and is exact on cylindrical and other curvilinear meshes too.
 
 Every opened three-dimensional dump starts with its current slice stored in
 the slice list. **Add**, **Update**, and **Remove** manage this collection
@@ -187,8 +188,10 @@ Any number of dump series can be open at once. The **Datasets** list, like the
 **Panels** list, has one row per open dataset: **Hide** keeps it open but removes
 it from the plots, **Link** (on by default) makes it move together with the other
 linked datasets, and the row's name selects it. **Open...** adds another dump
-series (the first one opened is simply the first dataset) and **Close** closes the
-selected one; when the first dataset is closed the next one takes its place.
+series (the first one opened is simply the first dataset) and selects it, and
+**Close** closes the selected one; when the first dataset is closed the next one
+takes its place. **Reload** reads the selected dataset's current dump again, for
+example after a simulation wrote it anew.
 
 Datasets are named by the shortest name that tells them apart. A dump's series
 name is used on its own (``triple.out1`` for ``triple.out1.00000.phdf``), and
@@ -233,10 +236,12 @@ Plot controls
 
 ``Color min`` and ``Color max`` set the color limits for a two-dimensional
 plot or three-dimensional slice. Equal limits and constant-valued fields are
-expanded automatically. **Lock value scale across dumps** captures the
-current automatic range for every displayed variable and keeps it fixed while
-stepping, playing, comparing, or exporting frames.
-For one-dimensional plots, ``y min`` and ``y max`` set the vertical limits.
+expanded automatically. For one-dimensional plots, ``y min`` and ``y max`` set the
+vertical limits. **Lock value scale across dumps** captures the current automatic
+range for every displayed variable (the color range, or the y range of a line plot)
+and keeps it fixed while stepping, playing, comparing, or exporting frames; limits
+you type while it is on become the fixed ones. **Find ranges over series** reads
+every dump of the series and locks the scale to the range over all of them.
 Blank limit fields use automatically determined values.
 
 **Log scale** applies logarithmic color normalization in two dimensions and a
@@ -397,10 +402,10 @@ selected output series. **Loop** restarts at the first dump after the last one.
 Select **Export movie...** to render all discovered dumps with the current
 variables, panels, limits, and styling. Use a filename ending in ``.mp4`` for
 an MP4 movie through ffmpeg, or ``.gif`` for an animated GIF. MP4 output uses
-even-sized, fixed-resolution H.264 frames with ``yuv420p`` compatibility. A
-failed export removes its partial output and includes captured ffmpeg details
-in the error message. A progress dialog with **Cancel** appears during export;
-cancelling removes the partial output. Choosing a ``.mp4`` or ``.gif`` filename
+even-sized, fixed-resolution H.264 frames with ``yuv420p`` compatibility. The file
+appears once it is complete: a failed or cancelled export leaves no partial output,
+and an existing movie of that name is kept. Errors include the details that ffmpeg
+reported. A progress dialog with **Cancel** appears during export. Choosing a ``.mp4`` or ``.gif`` filename
 in **Save figure...** exports a movie in the same way.
 
 .. _rshow-preferences:
@@ -412,10 +417,10 @@ Both front ends remember their settings between sessions in
 ``~/.rshow/preferences.json``: playback FPS and looping, colormap (and
 reversal), theme, panel layout, base font size, font scale, text rendering, figure-title option, log floor,
 block outlines, equal aspect, auto-scaled styling, fast rendering, locked value
-scale, and dataset matching (time or index). The file is written when the viewer closes.
-Set ``RSHOW_HOME`` to use a different directory. A missing, unreadable, or
-corrupt file is ignored and defaults are used; an unknown stored colormap falls
-back to the default. Applications that embed the Qt widget share the same file
+scale, dataset matching (time or index), and the options of **Save figure...**. The file is
+written when the viewer closes. Set ``RSHOW_HOME`` to use a different directory. A
+missing, unreadable, or corrupt file is ignored, and any stored value that makes no
+sense is replaced by its default. Applications that embed the Qt widget share the same file
 unless they pass their own ``settings`` object, which may be a ``QSettings`` or
 ``rshowlib.preferences.Preferences``.
 
@@ -442,47 +447,61 @@ complete viewer, and ``rshowlib.qt_app.main`` is the standalone window used by
 ``SETTINGS_PREFIX`` key (``visualization``), which subclasses may override. Host
 applications that need extra behavior should subclass the widget; RiotUI, for
 example, adds an automation API in a mixin and composes it with the widget from
-the ``rshowlib`` that it imports. ``suspend_file_access()`` and
-``resume_file_access()`` close and reopen the current dump so a host can let a
-simulation overwrite it, and ``current_path`` reports the open file.
+the ``rshowlib`` that it imports. ``panel_specs`` gives every panel as a
+``PanelSpec`` (field and settings) and ``set_panel_specs(specs)`` replaces them;
+after changing other controls directly, ``apply_controls()`` makes the viewer act on
+them. ``suspend_file_access()`` and ``resume_file_access()`` close and reopen the
+open dumps so a host can let a simulation overwrite them, and ``current_path``
+reports the selected dataset's file.
 Because the widget is part of ``rshowlib``, a host application never needs its
 own copy of the viewer.
 
-Non-Qt frontends use the toolkit-independent API below.
+.. _rshow-new-frontend:
 
-``rshowlib.RshowViewer`` is the toolkit-independent state and orchestration
-API. Frontends should use it instead of reproducing the behavior of the Tk
-or Qt applications. It owns the open dataset sessions, field selections,
-three-dimensional slice state, dataset frame matching, persistent value
-ranges, plot request construction, and renderer handoff. Scheduling playback,
-dialogs, progress reporting, and widget synchronization remain frontend
-responsibilities.
+Adding a front end
+------------------
 
-Two-dimensional lineouts and reflection are part of the same API:
-``viewer.lineout_state`` (``None`` unless the dump is two-dimensional),
-``viewer.set_lineout(direction, position)``, ``viewer.step_lineout(cells)``,
-``viewer.set_render_mode(RenderMode.LINEOUT_1D)``, and
-``viewer.set_reflection(Reflection(x_min=True))``. The plot request carries
-``lineout`` and ``reflection`` so still rendering and ``export_movie`` honor
-them, and ``rshowlib.LineoutView`` exposes the line as a one-dimensional
-dataset for custom use. They are advertised by the ``lineout_v1`` and
-``reflection_v1`` capabilities. ``set_lineout``, ``set_reflection``, and
-``set_render_mode(RenderMode.LINEOUT_1D)`` apply to every panel; use the
-per-panel API below to set them for one panel.
+``rshowlib.frontend.ViewerFrontend`` implements everything the viewer does in response
+to the user: opening and stepping dumps, editing panels and slices, playback, saving,
+preferences, error handling. ``qt_app`` and ``tk_app`` only hold widgets, and another
+toolkit needs only the same two things from a subclass:
+
+* **Controls**: ``self.controls`` maps each name in ``rshowlib.frontend.CONTROLS`` to an
+  object with ``get()`` and ``set(value)`` for the widget that holds the value.
+* **Hooks**: the methods at the end of the class, such as ``_ask_open_path``,
+  ``_schedule``, ``_redraw`` and ``_list_panels``.
+
+``script/tests/test_rshow_frontend.py`` runs one set of scenarios through every front
+end; add the new one there.
+
+Toolkit-independent API
+-----------------------
+
+``rshowlib.RshowViewer`` holds the state and orchestration without any user interface.
+It owns the open dataset sessions, field selections, three-dimensional slice state,
+dataset frame matching, persistent value ranges, plot request construction, and renderer
+handoff.
 
 Per-panel settings (capability ``per_panel_settings_v1``) live in
 ``rshowlib.PanelSettings``: ``hidden``, ``colormap`` (``_r`` reverses),
 ``logarithmic``, ``show_block_outlines``, ``equal_aspect``, ``as_lineout`` with
 ``lineout``, ``reflection``, ``limits`` (including the color range), and
-``y_label``. ``viewer.panels`` returns every panel as a ``PanelSpec`` (selection
+``y_label``. Lineouts and reflection apply to two-dimensional dumps and are ignored for
+others (capabilities ``lineout_v1`` and ``reflection_v1``); ``rshowlib.LineoutView``
+exposes a line as a one-dimensional dataset for custom use. ``viewer.panels`` returns every panel as a ``PanelSpec`` (selection
 and settings, primary first); ``viewer.set_panels(specs)`` and
 ``viewer.set_panel_settings(index, settings)`` change them,
 ``viewer.lineout_state_for(spec)`` gives a lineout's position limits, and
 ``viewer.suggested_ranges(selection, panel=index)`` computes ranges for the
 panel as configured. ``viewer.set_style(style)`` sets the figure-wide
 ``PlotStyle`` without touching any panel. ``PlotRequest.panels``, when set, is
-authoritative over the request-wide ``limits``, ``lineout``, ``reflection``, and
-the per-panel fields of ``style``; hidden panels are skipped by the renderer.
+authoritative over the request-wide ``limits`` and the per-panel fields of ``style``;
+hidden panels are skipped by the renderer.
+
+Rendering the same figure again is cheap when only the data, limits, slice positions or
+camera changed: ``RshowRenderer`` then keeps the axes and updates what they show. A
+``RenderCustomizer`` therefore receives the same artists again and must be repeatable:
+set properties rather than add artists.
 
 For example::
 
@@ -511,9 +530,9 @@ two-dimensional mode,
 ``viewer.suggested_ranges()`` for automatic limit controls,
 ``viewer.next_path(loop=True)`` from a frontend timer, and
 ``viewer.movie_plan()`` (``(paths, extra_paths, labels)``) when calling
-``rshowlib.export_movie(..., extra_paths=..., run_labels=...)``.
-``viewer.session`` (the first dataset) remains available for incremental migration
-of existing integrations that already use ``RshowSession``.
+``rshowlib.export_movie(..., extra_paths=..., run_labels=...)``. Call
+``viewer.lock_range(panel)`` after the user typed value limits while the scale is locked,
+so that they become the locked ones.
 
 Open datasets (capability ``datasets_v1``): ``viewer.datasets`` lists them as
 ``DatasetEntry`` objects (``label``, ``path``, ``paths``, ``dump_index``, ``time``,
@@ -521,7 +540,8 @@ Open datasets (capability ``datasets_v1``): ``viewer.datasets`` lists them as
 ``set_dataset_hidden(index, hidden)``, ``set_dataset_name(index, name)``,
 ``set_dataset_linked(index, linked)`` and ``set_match_mode(MatchMode.TIME or INDEX)`` manage them; ``viewer.step(amount,
 index=0)``, ``viewer.open_in(index, path)`` and ``viewer.next_path(loop,
-index=0)`` move one dataset (linked ones follow). ``viewer.open(path)`` replaces the
+index=0)`` move one dataset (linked ones follow; ``step`` returns ``None`` at the end of
+the series). ``viewer.open(path)`` replaces the
 first dataset's dump. ``RshowRenderer.render`` takes ``extra_datasets`` and
 ``run_labels`` to draw several datasets.
 

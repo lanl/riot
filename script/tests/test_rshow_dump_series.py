@@ -17,7 +17,7 @@ import unittest
 
 import numpy as np
 
-from rshowlib import RshowSession, neighboring_dumps, phdf_series_key
+from rshowlib import RshowViewer, neighboring_dumps, phdf_series_key
 
 
 class Node:
@@ -89,6 +89,23 @@ class DumpSeriesTests(unittest.TestCase):
         dataset = DumpDataset(path, lambda _path: StrictReader("rho"))
         self.assertEqual(dataset.variable_info("rho").shape, (1, 1, 1, 2))
 
+    def test_frames_beyond_five_digits_stay_in_numeric_order(self):
+        names = ("99999", "100000", "100001", "final")
+        paths = self.touch(*("run.out1.{}.phdf".format(name) for name in names))
+        self.assertEqual(neighboring_dumps(paths[0]), tuple(paths))
+
+    def test_true_cell_faces_are_preferred_to_midpoints(self):
+        from rshowlib import DumpDataset
+
+        (path,) = self.touch("run.out1.00000.phdf")
+
+        class Cylindrical(FakeReader):  # x holds volume centroids of r in [0, 2]
+            x = np.array([[2.0 / 3.0, 14.0 / 9.0]])
+            xf = np.array([[0.0, 1.0, 2.0]])
+
+        dataset = DumpDataset(path, lambda _path: Cylindrical("rho"))
+        np.testing.assert_array_equal(dataset.coordinate_edges(0), [[0.0, 1.0, 2.0]])
+
     def test_dump_info_is_reused_until_the_series_changes(self):
         from rshowlib import DumpDataset
 
@@ -155,15 +172,15 @@ class DumpSeriesTests(unittest.TestCase):
             variable = "out1_field" if ".out1." in path.name else "out2_field"
             return FakeReader(variable)
 
-        with RshowSession(reader_factory) as session:
-            info = session.open(out1_first)
+        with RshowViewer(reader_factory) as viewer:
+            info = viewer.open(out1_first)
             self.assertEqual(info.neighboring_dumps, (out1_first, out1_second))
             self.assertEqual(info.variables[0].name, "out1_field")
-            session.step(1)
-            self.assertEqual(session.dump_info.path, out1_second)
-            session.step(1)
-            self.assertEqual(session.dump_info.path, out1_second)
-        self.assertEqual(opened, [out1_first, out1_second, out1_second])
+            viewer.step(1)
+            self.assertEqual(viewer.dump_info.path, out1_second)
+            viewer.step(1)
+            self.assertEqual(viewer.dump_info.path, out1_second)
+        self.assertEqual(opened, [out1_first, out1_second])
         self.assertNotIn(out2_first, opened)
 
 
