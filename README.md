@@ -114,14 +114,16 @@ The bundle does not copy platform runtime libraries such as MPI, HDF5, the C++
 runtime, or the Python shared library. Load the same environment modules, or provide
 ABI-compatible versions of those libraries, on the destination system.
 
-`script/deploy.sh` also creates a Python environment for the users of the installation in
-`<prefix>/venv`. It is based on the Python that riot was built with and holds the packages
-listed in `script/deploy_python_requirements.txt`; pass `--python-requirements FILE` for a
-different list or `--no-python-env` to skip it. Sourcing `riot-env.sh` activates it, for `python3`,
-`rshow`, and the Python code that riot calls. It can be moved along with the rest of the
-installation, but the Python installation it is based on must stay in place and be readable
-by all users. The `riot-install` target does not create this environment; run
-`script/make_python_env.sh` to add it, or activate a compatible one before running riot.
+`script/deploy.sh` also creates a Python environment for the users of the installation
+in `<prefix>/venv`. It is based on the Python that riot was built with, which can be
+chosen with `--python /path/to/python3`. It holds the packages listed in
+`script/deploy_python_requirements.txt`; pass `--python-requirements FILE` for a
+different list or `--no-python-env` to skip it. Sourcing `riot-env.sh` activates it, for
+`python3`, `rshow`, and the Python code that riot calls, and `deactivate` undoes it. It
+can be moved along with the rest of the installation, but the Python installation it is
+based on must stay in place and be readable by all users. The `riot-install` target does
+not create this environment; run `script/make_python_env.sh` to add it, or activate a
+compatible one before running riot.
 
 Note that if your Python version does not match the version used to build riot, you may encounter compatibility issues.  One potential indication of this is that you get import failures when trying to import singularity-eos.
 

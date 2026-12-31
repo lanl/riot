@@ -88,7 +88,8 @@ install(CODE "
 install(SCRIPT "${PROJECT_SOURCE_DIR}/cmake/InstallSourceSnapshot.cmake"
   COMPONENT riot-bundle)
 
-install(PROGRAMS "${PROJECT_BINARY_DIR}/riot-bundle/riot-env.sh"
+# not executable, since it must be sourced
+install(FILES "${PROJECT_BINARY_DIR}/riot-bundle/riot-env.sh"
   DESTINATION .
   COMPONENT riot-bundle)
 

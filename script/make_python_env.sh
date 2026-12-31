@@ -18,6 +18,7 @@
 # Python installation it is based on.
 
 set -euo pipefail
+unset CDPATH # makes cd print the directory
 
 die() { echo "make_python_env.sh: $*" >&2; exit 1; }
 [[ $# -eq 3 ]] || die "expected 3 arguments: PYTHON DIR REQUIREMENTS"
@@ -37,7 +38,7 @@ numpy_version="$("$python" -c 'import numpy; print(numpy.__version__)')" ||
   die "'$python' does not have numpy"
 
 rm -rf "$venv"
-"$python" -m venv "$venv"
+"$python" -m venv --prompt riot "$venv"
 touch "$marker"
 venv="$(cd "$venv" && pwd -P)"
 constraints="$venv/riot-constraints.txt"

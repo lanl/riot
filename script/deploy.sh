@@ -11,6 +11,11 @@
 #                      (default: ./build-deploy)
 #   --coords LIST      comma separated subset of cartesian,cylindrical,spherical
 #   --clean            remove the build directories first
+#   --python PYTHON    Python interpreter (path or command name) to build with and to base
+#                      the installation's Python environment on. It needs numpy and the
+#                      Python development files, and users of the installation must be able
+#                      to read it. (default: the active virtual environment, or else
+#                      whichever Python cmake finds)
 #   --python-requirements FILE
 #                      Python packages to install for users of the installation
 #                      (default: script/deploy_python_requirements.txt)
@@ -38,6 +43,7 @@
 # are not installed.
 
 set -euo pipefail
+unset CDPATH # makes cd print the directory
 
 src_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 libexec_dir="libexec/riot"
@@ -45,6 +51,7 @@ prefix=""
 build_root="$PWD/build-deploy"
 coords="cartesian,cylindrical,spherical"
 clean=0
+python=""
 python_env=1
 python_requirements="$src_dir/script/deploy_python_requirements.txt"
 jobs=""
@@ -63,6 +70,8 @@ while [[ $# -gt 0 ]]; do
     --coords)     [[ $# -ge 2 ]] || die "--coords needs an argument"; coords="$2"; shift 2 ;;
     --coords=*)   coords="${1#*=}"; shift ;;
     --clean)      clean=1; shift ;;
+    --python)     [[ $# -ge 2 ]] || die "--python needs an argument"; python="$2"; shift 2 ;;
+    --python=*)   python="${1#*=}"; shift ;;
     --python-requirements)   [[ $# -ge 2 ]] || die "--python-requirements needs an argument"; python_requirements="$2"; shift 2 ;;
     --python-requirements=*) python_requirements="${1#*=}"; shift ;;
     --no-python-env) python_env=0; shift ;;
@@ -85,6 +94,18 @@ done
 [[ -n "$prefix" ]] || { usage >&2; die "--prefix is required"; }
 mkdir -p "$prefix"
 prefix="$(cd "$prefix" && pwd -P)"
+
+if [[ -n "$python" ]]; then
+  for a in ${cmake_args[@]+"${cmake_args[@]}"}; do
+    [[ "$a" != -DPython_EXECUTABLE* ]] || die "use either --python or -DPython_EXECUTABLE, not both"
+  done
+  python_path="$(type -P -- "$python")" || die "Python interpreter '$python' not found"
+  # Make the path absolute, but keep symbolic links: a virtual environment's python is one
+  python_path="$(cd "$(dirname -- "$python_path")" && pwd)/$(basename -- "$python_path")"
+  "$python_path" -c 'import numpy' 2>/dev/null ||
+    die "'$python_path' cannot import numpy, which riot needs to build"
+  cmake_args+=("-DPython_EXECUTABLE=$python_path")
+fi
 
 if [[ $python_env -eq 1 && ! -r "$python_requirements" ]]; then
   die "cannot read Python requirements file '$python_requirements'"

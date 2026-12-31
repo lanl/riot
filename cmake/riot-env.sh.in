@@ -1,18 +1,72 @@
-#!/usr/bin/env sh
+# Set up the shell to use this riot installation. Load it into the current shell with
+#   source /path/to/riot-env.sh
+# from Bash or Zsh. `deactivate` undoes it.
 
+_riot_sourced=
 if [ -n "${BASH_VERSION:-}" ]; then
   _riot_env_file=${BASH_SOURCE[0]}
+  if [ "${_riot_env_file}" != "$0" ]; then _riot_sourced=1; fi
 elif [ -n "${ZSH_VERSION:-}" ]; then
   _riot_env_file=${(%):-%x}
-else
-  echo "riot-env.sh must be sourced from Bash or Zsh" >&2
+  case "${ZSH_EVAL_CONTEXT:-}" in *file*) _riot_sourced=1 ;; esac
+fi
+if [ -z "${_riot_sourced}" ]; then
+  # Running it would only change the environment of a new shell that exits right away
+  echo "riot-env.sh: error: this file has no effect when it is run. Source it from Bash or" \
+    "Zsh instead: source $0" >&2
   return 1 2>/dev/null || exit 1
 fi
+unset _riot_sourced
 
-RIOT_ROOT=$(CDPATH= cd -- "$(dirname -- "${_riot_env_file}")" && pwd -P)
+# If a riot environment is already active in this shell, start over from a clean state
+if [ -n "${_RIOT_ENV_ACTIVE:-}" ]; then
+  _riot_deactivate
+fi
+
+# cd can print the directory (zsh does for relative paths), so discard its output
+RIOT_ROOT=$(CDPATH= cd -- "$(dirname -- "${_riot_env_file}")" >/dev/null && pwd -P)
 RIOT_SOURCE_DIR="${RIOT_ROOT}/@RIOT_PREFIX_TO_SOURCE@"
 RIOT_INPUT_DIR="${RIOT_SOURCE_DIR}/inputs"
 RIOT_SCRIPT_DIR="${RIOT_SOURCE_DIR}/script"
+
+_riot_has_venv=
+if [ -x "${RIOT_ROOT}/venv/bin/python3" ]; then
+  _riot_has_venv=1
+
+  # Save what is changed below, so that `deactivate` can restore it. That includes the
+  # `deactivate` of a virtual environment that is already active.
+  for _riot_var in PATH PYTHONPATH PYTHONHOME VIRTUAL_ENV VIRTUAL_ENV_PROMPT PS1; do
+    eval "if [ -n \"\${${_riot_var}+x}\" ]; then
+            _RIOT_OLD_${_riot_var}=\${${_riot_var}}
+          else
+            unset _RIOT_OLD_${_riot_var}
+          fi"
+  done
+  _RIOT_OLD_DEACTIVATE=$(typeset -f deactivate 2>/dev/null || true)
+  _RIOT_ENV_ACTIVE=1
+
+  _riot_deactivate() {
+    for _riot_var in PATH PYTHONPATH PYTHONHOME VIRTUAL_ENV VIRTUAL_ENV_PROMPT PS1; do
+      eval "if [ -n \"\${_RIOT_OLD_${_riot_var}+x}\" ]; then
+              ${_riot_var}=\${_RIOT_OLD_${_riot_var}}
+              [ ${_riot_var} = PS1 ] || export ${_riot_var}
+            else
+              unset ${_riot_var}
+            fi
+            unset _RIOT_OLD_${_riot_var}"
+    done
+    unset RIOT_ROOT RIOT_SOURCE_DIR RIOT_INPUT_DIR RIOT_SCRIPT_DIR
+    # already gone if another virtual environment was activated and deactivated since
+    unset -f deactivate 2>/dev/null || true
+    unset -f _riot_deactivate
+    if [ -n "${_RIOT_OLD_DEACTIVATE}" ]; then
+      eval "${_RIOT_OLD_DEACTIVATE}"
+    fi
+    unset _RIOT_OLD_DEACTIVATE _RIOT_ENV_ACTIVE _riot_var
+    hash -r 2>/dev/null || true
+  }
+  deactivate() { _riot_deactivate; }
+fi
 
 case ":${PATH}:" in
   *":${RIOT_ROOT}/@RIOT_PREFIX_TO_BIN@:"*) ;;
@@ -21,13 +75,22 @@ esac
 
 # Use the installation's own Python environment, if it has one. riot's embedded Python
 # interpreter finds it through VIRTUAL_ENV.
-if [ -x "${RIOT_ROOT}/venv/bin/python3" ]; then
+if [ -n "${_riot_has_venv}" ]; then
   VIRTUAL_ENV="${RIOT_ROOT}/venv"
   case ":${PATH}:" in
     ":${VIRTUAL_ENV}/bin:"*) ;;
     *) PATH="${VIRTUAL_ENV}/bin:${PATH}" ;;
   esac
-  export VIRTUAL_ENV
+  if [ -z "${VIRTUAL_ENV_DISABLE_PROMPT:-}" ] && [ -n "${PS1+x}" ]; then
+    # replace the prefix of a virtual environment that was already active
+    if [ -n "${VIRTUAL_ENV_PROMPT:-}" ]; then
+      PS1=${PS1#"(${VIRTUAL_ENV_PROMPT}) "}
+      PS1=${PS1#"${VIRTUAL_ENV_PROMPT}"}
+    fi
+    PS1="(riot) ${PS1}"
+  fi
+  VIRTUAL_ENV_PROMPT=riot
+  export VIRTUAL_ENV VIRTUAL_ENV_PROMPT
   unset PYTHONHOME
 fi
 
@@ -44,4 +107,6 @@ esac
 
 export PATH PYTHONPATH RIOT_ROOT RIOT_SOURCE_DIR RIOT_INPUT_DIR RIOT_SCRIPT_DIR
 
-unset _riot_env_file _riot_python_path
+hash -r 2>/dev/null || true
+
+unset _riot_env_file _riot_python_path _riot_has_venv _riot_var

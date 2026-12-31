@@ -144,6 +144,10 @@ build does not leave a partial installation. Its options are:
 ``--clean``
    Remove the build directories before configuring.
 
+``--python PYTHON``
+   Python interpreter to build with, as a path or a command name such as
+   ``python3.12``. See :ref:`deployed-python-doc`.
+
 ``--python-requirements FILE``
    Python packages to install for the users of the installation (default:
    ``script/deploy_python_requirements.txt``). See :ref:`deployed-python-doc`.
@@ -231,11 +235,27 @@ environment, whichever Python was active before, and can import its packages as 
 ``PYTHONPATH`` that was already set take precedence, so ``riot-env.sh`` prints a warning
 in that case. ``riot`` reports the environment it uses when it starts Python.
 
+As with other virtual environments, the prompt shows that the environment is active,
+here with ``(riot)``, unless ``VIRTUAL_ENV_DISABLE_PROMPT`` is set. ``deactivate``
+undoes everything that ``riot-env.sh`` did, and returns to the virtual environment that
+was active before, if any.
+
+Choose the Python with ``--python``:
+
+.. code-block:: bash
+
+   script/deploy.sh --prefix /path/to/install --python /path/to/python3.12
+
+This Python is used to build ``riot`` and the ``singularity_eos`` module, and is what the
+environment is based on. It needs NumPy and the Python development files. Without
+``--python``, CMake uses the active virtual environment, or searches for a Python if none
+is active. Add ``--clean`` when changing the Python of existing build directories.
+
 To change the packages, edit ``script/deploy_python_requirements.txt`` or pass another
-file with ``--python-requirements``. Deploying again to the same prefix replaces the environment.
-``pip`` needs access to a package index. On a system without internet access, set
-``PIP_INDEX_URL`` to a mirror, or set ``PIP_NO_INDEX=1`` and ``PIP_FIND_LINKS`` to a
-directory of downloaded wheels.
+file with ``--python-requirements``. Deploying again to the same prefix replaces the
+environment. ``pip`` needs access to a package index. On a system without internet
+access, set ``PIP_INDEX_URL`` to a mirror, or set ``PIP_NO_INDEX=1`` and
+``PIP_FIND_LINKS`` to a directory of downloaded wheels.
 
 The environment can be moved together with the installation. It does not contain Python
 itself: the Python installation that it is based on, which ``deploy.sh`` prints, must
