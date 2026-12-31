@@ -37,6 +37,7 @@ install(DIRECTORY
 # rshow and riot-env.sh find the installed files relative to their own location
 riot_install_relative_path(RIOT_BIN_TO_PYTHON
   "${CMAKE_INSTALL_BINDIR}" "${RIOT_INSTALL_PYTHONDIR}")
+riot_install_relative_path(RIOT_BIN_TO_PREFIX "${CMAKE_INSTALL_BINDIR}" ".")
 riot_install_relative_path(RIOT_PREFIX_TO_BIN "." "${CMAKE_INSTALL_BINDIR}")
 riot_install_relative_path(RIOT_PREFIX_TO_PYTHON "." "${RIOT_INSTALL_PYTHONDIR}")
 riot_install_relative_path(RIOT_PREFIX_TO_SOURCE "." "${RIOT_INSTALL_SOURCEDIR}")

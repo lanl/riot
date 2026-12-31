@@ -144,6 +144,13 @@ build does not leave a partial installation. Its options are:
 ``--clean``
    Remove the build directories before configuring.
 
+``--python-requirements FILE``
+   Python packages to install for the users of the installation (default:
+   ``script/deploy_python_requirements.txt``). See :ref:`deployed-python-doc`.
+
+``--no-python-env``
+   Do not create a Python environment in the installation.
+
 ``-j N``
    Number of parallel build jobs (default: all cores).
 
@@ -171,6 +178,9 @@ The installation contains:
    that adds the installation to ``PATH`` and ``PYTHONPATH``. When installing from
    a git checkout, the snapshot holds only files tracked by git, including local
    modifications to them.
+
+``venv``
+   The Python environment for users of the installation, described below.
 
 The libraries and headers of Parthenon and Kokkos are not installed, since they
 differ between coordinate systems.
@@ -200,6 +210,38 @@ The ``libexec/riot`` directory must stay in place next to ``bin``; the launcher
 reports the path it expected if an executable is missing. The ``riot-<coordinates>``
 executables can also be run directly, in which case the check described above still
 guards against a mismatched input.
+
+.. _deployed-python-doc:
+
+Python in a deployed installation
+---------------------------------
+
+``deploy.sh`` creates a virtual environment in ``venv`` under the prefix. It is based
+on the Python that ``riot`` was built with, and holds the packages listed in
+``script/deploy_python_requirements.txt``, with NumPy pinned to the version used for
+the build. To use it, source ``riot-env.sh``:
+
+.. code-block:: bash
+
+   source /path/to/install/riot-env.sh
+
+``python3``, ``rshow``, and the Python code that ``riot`` calls then all use this
+environment, whichever Python was active before, and can import its packages as well as
+``riot.py``, ``singularity_eos``, ``parthenon_tools``, and ``rshowlib``. Packages on a
+``PYTHONPATH`` that was already set take precedence, so ``riot-env.sh`` prints a warning
+in that case. ``riot`` reports the environment it uses when it starts Python.
+
+To change the packages, edit ``script/deploy_python_requirements.txt`` or pass another
+file with ``--python-requirements``. Deploying again to the same prefix replaces the environment.
+``pip`` needs access to a package index. On a system without internet access, set
+``PIP_INDEX_URL`` to a mirror, or set ``PIP_NO_INDEX=1`` and ``PIP_FIND_LINKS`` to a
+directory of downloaded wheels.
+
+The environment can be moved together with the installation. It does not contain Python
+itself: the Python installation that it is based on, which ``deploy.sh`` prints, must
+remain at the same path and be readable by all users. On a shared system, build with a
+Python that is available to everyone, such as one from a module, and not one in a home
+directory.
 
 Relocatable bundle of a single build
 ------------------------------------
@@ -235,7 +277,13 @@ the executable. This is how ``deploy.sh`` combines several builds in one
 prefix. The bundle does not include MPI, HDF5, the C++ runtime, or the Python
 shared library, so the same modules or ABI-compatible versions must be available
 where it is used. The Python extension is tied to the Python version used to
-build it, and a virtual environment is not copied into the bundle.
+build it. The ``riot-install`` target does not create the Python environment
+described above, but ``script/make_python_env.sh`` can add one:
+
+.. code-block:: bash
+
+   script/make_python_env.sh "$(command -v python3)" riot-install/venv \
+     script/deploy_python_requirements.txt
 
 .. _plugins-doc:
 

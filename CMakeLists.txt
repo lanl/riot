@@ -352,6 +352,9 @@ if(RIOT_BUILD_PYTHON)
   message("Python")
   find_package(Python REQUIRED COMPONENTS Interpreter Development NumPy)
   if (Python_FOUND)
+      # script/deploy.sh gives users of the installation the same Python
+      set(RIOT_PYTHON_EXECUTABLE "${Python_EXECUTABLE}" CACHE INTERNAL
+        "Python interpreter riot is built with")
       message(STATUS "Python found: ${Python_EXECUTABLE}")
       message(STATUS "Python include directories: ${Python_INCLUDE_DIRS}")
       if (Python_NumPy_FOUND)

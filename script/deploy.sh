@@ -11,6 +11,10 @@
 #                      (default: ./build-deploy)
 #   --coords LIST      comma separated subset of cartesian,cylindrical,spherical
 #   --clean            remove the build directories first
+#   --python-requirements FILE
+#                      Python packages to install for users of the installation
+#                      (default: script/deploy_python_requirements.txt)
+#   --no-python-env    do not create a Python environment in the installation
 #   -j N               parallel build jobs (default: all cores)
 #   --color/--no-color force colored output on/off. By default color is on whenever
 #                      the script is run from a terminal, even if its output is piped
@@ -28,6 +32,8 @@
 #   <prefix>/libexec/riot/riot-<coordinates>  the executables
 #   <prefix>/riot-env.sh, python/, share/    coordinate-independent riot-bundle (see
 #                                             cmake/RiotInstall.cmake)
+#   <prefix>/venv                             Python environment, activated by riot-env.sh
+#                                             (see script/make_python_env.sh)
 # Only install components are used, so the coordinate-specific libparthenon and headers
 # are not installed.
 
@@ -39,6 +45,8 @@ prefix=""
 build_root="$PWD/build-deploy"
 coords="cartesian,cylindrical,spherical"
 clean=0
+python_env=1
+python_requirements="$src_dir/script/deploy_python_requirements.txt"
 jobs=""
 color=auto
 cmake_args=()
@@ -55,6 +63,9 @@ while [[ $# -gt 0 ]]; do
     --coords)     [[ $# -ge 2 ]] || die "--coords needs an argument"; coords="$2"; shift 2 ;;
     --coords=*)   coords="${1#*=}"; shift ;;
     --clean)      clean=1; shift ;;
+    --python-requirements)   [[ $# -ge 2 ]] || die "--python-requirements needs an argument"; python_requirements="$2"; shift 2 ;;
+    --python-requirements=*) python_requirements="${1#*=}"; shift ;;
+    --no-python-env) python_env=0; shift ;;
     --color)      color=1; shift ;;
     --no-color)   color=0; shift ;;
     -j)           [[ $# -ge 2 ]] || die "-j needs an argument"; jobs="$2"; shift 2 ;;
@@ -74,6 +85,10 @@ done
 [[ -n "$prefix" ]] || { usage >&2; die "--prefix is required"; }
 mkdir -p "$prefix"
 prefix="$(cd "$prefix" && pwd -P)"
+
+if [[ $python_env -eq 1 && ! -r "$python_requirements" ]]; then
+  die "cannot read Python requirements file '$python_requirements'"
+fi
 
 if [[ -z "$jobs" ]]; then
   jobs="$(getconf _NPROCESSORS_ONLN 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)"
@@ -153,8 +168,22 @@ for c in "${coord_list[@]}"; do
   cmake --install "$bdir" --component riot-executable
 done
 
+cache_value() { sed -n "s/^$1:[^=]*=//p" "$build_root/$first/CMakeCache.txt"; }
+
+if [[ $python_env -eq 1 ]]; then
+  echo "==== python environment ===="
+  python="$(cache_value RIOT_PYTHON_EXECUTABLE)"
+  if [[ -z "$python" ]]; then
+    echo "Skipped, since riot was built without Python"
+  else
+    "$src_dir/script/make_python_env.sh" "$python" "$prefix/venv" "$python_requirements" ||
+      die "riot is installed, but creating its Python environment failed. Fix the problem" \
+          "and rerun, or use --no-python-env."
+  fi
+fi
+
 echo
 echo "Installed to $prefix"
-bindir="$(sed -n 's/^CMAKE_INSTALL_BINDIR:[^=]*=//p' "$build_root/$first/CMakeCache.txt")"
+bindir="$(cache_value CMAKE_INSTALL_BINDIR)"
 echo "  launcher:    $prefix/${bindir:-bin}/riot"
 for c in "${coord_list[@]}"; do echo "  executable:  $prefix/$libexec_dir/riot-$c"; done

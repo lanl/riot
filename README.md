@@ -98,7 +98,8 @@ relative to its own location, so the install tree can be moved or copied, but mu
 kept intact. A single build can instead be configured with `-DPARTHENON_COORDINATES=...`
 and `-DRIOT_EXECUTABLE_NAME=...` (the `riot-install` target then installs it as usual).
 
-The `rshow` launcher uses `python3` from the active environment. Set `RIOT_PYTHON` to
+The `rshow` launcher uses the installation's Python environment if there is one (see
+below), and otherwise `python3` from the active environment. Set `RIOT_PYTHON` to
 an alternative interpreter if needed. That Python environment must provide rshow's
 runtime dependencies, including NumPy, Matplotlib, Cycler, h5py, and either PySide6
 (preferred Qt front end) or Tk. Choose a front end with `rshow --gui qt|tk` (see the
@@ -113,11 +114,14 @@ The bundle does not copy platform runtime libraries such as MPI, HDF5, the C++
 runtime, or the Python shared library. Load the same environment modules, or provide
 ABI-compatible versions of those libraries, on the destination system.
 
-The virtual environment is intentionally not copied into the bundle: virtual
-environments are generally not relocatable and compiled Python extensions remain tied
-to the Python major/minor version used for the build. Activate the same virtual
-environment before sourcing `riot-env.sh` when running on the build machine, or use a
-compatible Python installation on the destination system.
+`script/deploy.sh` also creates a Python environment for the users of the installation in
+`<prefix>/venv`. It is based on the Python that riot was built with and holds the packages
+listed in `script/deploy_python_requirements.txt`; pass `--python-requirements FILE` for a
+different list or `--no-python-env` to skip it. Sourcing `riot-env.sh` activates it, for `python3`,
+`rshow`, and the Python code that riot calls. It can be moved along with the rest of the
+installation, but the Python installation it is based on must stay in place and be readable
+by all users. The `riot-install` target does not create this environment; run
+`script/make_python_env.sh` to add it, or activate a compatible one before running riot.
 
 Note that if your Python version does not match the version used to build riot, you may encounter compatibility issues.  One potential indication of this is that you get import failures when trying to import singularity-eos.
 

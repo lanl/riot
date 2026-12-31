@@ -12,6 +12,9 @@ while [ -L "${_rshow_self}" ]; do
 done
 
 _rshow_bin_dir=$(CDPATH= cd -- "$(dirname -- "${_rshow_self}")" && pwd -P)
-_rshow_python=${RIOT_PYTHON:-python3}
+# Use $RIOT_PYTHON, the installation's Python environment, or the active python3
+_rshow_python="${_rshow_bin_dir}/@RIOT_BIN_TO_PREFIX@/venv/bin/python3"
+[ -x "${_rshow_python}" ] || _rshow_python=python3
+_rshow_python=${RIOT_PYTHON:-${_rshow_python}}
 
 exec "${_rshow_python}" "${_rshow_bin_dir}/@RIOT_BIN_TO_PYTHON@/rshow.py" "$@"

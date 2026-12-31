@@ -1,0 +1,9 @@
+# Python packages that script/deploy.sh installs for the users of a riot installation.
+# deploy.sh additionally pins numpy to the version riot was built with.
+cadquery-ocp
+h5py
+matplotlib
+numpy
+pillow
+PySide6-Essentials
+scipy

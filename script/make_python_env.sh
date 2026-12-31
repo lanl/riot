@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+# This file was made in part with generative AI.
+#
+# Create the Python environment of a riot installation: a virtual environment based on the
+# Python that riot was built with, holding the packages in a requirements file. Called by
+# script/deploy.sh.
+#
+# usage: script/make_python_env.sh PYTHON DIR REQUIREMENTS
+#
+#   PYTHON        the Python interpreter riot was built with
+#   DIR           directory of the environment (replaced if this script created it)
+#   REQUIREMENTS  pip requirements file
+#
+# pip's own configuration applies, e.g. PIP_INDEX_URL for a mirror, or PIP_FIND_LINKS and
+# PIP_NO_INDEX for a directory of downloaded wheels.
+#
+# The environment can be moved with the rest of the installation, but it always needs the
+# Python installation it is based on.
+
+set -euo pipefail
+
+die() { echo "make_python_env.sh: $*" >&2; exit 1; }
+[[ $# -eq 3 ]] || die "expected 3 arguments: PYTHON DIR REQUIREMENTS"
+python="$1"; venv="$2"; requirements="$3"
+marker="$venv/.riot-python-env"
+
+[[ -x "$python" ]] || die "Python interpreter '$python' not found"
+[[ -r "$requirements" ]] || die "cannot read requirements file '$requirements'"
+[[ ! -e "$venv" || -e "$marker" ]] ||
+  die "'$venv' exists but was not created by this script; remove it or use another prefix"
+
+# Packages in the caller's environment must not affect what is installed
+unset PYTHONPATH PYTHONHOME
+
+# riot is compiled against numpy's C API, so users need a numpy that matches the build
+numpy_version="$("$python" -c 'import numpy; print(numpy.__version__)')" ||
+  die "'$python' does not have numpy"
+
+rm -rf "$venv"
+"$python" -m venv "$venv"
+touch "$marker"
+venv="$(cd "$venv" && pwd -P)"
+constraints="$venv/riot-constraints.txt"
+echo "numpy==$numpy_version" > "$constraints"
+"$venv/bin/python3" -m pip install --disable-pip-version-check \
+  -c "$constraints" -r "$requirements"
+
+# Make the environment movable. The commands that pip installs (and pip itself) hold the
+# absolute path of the environment; have them look for python next to themselves instead.
+# The activate scripts hold it too and are replaced by riot-env.sh.
+rm -f "$venv"/bin/activate* "$venv"/bin/Activate*
+"$venv/bin/python3" - "$venv/bin" <<'PYTHON'
+import pathlib
+import re
+import sys
+
+bindir = pathlib.Path(sys.argv[1])
+# either "#!<bindir>/python" or, for long paths, pip's "#!/bin/sh" + exec equivalent
+old = re.compile(
+    rb"\A#!(?:/bin/sh\n'''exec' )?\"?"
+    + re.escape(bytes(bindir))
+    + rb"/python[0-9.]*[^\n]*\n(?:' '''\n)?"
+)
+new = b"""#!/bin/sh
+'''exec' "$(dirname -- "$(realpath -- "$0")")/python3" "$0" "$@"
+' '''
+"""
+for script in bindir.iterdir():
+    if script.is_symlink() or not script.is_file():
+        continue
+    data = script.read_bytes()
+    if old.match(data):
+        script.write_bytes(old.sub(lambda _: new, data, count=1))
+PYTHON
+
+base="$("$venv/bin/python3" -c 'import sys; print(sys.base_prefix)')"
+echo "Python environment: $venv"
+echo "  based on $base, which users of this installation must be able to read"

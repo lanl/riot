@@ -19,11 +19,27 @@ case ":${PATH}:" in
   *) PATH="${RIOT_ROOT}/@RIOT_PREFIX_TO_BIN@:${PATH}" ;;
 esac
 
+# Use the installation's own Python environment, if it has one. riot's embedded Python
+# interpreter finds it through VIRTUAL_ENV.
+if [ -x "${RIOT_ROOT}/venv/bin/python3" ]; then
+  VIRTUAL_ENV="${RIOT_ROOT}/venv"
+  case ":${PATH}:" in
+    ":${VIRTUAL_ENV}/bin:"*) ;;
+    *) PATH="${VIRTUAL_ENV}/bin:${PATH}" ;;
+  esac
+  export VIRTUAL_ENV
+  unset PYTHONHOME
+fi
+
 _riot_python_path="${RIOT_ROOT}/@RIOT_PREFIX_TO_PYTHON@:${RIOT_SCRIPT_DIR}/inputs:${RIOT_SCRIPT_DIR}"
 case ":${PYTHONPATH:-}:" in
   *":${_riot_python_path}:"*) ;;
   "::") PYTHONPATH=${_riot_python_path} ;;
-  *) PYTHONPATH="${_riot_python_path}:${PYTHONPATH}" ;;
+  *)
+    echo "riot-env.sh: warning: PYTHONPATH was already set. Packages found there take" \
+      "precedence over those in riot's Python environment: ${PYTHONPATH}" >&2
+    PYTHONPATH="${_riot_python_path}:${PYTHONPATH}"
+    ;;
 esac
 
 export PATH PYTHONPATH RIOT_ROOT RIOT_SOURCE_DIR RIOT_INPUT_DIR RIOT_SCRIPT_DIR
