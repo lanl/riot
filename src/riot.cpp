@@ -283,6 +283,7 @@ Packages_t RiotDriver::ProcessPackages(std::unique_ptr<ParameterInput> &pin) {
   if (do_ionization) {
     packages.Add(Ionization::Initialize(pin.get()));
     OperatorSplitTasks.push_back(Ionization::ElectronIonCouplingStep);
+    // Each conduction step also refreshes the derived thermodynamic state afterwards.
     OperatorSplitTasks.push_back(
         Ionization::ConductionStep<Ionization::TransportSpecies::Electron>);
     OperatorSplitTasks.push_back(

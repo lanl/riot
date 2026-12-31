@@ -57,6 +57,7 @@ def make_input():
 
     riot.input(
         "parthenon/mesh",
+        refinement="static",
         nghost=2,
         multigrid=True,
         nx1=128,  # Number of zones in X1-direction
@@ -81,6 +82,17 @@ def make_input():
         nx1=64,
         nx2=1,
         nx3=1,
+    )
+
+    riot.input(
+        "parthenon/static_refinement0",
+        x1min=-2.5,
+        x1max=0.0,
+        x2min=-0.5,
+        x2max=0.5,
+        x3min=-0.5,
+        x3max=0.5,
+        level=1,
     )
 
     riot.input(

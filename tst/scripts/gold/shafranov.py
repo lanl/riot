@@ -1,5 +1,5 @@
 # ========================================================================================
-#  (C) (or copyright) 2025. Triad National Security, LLC. All rights reserved.
+#  (C) (or copyright) 2025-2026. Triad National Security, LLC. All rights reserved.
 #
 #  This program was produced under U.S. Government contract 89233218CNA000001 for Los
 #  Alamos National Laboratory (LANL), which is operated by Triad National Security, LLC
@@ -129,7 +129,7 @@ def analyze():
                     )
                 max_err_mixed = max(max_err_mixed, mixed_err)
 
-        if mixed_err > 1.0:
+        if not max_err_mixed <= 1.0:
             logger.warning(f"shafranov: max mixed error = {max_err_mixed:23.15e}")
             analyze_status = False
 
