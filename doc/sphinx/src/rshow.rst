@@ -91,8 +91,17 @@ Basic plotting
    material field may require a component or material index. Spatial slicing
    of a three-dimensional mesh is controlled separately with **Plane** and the
    physical slice position. The field shape and number of selectable axes are
-   displayed above the entry.
+   displayed next to the entry.
 4. Adjust the limits or plotting options, then select **Plot**.
+
+Fields may be centered on cells, faces, edges or nodes. The text next to the entry says
+which, and the first index of a face or edge field selects the direction: the face
+normal or the edge along x (0), y (1) or z (2). Values are drawn where they are stored,
+not averaged to cells: each one fills the space halfway to its neighbors, so a block of
+face values starts and ends with a half-width interval, and lines pass through the
+faces themselves. A slice or lineout shows the layer of values nearest to its position.
+Fields stored at Parthenon's doubled (``Fine``) resolution are drawn at that resolution.
+Fields that are not tied to the mesh are not listed.
 
 The viewer detects the mesh dimensionality. A one-dimensional mesh is drawn
 as a line plot, a two-dimensional mesh is drawn as a pseudocolor image, and a
@@ -107,8 +116,7 @@ For a three-dimensional dump, use **Plane** to select ``xy``, ``xz``, or
 **+ cell** to move through the normal direction. **Swap displayed axes**
 reverses the horizontal and vertical axes without changing the slice plane.
 
-Only blocks intersected by the selected plane are read from a cell-centered
-PHDF field. Slices on AMR block boundaries select one side consistently, so
+Only blocks intersected by the selected plane are read. Slices on AMR block boundaries select one side consistently, so
 cells are not duplicated. Slice and domain bounds are the cell faces stored in the
 dump, so the displayed extent includes the full cells rather than stopping at
 their centers, and is exact on cylindrical and other curvilinear meshes too.

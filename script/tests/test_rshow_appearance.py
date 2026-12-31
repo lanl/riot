@@ -49,11 +49,22 @@ from rshowlib.context import resolve_context
 
 class FakeDataset:
     path = Path("fake.phdf")
-    x_coordinates = np.array([[0.5, 1.5]])
-    y_coordinates = np.array([[0.5, 1.5]])
+    points = np.array([[0.5, 1.5]])
 
     def __init__(self, dimension=PlotDimension.TWO_D):
         self.info = DumpInfo(self.path, (), (), dimension, 1.0)
+
+    def value_points(self, _selection, _axis):
+        return self.points
+
+    def value_edges(self, _selection, _axis):
+        return np.array([[0.0, 1.0, 2.0]])
+
+    def plane_edges(self, selection):
+        return tuple(zip(*(self.value_edges(selection, axis) for axis in (0, 1))))
+
+    def axis_labels(self, _selection):
+        return "x", "y"
 
     def select_blocks(self, _selection):
         if self.info.dimension is PlotDimension.ONE_D:
@@ -286,7 +297,7 @@ class AppearanceTests(unittest.TestCase):
 
         calls = []
         invalid_dataset = FakeDataset(PlotDimension.ONE_D)
-        invalid_dataset.x_coordinates = np.array([[0.5, 1.5, 2.5]])
+        invalid_dataset.points = np.array([[0.5, 1.5, 2.5]])
         with self.assertRaises(RenderError):
             RshowRenderer(lambda *_args: calls.append(True)).render(
                 make_figure(), invalid_dataset, PlotRequest(FieldSelection("rho"))

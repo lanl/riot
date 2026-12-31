@@ -66,11 +66,16 @@ class Frame(Fake2D):
 
 class Line:
     path = Path("line.out1.00000.phdf")
-    x_coordinates = np.array([[0.5, 1.5], [2.5, 3.5]])
 
     def __init__(self, scale=1.0):
         self.info = replace(Fake2D().info, dimension=PlotDimension.ONE_D, time=scale)
         self._scale = scale
+
+    def value_points(self, _selection, _axis):
+        return np.array([[0.5, 1.5], [2.5, 3.5]])
+
+    def value_edges(self, _selection, _axis):
+        return np.array([[0.0, 1.0, 2.0], [2.0, 3.0, 4.0]])
 
     def select_blocks(self, _selection):
         return self._scale * np.array([1.0, 3.0]), self._scale * np.array([2.0, 9.0])

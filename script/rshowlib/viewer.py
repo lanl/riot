@@ -1147,15 +1147,10 @@ class RshowViewer:
     def _normalize_selections(self) -> None:
         if self._primary is None or not self._selection_fits_dump(self._primary):
             previous_name = None if self._primary is None else self._primary.variable
-            matching = next(
-                (
-                    variable
-                    for variable in self.dump_info.variables
-                    if variable.name == previous_name
-                ),
-                self.dump_info.variables[0],
-            )
-            variable = matching
+            variables = self.dump_info.variables
+            # Names of face fluxes may sort first; a cell field is a better first view.
+            default = next((v for v in variables if v.location == "Cell"), variables[0])
+            variable = next((v for v in variables if v.name == previous_name), default)
             self._primary = FieldSelection(
                 variable.name, tuple(0 for _ in variable.selectable_shape)
             )

@@ -39,7 +39,7 @@ from .models import (
     VariableInfo,
 )
 from .chunks import read_cells
-from .ranges import block_edges, edge_bounds
+from .ranges import block_edges, edge_bounds, locate_cells
 
 SLICE_AXES = {
     SlicePlane.XY: (0, 1, 2),
@@ -47,6 +47,14 @@ SLICE_AXES = {
     SlicePlane.YZ: (1, 2, 0),
 }
 AXIS_NAMES = ("x", "y", "z")
+# The axes along which each element of a field is offset from the cell centers onto the
+# cell faces. Face and edge fields store one element per direction.
+STAGGERED_AXES = {
+    "Cell": ((),),
+    "Face": ((0,), (1,), (2,)),
+    "Edge": ((1, 2), (0, 2), (0, 1)),
+    "Node": ((0, 1, 2),),
+}
 # Selected fields kept per open dump, so redrawing never goes back to disk.
 BLOCK_CACHE_BYTES = 512 * 1024 * 1024
 # How long a dump's list of neighboring dumps is trusted before the directory is
@@ -170,7 +178,14 @@ def default_reader_factory(path: Path) -> PhdfReader:
     return phdf.phdf(str(path))
 
 
+def field_location(node) -> str:
+    """Where the values of a stored field live: ``Cell``, ``Face``, ``Edge``, ..."""
+    location = getattr(node, "attrs", {}).get("TopologicalLocation", "Cell")
+    return location.decode() if isinstance(location, bytes) else str(location)
+
+
 def plottable_variables(reader: PhdfReader) -> tuple[str, ...]:
+    """Names of the fields that live on the mesh."""
     variables = []
     for raw_name in reader.Variables:
         name = raw_name.decode() if isinstance(raw_name, bytes) else str(raw_name)
@@ -183,13 +198,9 @@ def plottable_variables(reader: PhdfReader) -> tuple[str, ...]:
                 or int(shape[0]) != int(reader.NumBlocks)
             ):
                 continue
-            # Face-, edge- and node-centered fields do not match the cell-centered
-            # mesh the plots are built on, so they are not offered.
-            location = getattr(node, "attrs", {}).get("TopologicalLocation", "Cell")
-            if isinstance(location, bytes):
-                location = location.decode()
-            if str(location) != "Cell":
-                continue
+            elements = len(STAGGERED_AXES.get(field_location(node), ()))
+            if not elements or (elements > 1 and shape[1] != elements):
+                continue  # not tied to the mesh
         except (KeyError, TypeError, ValueError, AttributeError):
             continue
         variables.append(name)
@@ -246,7 +257,12 @@ class DumpDataset:
                 for value in np.asarray(self._reader.Get(name, flatten=False)).shape
             )
         selectable_count = len(shape) - 1 - self._dimension.value
-        return VariableInfo(name, shape, shape[1 : 1 + max(selectable_count, 0)])
+        return VariableInfo(
+            name,
+            shape,
+            shape[1 : 1 + max(selectable_count, 0)],
+            field_location(self._reader.fid[name]),
+        )
 
     @property
     def info(self) -> DumpInfo:
@@ -269,18 +285,6 @@ class DumpDataset:
             return float(self._reader.Time)
         except (AttributeError, TypeError, ValueError):
             return None
-
-    @property
-    def x_coordinates(self) -> np.ndarray:
-        return np.asarray(self._reader.x)
-
-    @property
-    def y_coordinates(self) -> np.ndarray:
-        return np.asarray(self._reader.y)
-
-    @property
-    def z_coordinates(self) -> np.ndarray:
-        return np.asarray(self._reader.z)
 
     def coordinates(self, axis: int) -> np.ndarray:
         if axis not in (0, 1, 2):
@@ -310,6 +314,89 @@ class DumpDataset:
                     faces = None
             self._edge_cache[axis] = block_edges(centers) if faces is None else faces
         return self._edge_cache[axis]
+
+    def _layout(self, selection: FieldSelection, axis: int) -> tuple[bool, bool]:
+        """``(staggered, fine)``: how the selected values are arranged along ``axis``.
+
+        Staggered values sit on the cell faces. Fine fields have cells half the size of
+        the mesh's.
+        """
+        if axis >= self._dimension.value:
+            return False, False
+        info = self.variable_info(selection.variable)
+        elements = STAGGERED_AXES[info.location]
+        staggered = axis in elements[selection.indices[0] if len(elements) > 1 else 0]
+        stored, cells = info.shape[-1 - axis], self.coordinates(axis).shape[-1]
+        # Every element is stored with the size of the largest one, except that fields
+        # aligned with cells in memory lack the last face of the ghost zones.
+        extra = 0 if info.location == "Cell" else 1
+        for fine, count in ((False, cells), (True, 2 * (cells - self._ghosts()))):
+            if count <= stored <= count + extra:
+                return staggered, fine
+        raise InvalidSelectionError(
+            f"{info.name} has {stored} values along {AXIS_NAMES[axis]}, which does not "
+            f"match blocks of {cells} cells"
+        )
+
+    def _ghosts(self) -> int:
+        """Ghost cells stored on either side of a block."""
+        if not getattr(self._reader, "IncludesGhost", 0):
+            return 0
+        return int(self._reader.NGhost)
+
+    def _cell_faces(self, axis: int, fine: bool) -> np.ndarray:
+        """:meth:`coordinate_edges`, also for the cells of fine fields."""
+        faces = self.coordinate_edges(axis)
+        if not fine:
+            return faces
+        if (axis, "fine") not in self._edge_cache:
+            halved = np.empty((faces.shape[0], 2 * faces.shape[1] - 1))
+            halved[:, ::2] = faces
+            halved[:, 1::2] = 0.5 * (faces[:, :-1] + faces[:, 1:])
+            # There are as many ghost cells as on the mesh, but they are half as wide.
+            ghosts = self._ghosts()
+            self._edge_cache[axis, "fine"] = halved[
+                :, ghosts : halved.shape[1] - ghosts
+            ]
+        return self._edge_cache[axis, "fine"]
+
+    def value_points(self, selection: FieldSelection, axis: int) -> np.ndarray:
+        """Where every block's selected values are along ``axis``."""
+        staggered, fine = self._layout(selection, axis)
+        if not staggered and not fine:
+            return self.coordinates(axis)
+        faces = self._cell_faces(axis, fine)
+        if not staggered:
+            return 0.5 * (faces[:, :-1] + faces[:, 1:])
+        return faces[:, : self.value_edges(selection, axis).shape[1] - 1]
+
+    def value_edges(self, selection: FieldSelection, axis: int) -> np.ndarray:
+        """Bounds of the interval along ``axis`` that each selected value stands for.
+
+        For cell-centered values these are the cell faces. A value on a face stands for
+        the space up to the middle of the cells beside it, within its own block, so
+        that blocks cover the mesh without gaps or overlaps.
+        """
+        staggered, fine = self._layout(selection, axis)
+        faces = self._cell_faces(axis, fine)
+        if not staggered:
+            return faces
+        stored = self.variable_info(selection.variable).shape[-1 - axis]
+        key = (axis, fine, stored)
+        if key not in self._edge_cache:
+            middles = 0.5 * (faces[:, :-1] + faces[:, 1:])
+            edges = np.hstack((faces[:, :1], middles, faces[:, -1:]))
+            self._edge_cache[key] = edges[:, : stored + 1]
+        return self._edge_cache[key]
+
+    def _trimmed(self, selection: FieldSelection, axes) -> tuple[slice, ...]:
+        """The part of the stored array along ``axes`` that holds selected values.
+
+        What is stored beyond the size of a face or edge element is meaningless.
+        """
+        return tuple(
+            slice(self.value_edges(selection, axis).shape[1] - 1) for axis in axes
+        )
 
     @staticmethod
     def plane_axes(slice_spec: SliceSpec | None) -> tuple[int, int, int]:
@@ -355,18 +442,22 @@ class DumpDataset:
             if self._dimension is PlotDimension.THREE_D:
                 spec = self._resolved_slice(selection.slice_spec)
                 normal = SLICE_AXES[spec.plane][2]
+                axes = [axis for axis in (2, 1, 0) if axis != normal]
                 cuts = []
-                for block, cell in self._slice_selection(spec):
+                for block, cell in self._slice_selection(selection, spec):
                     plane = [slice(None)] * 3
                     plane[2 - normal] = cell
                     cuts.append((block, tuple(plane)))
-                blocks = read_cells(field, cuts, selection.indices)
-                if spec.swap_axes:
-                    blocks = tuple(block.T for block in blocks)
             else:
+                axes = range(self._dimension.value - 1, -1, -1)
                 spatial = (slice(None),) * self._dimension.value
                 cuts = [(block, spatial) for block in range(info.shape[0])]
-                blocks = read_cells(field, cuts, selection.indices)
+            trimmed = self._trimmed(selection, axes)
+            blocks = tuple(
+                block[trimmed] for block in read_cells(field, cuts, selection.indices)
+            )
+            if self._dimension is PlotDimension.THREE_D and spec.swap_axes:
+                blocks = tuple(block.T for block in blocks)
         except InvalidSelectionError:
             raise
         except Exception as exc:
@@ -397,13 +488,15 @@ class DumpDataset:
         if self._dimension is PlotDimension.THREE_D:
             spec = self._resolved_slice(selection.slice_spec)
             horizontal, vertical, _ = self.plane_axes(spec)
-            horizontal_edges = self.coordinate_edges(horizontal)
-            vertical_edges = self.coordinate_edges(vertical)
+            horizontal_edges = self.value_edges(selection, horizontal)
+            vertical_edges = self.value_edges(selection, vertical)
             return tuple(
                 (horizontal_edges[block], vertical_edges[block])
-                for block, _ in self._slice_selection(spec)
+                for block, _ in self._slice_selection(selection, spec)
             )
-        return tuple(zip(self.coordinate_edges(0), self.coordinate_edges(1)))
+        return tuple(
+            zip(self.value_edges(selection, 0), self.value_edges(selection, 1))
+        )
 
     def slice_data(self, selection: FieldSelection) -> tuple[SliceBlockData, ...]:
         if self._dimension is not PlotDimension.THREE_D:
@@ -440,28 +533,24 @@ class DumpDataset:
         low, high, _ = self.slice_bounds(spec.plane)
         return SliceSpec(spec.plane, 0.5 * (low + high), spec.swap_axes)
 
-    def _slice_selection(self, slice_spec: SliceSpec) -> tuple[tuple[int, int], ...]:
+    def _slice_selection(
+        self, selection: FieldSelection, slice_spec: SliceSpec
+    ) -> tuple[tuple[int, int], ...]:
+        """The blocks cut by a slice, with the layer of values nearest to it in each."""
         normal = SLICE_AXES[slice_spec.plane][2]
         position = float(slice_spec.position)
-        edges = self.coordinate_edges(normal)
-        inside = (edges[:, 0] <= position) & (position < edges[:, -1])
-        if not inside.any():
-            inside = (edges[:, 0] <= position) & (position <= edges[:, -1])
-        selection = []
-        for block in np.flatnonzero(inside):
-            cell = int(np.searchsorted(edges[block], position, side="right")) - 1
-            selection.append((int(block), min(max(cell, 0), edges.shape[1] - 2)))
-        if not selection:
+        found = locate_cells(self.value_edges(selection, normal), position)
+        if not found:
             raise InvalidSelectionError(
                 f"The {AXIS_NAMES[normal]} = {position:.6g} slice does not cut the mesh"
             )
-        return tuple(selection)
+        return found
 
     def _field_source(self, variable: str):
         """The stored field when it can be indexed directly, else its full array."""
         node = self._reader.fid[variable]
-        # Every plottable field is cell centered, so the file holds exactly the array
-        # ``Get`` returns; reading it directly loads only the selected component.
+        # Reading the file directly loads only the selected component. It also gives
+        # face, edge and node values as they are, where ``Get`` averages them to cells.
         if hasattr(node, "__getitem__") and (
             getattr(self._reader, "OutputFormatVersion", 3) >= 3
         ):

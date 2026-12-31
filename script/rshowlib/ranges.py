@@ -67,6 +67,27 @@ def edge_bounds(edges: np.ndarray) -> tuple[float, float, float]:
     return low, high, float(widths.min()) if widths.size else max(high - low, 1.0)
 
 
+def locate_cells(edges: np.ndarray, position: float) -> tuple[tuple[int, int], ...]:
+    """``(block, cell)`` of every block whose cells along one axis hold ``position``.
+
+    A position on the shared edge of two blocks belongs to the upper one only, so no
+    part of the mesh is selected twice.
+    """
+    inside = (edges[:, 0] <= position) & (position < edges[:, -1])
+    if not inside.any():
+        inside = (edges[:, 0] <= position) & (position <= edges[:, -1])
+    last = edges.shape[1] - 2
+    return tuple(
+        (
+            int(block),
+            min(
+                max(int(np.searchsorted(edges[block], position, "right")) - 1, 0), last
+            ),
+        )
+        for block in np.flatnonzero(inside)
+    )
+
+
 def parse_indices(text: str, expected_count: int) -> tuple[int, ...]:
     try:
         values = tuple(int(value.strip()) for value in text.split(",") if value.strip())
@@ -239,13 +260,9 @@ def suggest_ranges(
     )
     low, high = finite_range(blocks, logarithmic, floor)
     if dataset.info.dimension is PlotDimension.ONE_D:
-        x_edges = [
-            coordinate_edges(block)
-            for selected_dataset in datasets
-            for block in selected_dataset.x_coordinates
-        ]
-        x_min = min(float(edges[0]) for edges in x_edges)
-        x_max = max(float(edges[-1]) for edges in x_edges)
+        edges = [item.value_edges(selection, 0) for item in datasets]
+        x_min = min(float(item[:, 0].min()) for item in edges)
+        x_max = max(float(item[:, -1].max()) for item in edges)
         y_min, y_max = line_y_limits(blocks, logarithmic, floor)
     else:
         plane_edges = [

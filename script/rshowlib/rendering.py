@@ -50,7 +50,6 @@ from .models import (
 )
 from .numberformat import bounded_formatter_like
 from .ranges import (
-    block_edges,
     finite_range,
     line_y_limits,
     panel_grid,
@@ -529,15 +528,7 @@ class RshowRenderer:
     def _image_blocks(panel, run):
         """A panel's blocks of one dataset with their edges, mirrored as asked."""
         dataset, blocks = panel.datasets[run], panel.blocks[run]
-        if hasattr(dataset, "plane_edges"):
-            edges = dataset.plane_edges(panel.spec.selection)
-        else:
-            edges = tuple(
-                zip(
-                    block_edges(dataset.x_coordinates),
-                    block_edges(dataset.y_coordinates),
-                )
-            )
+        edges = dataset.plane_edges(panel.spec.selection)
         reflection = panel.settings.reflection
         if reflection.any and dataset.info.dimension is PlotDimension.TWO_D:
             return reflect_blocks(blocks, edges, reflection)
@@ -1010,19 +1001,16 @@ class RshowRenderer:
     def _fill_line(self, axis, frame, plan, index):
         panel, context = plan.panels[index], frame.context
         for run, dataset in enumerate(panel.datasets):
-            x_values = np.asarray(dataset.x_coordinates, dtype=float)
+            selection = panel.spec.selection
+            x_values = np.asarray(dataset.value_points(selection, 0), dtype=float)
+            edges = dataset.value_edges(selection, 0)
             for block, data in enumerate(panel.blocks[run]):
                 if data.shape != x_values[block].shape:
                     raise RenderError(
-                        f"{panel.spec.selection.variable}, block {block}: data shape "
+                        f"{selection.variable}, block {block}: data shape "
                         f"{data.shape} does not match x-coordinate shape "
                         f"{x_values[block].shape}"
                     )
-            edges = (
-                dataset.coordinate_edges(0)
-                if hasattr(dataset, "coordinate_edges")
-                else block_edges(x_values)
-            )
             frame.lines[index, run].set_data(
                 *_joined_line(x_values, panel.blocks[run], edges)
             )

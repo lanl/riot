@@ -41,6 +41,26 @@ def _pixel_centers(low, high, spacing, origin, cap):
     return low, high, low + (np.arange(count) + 0.5) * ((high - low) / count)
 
 
+def _finest_spacing(edges, visible, axis) -> float:
+    """A pixel size with which every boundary between values falls between pixels.
+
+    That is the size of the smallest interval. Among equal intervals, or with the half
+    intervals at the ends of a block of face or node values, it is computed from the
+    block's extent, which is less sensitive to round-off than a difference.
+    """
+    finest = np.inf
+    for block in {
+        (edges[i][axis][0], edges[i][axis][-1], len(edges[i][axis])): edges[i][axis]
+        for i in visible
+    }.values():
+        extent, smallest = block[-1] - block[0], np.diff(block).min()
+        parts = extent / smallest
+        if abs(parts - round(parts)) < 1.0e-3 * parts:
+            smallest = extent / round(parts)
+        finest = min(finest, smallest)
+    return finest
+
+
 def _cells_under(block_edges, centers, spans):
     """For each block, the pixel range it covers and the cell under each pixel.
 
@@ -71,7 +91,7 @@ def _build_map(edges, x_limits, y_limits, max_shape):
     high = np.minimum(view_high, highs[visible].max(axis=0))
     if (high <= low).any():
         return None
-    spacing = ((highs - lows) / cells)[visible].min(axis=0)
+    spacing = [_finest_spacing(edges, visible, axis) for axis in (0, 1)]
     origin = lows.min(axis=0)
     x_low, x_high, x_centers = _pixel_centers(
         low[0], high[0], spacing[0], origin[0], max_shape[0]

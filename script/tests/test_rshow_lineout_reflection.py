@@ -59,6 +59,12 @@ class Fake2D:
             return np.array([[0.0, 1.0, 2.0], [2.0, 3.0, 4.0]])
         return np.array([[0.0, 1.0, 2.0], [0.0, 1.0, 2.0]])
 
+    def value_points(self, _selection, axis):
+        return self.coordinates(axis)
+
+    def value_edges(self, _selection, axis):
+        return self.coordinate_edges(axis)
+
     def variable_info(self, name):
         return self.info.variables[0]
 
@@ -77,7 +83,9 @@ class LineoutViewTests(unittest.TestCase):
     def test_lineout_along_x_collects_the_row_through_each_block(self):
         view = LineoutView(Fake2D(), LineoutSpec(LineoutDirection.X, 0.7))
         lines = view.select_blocks(SELECTION)
-        np.testing.assert_allclose(view.x_coordinates, [[0.5, 1.5], [2.5, 3.5]])
+        np.testing.assert_allclose(
+            view.value_points(SELECTION), [[0.5, 1.5], [2.5, 3.5]]
+        )
         np.testing.assert_allclose(lines[0], [5.5, 15.5])  # y = 0.5
         np.testing.assert_allclose(lines[1], [25.5, 35.5])
         self.assertIs(view.info.dimension, PlotDimension.ONE_D)
@@ -87,7 +95,7 @@ class LineoutViewTests(unittest.TestCase):
     def test_lineout_along_y_selects_the_block_containing_the_position(self):
         view = LineoutView(Fake2D(), LineoutSpec(LineoutDirection.Y, 2.5))
         (line,) = view.select_blocks(SELECTION)
-        np.testing.assert_allclose(view.x_coordinates, [[0.5, 1.5]])
+        np.testing.assert_allclose(view.value_points(SELECTION), [[0.5, 1.5]])
         np.testing.assert_allclose(line, [25.5, 26.5])
         self.assertEqual(view.axis_label, "y")
 
@@ -102,7 +110,7 @@ class LineoutViewTests(unittest.TestCase):
         # x = 2 is the shared edge of the two blocks: only the right block owns it
         view = LineoutView(Fake2D(), LineoutSpec(LineoutDirection.Y, 2.0))
         self.assertEqual(len(view.select_blocks(SELECTION)), 1)
-        np.testing.assert_allclose(view.x_coordinates, [[0.5, 1.5]])
+        np.testing.assert_allclose(view.value_points(SELECTION), [[0.5, 1.5]])
 
     def test_lineouts_require_a_two_dimensional_dump(self):
         one_d = SimpleNamespace(info=SimpleNamespace(dimension=PlotDimension.ONE_D))
@@ -117,7 +125,7 @@ class LineoutViewTests(unittest.TestCase):
         )
         lines = view.select_blocks(SELECTION)
         self.assertEqual(len(lines), 4)
-        np.testing.assert_allclose(view.x_coordinates[2], [-1.5, -0.5])
+        np.testing.assert_allclose(view.value_points(SELECTION)[2], [-1.5, -0.5])
         np.testing.assert_allclose(lines[2], lines[0][::-1])
         # a y-reflection does not affect a lineout along x
         unchanged = LineoutView(

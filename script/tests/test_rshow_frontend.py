@@ -224,6 +224,26 @@ class _Scenarios:
         self.edit(indices="5")  # out of range
         self.assertEqual(len(self.messages), 1)
 
+    def test_face_centered_fields_explain_their_direction_index(self):
+        from test_rshow_staggered import Reader as StaggeredReader
+
+        app = self.app
+        app._viewer.reader_factory = lambda _path: StaggeredReader(2)
+        app._viewer.session._reader_factory = app._viewer.reader_factory
+        app.add_dataset(self.series("image")[0])
+        self.assertEqual(app._get("variable"), "cell")
+        self.assertNotIn("first index", app._get("shape"))
+        app._set("variable", "face")
+        app._variable_changed()
+        self.assertIn("face-centered", app._get("shape"))
+        self.assertIn("first index: face normal", app._get("shape"))
+        self.assertEqual(app._get("indices"), "0,0,0")
+        self.assertEqual(self.limits().value_max, 60.75)  # x=2, y=0.875, z=0.5
+        self.edit(indices="1,0,0")
+        self.assertGreater(self.limits().value_min, 1000.0)
+        self.edit(as_lineout=True)
+        self.assertNoErrors()
+
     def test_panels_are_added_copied_to_and_removed(self):
         app = self.app
         app.add_dataset(self.series("image")[0])

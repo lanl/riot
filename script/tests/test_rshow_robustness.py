@@ -460,11 +460,10 @@ class RobustnessTests(unittest.TestCase):
         self.assertTrue(long.endswith("…"))
         self.assertEqual(brief("short", 50), "short")
 
-    def test_non_cell_centered_fields_are_not_plottable(self):
-        reader = FakeReader(self.root / "two_node.out1.00000.phdf")
-        self.assertEqual(plottable_variables(reader), ("rho",))
-        reader = FakeReader(self.root / "one_node.out1.00000.phdf")
-        self.assertEqual(plottable_variables(reader), ("rho",))
+    def test_fields_of_every_location_are_plottable(self):
+        for stem in ("one", "two"):
+            reader = FakeReader(self.root / (stem + "_node.out1.00000.phdf"))
+            self.assertEqual(plottable_variables(reader), ("nodal", "rho"))
 
 
 if __name__ == "__main__":

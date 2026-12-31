@@ -27,7 +27,7 @@ from .models import (
     PlotDimension,
     Reflection,
 )
-from .ranges import edge_bounds
+from .ranges import edge_bounds, locate_cells
 
 AXIS_NAMES = ("x", "y")
 
@@ -117,8 +117,8 @@ class LineoutView:
     """Present a 2-D dump as a 1-D dataset along one coordinate axis.
 
     The view exposes the small interface the line renderer and range helpers use
-    (``info``, ``path``, ``x_coordinates``, ``select_blocks``), so every 1-D feature
-    (comparison, log scale, fast rendering, limits, export) works unchanged. When
+    (``info``, ``path``, ``value_points``, ``value_edges``, ``select_blocks``), so every
+    1-D feature (comparison, log scale, limits, export) works unchanged. When
     the lineout direction coincides with a reflected boundary, mirrored copies of
     the line are appended so the plot continues across the boundary.
     """
@@ -136,9 +136,7 @@ class LineoutView:
         self.spec = LineoutSpec(direction, min(max(position, low), high))
         self._along, self._across = lineout_axes(direction)
         self.info = replace(dataset.info, dimension=PlotDimension.ONE_D)
-        self._cells = self._locate_cells()
-        self._rows = self._build_rows()
-        self.x_coordinates = np.stack([x_values for _index, x_values, _ in self._rows])
+        self._pieces: dict = {}
 
     @property
     def path(self):
@@ -155,63 +153,64 @@ class LineoutView:
     def variable_info(self, name):
         return self._dataset.variable_info(name)
 
-    def coordinate_edges(self, _axis: int = 0) -> np.ndarray:
-        """Cell faces along the line, one row per plotted piece."""
-        return self._edges
+    def _pieces_of(self, selection):
+        """``(block, row, points, edges, mirrored)`` of every plotted piece of the line.
 
-    def _locate_cells(self):
-        position = self.spec.position
-        edges = self._dataset.coordinate_edges(self._across)
-        inside = (edges[:, 0] <= position) & (position < edges[:, -1])
-        if not inside.any():
-            inside = (edges[:, 0] <= position) & (position <= edges[:, -1])
-        cells = []
-        for block in np.flatnonzero(inside):
-            cell = int(np.searchsorted(edges[block], position, side="right")) - 1
-            cells.append((int(block), min(max(cell, 0), edges.shape[1] - 2)))
+        They depend on the field: values on faces, edges or nodes are elsewhere than
+        those in cells.
+        """
+        if selection in self._pieces:
+            return self._pieces[selection]
+        cells = locate_cells(
+            self._dataset.value_edges(selection, self._across), self.spec.position
+        )
         if not cells:
             raise InvalidSelectionError(
-                "The {} = {:.6g} lineout does not cut the mesh".format(
-                    AXIS_NAMES[self._across], position
-                )
+                "The {} lineout does not cut the mesh".format(self.title_suffix)
             )
-        return tuple(cells)
-
-    def _build_rows(self):
-        """Return ``(source_row, x_values, reversed)`` for every plotted line."""
-        coordinates = self._dataset.coordinates(self._along)
+        points = self._dataset.value_points(selection, self._along)
+        edges = self._dataset.value_edges(selection, self._along)
+        pieces = [
+            (block, cell, points[block], edges[block], False) for block, cell in cells
+        ]
         flags = (
             (self.reflection.x_min, self.reflection.x_max)
             if self._along == 0
             else (self.reflection.y_min, self.reflection.y_max)
         )
-        faces = self._dataset.coordinate_edges(self._along)
-        rows = [
-            (index, np.asarray(coordinates[block], dtype=float), False)
-            for index, (block, _cell) in enumerate(self._cells)
-        ]
-        edges = [faces[block] for block, _cell in self._cells]
-        originals = list(zip(rows, edges))
-        for flag, boundary in zip(flags, edge_bounds(faces)):
+        bounds = edge_bounds(self._dataset.coordinate_edges(self._along))
+        originals = tuple(pieces)
+        for flag, boundary in zip(flags, bounds):
             if flag:
-                for (index, x_values, _), block_faces in originals:
-                    rows.append((index, mirror_values(x_values, boundary), True))
-                    edges.append(mirror_values(block_faces, boundary))
-        self._edges = np.stack(edges)
-        return tuple(rows)
+                pieces.extend(
+                    (
+                        block,
+                        cell,
+                        mirror_values(where, boundary),
+                        mirror_values(faces, boundary),
+                        True,
+                    )
+                    for block, cell, where, faces, _ in originals
+                )
+        self._pieces[selection] = tuple(pieces)
+        return self._pieces[selection]
+
+    def value_points(self, selection, _axis: int = 0) -> np.ndarray:
+        """Coordinates of the values, one row per plotted piece."""
+        return np.stack([piece[2] for piece in self._pieces_of(selection)])
+
+    def value_edges(self, selection, _axis: int = 0) -> np.ndarray:
+        """Bounds of the interval each value stands for, one row per plotted piece."""
+        return np.stack([piece[3] for piece in self._pieces_of(selection)])
 
     def select_blocks(self, selection):
         fields = self._dataset.select_blocks(selection)
         lines = []
-        for block, cell in self._cells:
+        for block, cell, _points, _edges, mirrored in self._pieces_of(selection):
             data = fields[block]
-            lines.append(
-                np.asarray(data[cell, :] if self._along == 0 else data[:, cell])
-            )
-        return tuple(
-            lines[index][::-1] if mirrored else lines[index]
-            for index, _x, mirrored in self._rows
-        )
+            line = np.asarray(data[cell, :] if self._along == 0 else data[:, cell])
+            lines.append(line[::-1] if mirrored else line)
+        return tuple(lines)
 
     def close(self) -> None:  # the wrapped dataset is owned by its session
         pass

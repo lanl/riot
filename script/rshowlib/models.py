@@ -398,9 +398,17 @@ class PlotRequest:
 
 @dataclass(frozen=True)
 class VariableInfo:
+    """A plottable field.
+
+    ``location`` is where its values live on the mesh: ``Cell``, ``Face``, ``Edge`` or
+    ``Node``. The first selectable axis of face and edge fields is the direction (x, y
+    or z) of the face normal or of the edge.
+    """
+
     name: str
     shape: tuple[int, ...]
     selectable_shape: tuple[int, ...]
+    location: str = "Cell"
 
 
 @dataclass(frozen=True)

@@ -33,6 +33,7 @@ from contextlib import contextmanager
 from dataclasses import replace
 import json
 from pathlib import Path
+import re
 import time
 
 from .appearance import (
@@ -110,6 +111,8 @@ LIMITS = (
     ("value_min", "Color min"),
     ("value_max", "Color max"),
 )
+# What the first index of a field means, by where its values live.
+DIRECTIONS = {"Face": "face normal", "Edge": "edge"}
 NOTHING_OPEN = "Choose a PHDF dump to begin"
 WINDOW_TITLE = "PHDF Plot Viewer"
 
@@ -685,11 +688,16 @@ class ViewerFrontend:
     def _describe_variable(self, variable: str) -> tuple[str, str]:
         """``(description, default selector indices)`` of a variable."""
         info = self._viewer.dataset.variable_info(variable)
-        text = "Shape {} · {}-D plot · selectable axes {}".format(
+        text = "Shape {} · {}-centered · {}-D plot · selectable axes {}".format(
             info.shape,
+            info.location.lower(),
             self._viewer.dump_info.dimension.value,
             info.selectable_shape or "none",
         )
+        if info.location in DIRECTIONS:
+            text += " · first index: {} direction (0 = x, 1 = y, 2 = z)".format(
+                DIRECTIONS[info.location]
+            )
         return text, format_indices([0] * len(info.selectable_shape))
 
     def _look(self, base: PanelSettings) -> PanelSettings:
@@ -1351,7 +1359,7 @@ class ViewerFrontend:
 
     def _suggested_name(self, extension: str, stem: str = "") -> str:
         variable = self._panels[self._current_panel].selection.variable
-        return "{}{}.{}".format(stem, variable.replace(".", "_"), extension)
+        return "{}{}.{}".format(stem, re.sub(r"\W+", "_", variable), extension)
 
     def _save_figure(self) -> None:
         if self._viewer.dataset is None:
