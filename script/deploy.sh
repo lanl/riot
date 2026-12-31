@@ -31,7 +31,11 @@
 #   --python-requirements FILE
 #                      Python packages to install for users of the installation
 #                      (default: script/deploy_python_requirements.txt)
-#   --no-python-env    do not create a Python environment in the installation
+#   --no-python-env    do not create a Python environment in the installation. An existing
+#                      one is kept.
+#   --python-env-only  only create or replace the Python environment of an existing
+#                      installation, without building anything. Use this on a node with
+#                      internet access if the node used to build has none.
 #   -j N               parallel build jobs (default: all cores)
 #   --color/--no-color force colored output on/off. By default color is on whenever
 #                      the script is run from a terminal, even if its output is piped
@@ -65,6 +69,7 @@ coords="cartesian,cylindrical,spherical"
 clean=0
 python=""
 python_env=1
+python_env_only=0
 python_requirements="$src_dir/script/deploy_python_requirements.txt"
 jobs=""
 color=auto
@@ -87,6 +92,7 @@ while [[ $# -gt 0 ]]; do
     --python-requirements)   [[ $# -ge 2 ]] || die "--python-requirements needs an argument"; python_requirements="$2"; shift 2 ;;
     --python-requirements=*) python_requirements="${1#*=}"; shift ;;
     --no-python-env) python_env=0; shift ;;
+    --python-env-only) python_env_only=1; shift ;;
     --color)      color=1; shift ;;
     --no-color)   color=0; shift ;;
     -j)           [[ $# -ge 2 ]] || die "-j needs an argument"; jobs="$2"; shift 2 ;;
@@ -104,6 +110,11 @@ while [[ $# -gt 0 ]]; do
 done
 
 [[ -n "$prefix" ]] || { usage >&2; die "--prefix is required"; }
+if [[ $python_env_only -eq 1 ]]; then
+  [[ $python_env -eq 1 ]] || die "use either --python-env-only or --no-python-env, not both"
+  [[ ${#cmake_args[@]} -eq 0 ]] || die "--python-env-only does not take cmake arguments: ${cmake_args[*]}"
+  [[ -e "$prefix/riot-env.sh" ]] || die "there is no riot installation in '$prefix'"
+fi
 mkdir -p "$prefix"
 prefix="$(cd "$prefix" && pwd -P)"
 
@@ -121,6 +132,51 @@ fi
 
 if [[ $python_env -eq 1 && ! -r "$python_requirements" ]]; then
   die "cannot read Python requirements file '$python_requirements'"
+fi
+
+# The installation records the Python that riot was built with (path and version), so that
+# its environment can be created later, on another node
+python_record="$prefix/libexec/riot/python"
+
+# usage: python_version PYTHON
+python_version() { "$1" -c 'import sys; print("%d.%d" % sys.version_info[:2])'; }
+
+# Print the command that creates the environment
+python_env_command() {
+  local cmd=("$src_dir/script/deploy.sh" --prefix "$prefix" --python-env-only)
+  if [[ "$python_requirements" != "$src_dir/script/deploy_python_requirements.txt" ]]; then
+    cmd+=(--python-requirements "$(cd "$(dirname -- "$python_requirements")" && pwd)/$(basename -- "$python_requirements")")
+  fi
+  printf '  '; printf ' %q' "${cmd[@]}"; echo
+}
+
+# usage: make_python_env PYTHON
+make_python_env() {
+  echo "==== python environment ===="
+  "$src_dir/script/make_python_env.sh" "$1" "$prefix/venv" "$python_requirements" && return
+  { echo
+    echo "deploy.sh: riot is installed in $prefix, but creating its Python environment failed."
+    if [[ -e "$prefix/venv" ]]; then echo "The existing environment was kept."; fi
+    echo "If this node has no internet access, run this on one that does:"
+    python_env_command
+  } >&2
+  exit 1
+}
+
+if [[ $python_env_only -eq 1 ]]; then
+  if [[ -r "$python_record" ]]; then
+    { read -r built_with; read -r built_version; } < "$python_record"
+    if [[ -z "$python" ]]; then
+      python_path="$built_with"
+      [[ -x "$python_path" ]] || die "riot was built with '$python_path', which this node does not have. Choose the same Python with --python."
+    elif [[ "$(python_version "$python_path")" != "$built_version" ]]; then
+      die "'$python_path' is Python $(python_version "$python_path"), but riot was built with Python $built_version"
+    fi
+  elif [[ -z "$python" ]]; then
+    die "'$prefix' does not record which Python riot was built with. Choose the same one with --python."
+  fi
+  make_python_env "$python_path"
+  exit 0
 fi
 
 if [[ -z "$jobs" ]]; then
@@ -203,16 +259,12 @@ done
 
 cache_value() { sed -n "s/^$1:[^=]*=//p" "$build_root/$first/CMakeCache.txt"; }
 
-if [[ $python_env -eq 1 ]]; then
-  echo "==== python environment ===="
-  python="$(cache_value RIOT_PYTHON_EXECUTABLE)"
-  if [[ -z "$python" ]]; then
-    echo "Skipped, since riot was built without Python"
-  else
-    "$src_dir/script/make_python_env.sh" "$python" "$prefix/venv" "$python_requirements" ||
-      die "riot is installed, but creating its Python environment failed. Fix the problem" \
-          "and rerun, or use --no-python-env."
-  fi
+python_path="$(cache_value RIOT_PYTHON_EXECUTABLE)"
+if [[ -n "$python_path" ]]; then
+  { echo "$python_path"; python_version "$python_path"; } > "$python_record"
+  if [[ $python_env -eq 1 ]]; then make_python_env "$python_path"; fi
+else
+  rm -f "$python_record"
 fi
 
 echo
@@ -220,3 +272,17 @@ echo "Installed to $prefix"
 bindir="$(cache_value CMAKE_INSTALL_BINDIR)"
 echo "  launcher:    $prefix/${bindir:-bin}/riot"
 for c in "${coord_list[@]}"; do echo "  executable:  $prefix/$libexec_dir/riot-$c"; done
+if [[ -n "$python_path" ]]; then
+  problem=""
+  if [[ ! -e "$prefix/venv" ]]; then
+    problem="The installation has no Python environment."
+  elif [[ "$(python_version "$prefix/venv/bin/python3" 2>/dev/null)" != "$(python_version "$python_path")" ]]; then
+    problem="WARNING: The Python environment is not for the Python version riot was built with."
+  fi
+  if [[ -n "$problem" ]]; then
+    echo
+    echo "$problem"
+    echo "To create it, run this on a node with internet access:"
+    python_env_command
+  fi
+fi

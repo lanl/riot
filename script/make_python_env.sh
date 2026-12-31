@@ -20,10 +20,11 @@
 # usage: script/make_python_env.sh PYTHON DIR REQUIREMENTS
 #
 #   PYTHON        the Python interpreter riot was built with
-#   DIR           directory of the environment (replaced if this script created it)
+#   DIR           directory of the environment. One that this script created earlier is
+#                 replaced, but only once the new one is complete.
 #   REQUIREMENTS  pip requirements file
 #
-# pip's own configuration applies, e.g. PIP_INDEX_URL for a mirror, or PIP_FIND_LINKS and
+# This needs access to a package index. pip's own configuration applies, e.g. PIP_INDEX_URL for a mirror, or PIP_FIND_LINKS and
 # PIP_NO_INDEX for a directory of downloaded wheels.
 #
 # The environment can be moved with the rest of the installation, but it always needs the
@@ -35,11 +36,11 @@ unset CDPATH # makes cd print the directory
 die() { echo "make_python_env.sh: $*" >&2; exit 1; }
 [[ $# -eq 3 ]] || die "expected 3 arguments: PYTHON DIR REQUIREMENTS"
 python="$1"; venv="$2"; requirements="$3"
-marker="$venv/.riot-python-env"
+marker=".riot-python-env"
 
 [[ -x "$python" ]] || die "Python interpreter '$python' not found"
 [[ -r "$requirements" ]] || die "cannot read requirements file '$requirements'"
-[[ ! -e "$venv" || -e "$marker" ]] ||
+[[ ! -e "$venv" || -e "$venv/$marker" ]] ||
   die "'$venv' exists but was not created by this script; remove it or use another prefix"
 
 # Packages in the caller's environment must not affect what is installed
@@ -49,20 +50,26 @@ unset PYTHONPATH PYTHONHOME
 numpy_version="$("$python" -c 'import numpy; print(numpy.__version__)')" ||
   die "'$python' does not have numpy"
 
-rm -rf "$venv"
-"$python" -m venv --prompt riot "$venv"
-touch "$marker"
-venv="$(cd "$venv" && pwd -P)"
-constraints="$venv/riot-constraints.txt"
+# Create the environment next to its final location and move it there when it is complete,
+# so that a failure does not damage an existing environment
+mkdir -p "$(dirname -- "$venv")"
+venv="$(cd "$(dirname -- "$venv")" && pwd -P)/$(basename -- "$venv")"
+new="$venv.new.$$"
+old="$venv.old.$$"
+trap 'rm -rf "$new"' EXIT
+"$python" -m venv --prompt riot "$new"
+touch "$new/$marker"
+constraints="$new/riot-constraints.txt"
 echo "numpy==$numpy_version" > "$constraints"
-"$venv/bin/python3" -m pip install --disable-pip-version-check \
-  -c "$constraints" -r "$requirements"
+"$new/bin/python3" -m pip install --disable-pip-version-check \
+  -c "$constraints" -r "$requirements" ||
+  die "pip could not install the packages, so no environment was created or replaced"
 
 # Make the environment movable. The commands that pip installs (and pip itself) hold the
 # absolute path of the environment; have them look for python next to themselves instead.
 # The activate scripts hold it too and are replaced by riot-env.sh.
-rm -f "$venv"/bin/activate* "$venv"/bin/Activate*
-"$venv/bin/python3" - "$venv/bin" <<'PYTHON'
+rm -f "$new"/bin/activate* "$new"/bin/Activate*
+"$new/bin/python3" - "$new/bin" <<'PYTHON'
 import pathlib
 import re
 import sys
@@ -85,6 +92,15 @@ for script in bindir.iterdir():
     if old.match(data):
         script.write_bytes(old.sub(lambda _: new, data, count=1))
 PYTHON
+
+if [[ -e "$venv" ]]; then
+  mv "$venv" "$old"
+fi
+if ! mv "$new" "$venv"; then
+  [[ ! -e "$old" ]] || mv "$old" "$venv"
+  die "could not move the new environment to '$venv'"
+fi
+rm -rf "$old"
 
 base="$("$venv/bin/python3" -c 'import sys; print(sys.base_prefix)')"
 echo "Python environment: $venv"

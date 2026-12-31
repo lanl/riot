@@ -166,7 +166,11 @@ build does not leave a partial installation. Its options are:
    ``script/deploy_python_requirements.txt``). See :ref:`deployed-python-doc`.
 
 ``--no-python-env``
-   Do not create a Python environment in the installation.
+   Do not create a Python environment in the installation. An existing one is kept.
+
+``--python-env-only``
+   Only create or replace the Python environment of an existing installation. See
+   :ref:`offline-deploy-doc`.
 
 ``-j N``
    Number of parallel build jobs (default: all cores).
@@ -266,15 +270,52 @@ is active. Add ``--clean`` when changing the Python of existing build directorie
 
 To change the packages, edit ``script/deploy_python_requirements.txt`` or pass another
 file with ``--python-requirements``. Deploying again to the same prefix replaces the
-environment. ``pip`` needs access to a package index. On a system without internet
-access, set ``PIP_INDEX_URL`` to a mirror, or set ``PIP_NO_INDEX=1`` and
-``PIP_FIND_LINKS`` to a directory of downloaded wheels.
+environment. ``pip`` needs access to a package index. Set ``PIP_INDEX_URL`` to use a
+mirror, or see :ref:`offline-deploy-doc` if there is no internet access.
 
 The environment can be moved together with the installation. It does not contain Python
 itself: the Python installation that it is based on, which ``deploy.sh`` prints, must
 remain at the same path and be readable by all users. On a shared system, build with a
 Python that is available to everyone, such as one from a module, and not one in a home
 directory.
+
+.. _offline-deploy-doc:
+
+Building on nodes without internet access
+-----------------------------------------
+
+Creating the Python environment needs a package index, which the compute nodes of many
+clusters cannot reach. In that case, build ``riot`` on a compute node without the
+environment:
+
+.. code-block:: bash
+
+   script/deploy.sh --prefix /path/to/install --python /path/to/python3 --no-python-env
+
+Then add the environment on a login node. This does not build anything:
+
+.. code-block:: bash
+
+   script/deploy.sh --prefix /path/to/install --python-env-only
+
+It uses the Python that ``riot`` was built with, which the installation records, so that
+Python must be available on both nodes. Both must also see the same file system and have
+the same processor architecture. Repeat the second step only to change the packages or
+the Python version. Later builds with ``--no-python-env`` keep the environment.
+
+If the environment cannot be created, ``deploy.sh`` leaves an existing one unchanged and
+prints the command to run on another node.
+
+If no login node can be used for this, download the packages on a machine with the same
+operating system, architecture, and Python version, and copy them to the cluster:
+
+.. code-block:: bash
+
+   python3 -m pip download -d wheels -r script/deploy_python_requirements.txt \
+     "numpy==$(python3 -c 'import numpy; print(numpy.__version__)')"
+
+Then set ``PIP_NO_INDEX=1`` and ``PIP_FIND_LINKS=/path/to/wheels`` when running
+``deploy.sh``. NumPy must have the same version as in the Python used to build.
 
 Relocatable bundle of a single build
 ------------------------------------
