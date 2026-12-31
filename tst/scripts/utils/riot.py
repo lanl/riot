@@ -86,9 +86,12 @@ def make(cmake_args, make_nproc):
 # Function for generating inputs from python scripts
 def generate(input_script, arguments=[]):
     logger = logging.getLogger("riot.generate")
+    # Inputs are written to the working directory. run and mpirun look for them next to the
+    # script that generates them.
+    script = os.path.abspath("../inputs/" + input_script)
     try:
         subprocess.check_call(
-            [sys.executable, "../inputs/" + input_script] + arguments, env=env
+            [sys.executable, script] + arguments, env=env, cwd=os.path.dirname(script)
         )
     except subprocess.CalledProcessError as err:
         logger.error("Something bad happened while generating inputs", exc_info=True)

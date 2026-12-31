@@ -40,7 +40,7 @@
 #
 #   Input-deck mode (default; no arguments):
 #       python3 prompt.py
-#     Writes prompt.rin next to this script.  This is also the entry point used by the
+#     Writes prompt.rin to the current directory.  This is also the entry point used by the
 #     test harness via riot.generate("radiation_transport/prompt/prompt.py").
 #
 #   Analysis/plot mode (--plot):
@@ -71,9 +71,6 @@ import sys
 opac_table = os.path.join(
     os.path.dirname(os.path.abspath(__file__)), "prompt_opacity.sp5"
 )
-
-# Path of the input deck written by generate_input() (co-located with this script).
-rin_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "prompt.rin")
 
 # Default simulation dump to analyze, resolved relative to the current working directory
 # (i.e. the directory the dump was written to, such as build/src).
@@ -212,9 +209,8 @@ def generate_input():
         temp_r=0.03 * keV_to_K,  # background temperature (0.03 keV)
     )
 
-    # Writes prompt.rin next to this script (and prints its path to stdout).
-    riot.input.generate_input()
-    return rin_path
+    # Writes prompt.rin to the current directory (and prints its name to stdout).
+    return riot.input.generate_input()
 
 
 def analyze(datafile=default_datafile, outfile="prompt.png"):
@@ -298,7 +294,7 @@ def run(exe, np=1, outfile="prompt.png"):
     """
     import subprocess
 
-    rin = generate_input()  # write prompt.rin, get its path
+    rin = generate_input()  # write prompt.rin, get its name
     cmd = ["mpiexec", "-n", str(np), exe, "-i", rin]
     print("running: " + " ".join(cmd))
     subprocess.check_call(cmd)

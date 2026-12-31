@@ -74,6 +74,14 @@ def defines_class_with_name(filepath, class_name):
         return False
 
 
+def default_output_name(extension):
+    """
+    Name of a file generated from the calling input script: the name of the script with
+    its extension replaced, without a directory, i.e. in the current working directory.
+    """
+    return replace_extension_os(os.path.basename(external_caller_file()), extension)
+
+
 def replace_extension_os(file_path, new_extension):
     """
     Provides the name of a file with it's extension replaced using the os module.
@@ -165,8 +173,13 @@ class input:
 
     @staticmethod
     def generate_input(*args):
+        """
+        Write the input deck, and print and return its name. By default the deck is named
+        after the calling script and written to the current working directory. Printing
+        the name allows inline use:  ./riot -i $(python3 /path/to/script.py)
+        """
         if len(args) == 0:
-            name = replace_extension_os(external_caller_file(), "rin")
+            name = default_output_name("rin")
         elif len(args) == 1:
             name = args[0]
         else:
@@ -211,9 +224,9 @@ class input:
             f.write(input._input_format())
         print(name, end="")
         if len(log.record) > 0:
-            name = replace_extension_os(external_caller_file(), "log")
-            with open(name, "w") as f:
+            with open(default_output_name("log"), "w") as f:
                 f.write(log.record)
+        return name
 
     @staticmethod
     def generate_cmd():
