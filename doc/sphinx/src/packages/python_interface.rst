@@ -12,14 +12,14 @@ A Python input serves two roles. Run as an ordinary script it *generates* a text
 
 #. Write a script (e.g. ``myproblem.py``) that imports the ``riot`` module, declares the problem, and finally calls ``generate_input()`` to write the deck.
 
-#. Run it to emit the deck; then launch RIOT on the generated deck:
+#. Run it to emit the deck in the current working directory; then launch RIOT on the generated deck:
 
 ::
 
    python3 myproblem.py                 # writes myproblem.rin
    mpiexec -n 1 ./riot -i myproblem.rin -d /path/to/output/
 
-The two steps can also be combined: because the script prints the path of the deck it writes, its output can be fed directly to the ``-i`` flag, so the deck is (re)generated and consumed in a single command:
+The two steps can also be combined: because the script prints the name of the deck it writes, its output can be fed directly to the ``-i`` flag, so the deck is (re)generated and consumed in a single command:
 
 ::
 
@@ -66,7 +66,7 @@ The core entry points of the ``riot`` module are summarized in the table below.
    * - riot.log(msg)
      - Write to the run log.
    * - riot.input.generate_input()
-     - Write the ``.rin`` deck (name derived from the script).
+     - Write the ``.rin`` deck to the current working directory (name derived from the script), and print and return its name. Pass a file name to write it elsewhere.
 
 Python Regions
 --------------

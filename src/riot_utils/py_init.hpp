@@ -15,6 +15,9 @@
 // This file was made in part with generative AI.
 
 #include <Python.h>
+#include <cstdlib>
+#include <fstream>
+#include <iostream>
 #include <mutex>
 #include <stdexcept>
 #include <string>
@@ -76,11 +79,71 @@ class PyPtr {
 
 class PythonEnv {
  public:
+  // The Python interpreter of the virtual environment that is active ($VIRTUAL_ENV), if
+  // it is the Python version riot is linked against; otherwise "" and, if a virtual
+  // environment is active but unusable, the reason in `why_not`.
+  static std::string active_venv_python(std::string *why_not = nullptr) {
+    const char *venv = std::getenv("VIRTUAL_ENV");
+    if (!venv || !*venv) return "";
+    const std::string root(venv);
+    std::ifstream cfg(root + "/pyvenv.cfg");
+    if (!cfg) {
+      if (why_not) *why_not = root + " has no pyvenv.cfg";
+      return "";
+    }
+    // pyvenv.cfg has "version = 3.14.2" (or "version_info = 3.14.2.final.0")
+    std::string line, version;
+    while (std::getline(cfg, line)) {
+      const auto eq = line.find('=');
+      if (eq == std::string::npos) continue;
+      std::string key = line.substr(0, eq);
+      key.erase(key.find_last_not_of(" \t") + 1);
+      if (key == "version" || key == "version_info") {
+        version = line.substr(eq + 1);
+        version.erase(0, version.find_first_not_of(" \t"));
+        break;
+      }
+    }
+    const std::string linked =
+        std::to_string(PY_MAJOR_VERSION) + "." + std::to_string(PY_MINOR_VERSION);
+    if (version.compare(0, linked.size() + 1, linked + ".") != 0 && version != linked) {
+      if (why_not)
+        *why_not =
+            root + " is Python " + version + " but riot is linked against " + linked;
+      return "";
+    }
+    const std::string exe = root + "/bin/python";
+    if (!std::ifstream(exe)) {
+      if (why_not) *why_not = exe + " not found";
+      return "";
+    }
+    return exe;
+  }
+
   static void initialize(const std::vector<std::string> &extra_sys_path = {}) {
     static std::once_flag flag;
     std::call_once(flag, [&]() {
       if (!Py_IsInitialized()) {
-        Py_Initialize();
+        // Activating a virtual environment only sets PATH and VIRTUAL_ENV; an embedded
+        // interpreter instead finds its packages relative to the Python library it was
+        // linked with, i.e. the base installation. Telling it that its executable is the
+        // environment's python makes it read pyvenv.cfg and use the environment, exactly
+        // as running that python would.
+        PyConfig config;
+        PyConfig_InitPythonConfig(&config);
+        std::string why_not;
+        const std::string venv_python = active_venv_python(&why_not);
+        if (!venv_python.empty()) {
+          PyConfig_SetBytesString(&config, &config.executable, venv_python.c_str());
+        } else if (!why_not.empty()) {
+          std::cerr << "### WARNING: not using the active virtual environment: "
+                    << why_not << std::endl;
+        }
+        PyStatus status = Py_InitializeFromConfig(&config);
+        PyConfig_Clear(&config);
+        if (PyStatus_Exception(status))
+          throw PyException(std::string("Python initialization failed: ") +
+                            (status.err_msg ? status.err_msg : "unknown error"));
       }
       // Ensure threading support and acquire GIL for this thread.
 #if PY_VERSION_HEX < 0x03090000
