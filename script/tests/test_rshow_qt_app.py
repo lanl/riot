@@ -978,6 +978,20 @@ class DatasetControlsTest(unittest.TestCase):
             quiet_accessibility_warnings()  # the user's own rules win
             self.assertTrue(enabled())
 
+    def test_open_dialog_starts_in_the_last_series_even_after_it_was_closed_or_deleted(self):
+        import shutil
+
+        widget = self.widget
+        directory = self.series["second"][0].parent
+        while widget._viewer.datasets:  # closed without ever asking for the dialog
+            widget._active = 0
+            widget._close_dataset()
+        self.assertEqual(widget._dialog_directory(), directory)
+        shutil.rmtree(directory)
+        self.assertEqual(widget._dialog_directory(), directory.parent)
+        directory.mkdir()  # the run regenerates its output
+        self.assertEqual(widget._dialog_directory(), directory)
+
     def test_lists_start_with_room_for_a_single_row(self):
         import rshowlib
         from rshowlib.qt_app import ResultsViewerWidget

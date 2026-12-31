@@ -52,6 +52,7 @@ from .appearance import (
     theme_background,
 )
 from .applyall import propagate_changes, shareable_limits
+from .datasets import existing_directory
 from .names import DisplayNames
 from .preferences import Preferences
 from .texfonts import (
@@ -433,6 +434,7 @@ class ResultsViewerWidget(QWidget):
         else:
             self._renderer = rshow.RshowRenderer()
         self._panels: List[Any] = []
+        self._last_directory: Optional[Path] = None
         self._active = 0
         self._suspended_datasets: List[Any] = []
         self._suspended_active = 0
@@ -1224,16 +1226,25 @@ class ResultsViewerWidget(QWidget):
 
     @Slot()
     def _choose_dump(self) -> None:
-        current = (
-            self._session.dump_info.path.parent
-            if self._session.dump_info
-            else Path.cwd()
-        )
         filename, _ = QFileDialog.getOpenFileName(
-            self, "Open PHDF dump", str(current), "PHDF dumps (*.phdf);;All files (*)"
+            self,
+            "Open PHDF dump",
+            str(self._dialog_directory()),
+            "PHDF dumps (*.phdf);;All files (*)",
         )
         if filename:
             self.add_dataset(Path(filename))
+
+    def _dialog_directory(self) -> Path:
+        """Where file dialogs start: the open series, else the last one used.
+
+        The directory is looked up fresh every time, so one that was deleted and
+        regenerated (or removed) still gives a sensible place to start.
+        """
+        entries = self._entries()
+        if entries:
+            self._last_directory = entries[min(self._active, len(entries) - 1)].path.parent
+        return existing_directory(self._last_directory or Path.cwd())
 
     def _open_dump(
         self, path: Path, pause_playback: bool = True, index: Optional[int] = None
@@ -1394,6 +1405,8 @@ class ResultsViewerWidget(QWidget):
         """Rebuild the dataset list and the dump combo of the active dataset."""
         entries = self._entries()
         self._active = min(max(self._active, 0), max(len(entries) - 1, 0))
+        if entries:  # where the next file dialog should start, even after a close
+            self._last_directory = entries[self._active].path.parent
         previous = self._updating
         self._updating = True
         try:

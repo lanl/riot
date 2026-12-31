@@ -84,6 +84,7 @@ from .models import (
     SlicePlane,
 )
 from .applyall import propagate_changes
+from .datasets import existing_directory
 from .names import DisplayNames
 from .preferences import Preferences
 from .texfonts import (
@@ -236,6 +237,7 @@ class PhdfPlotGui(tk.Tk):
         self.y_label_var = tk.StringVar()
         self.name_var = tk.StringVar()
         self._save_defaults: dict = {}
+        self._last_directory: Path | None = None
         self._names = DisplayNames()
         self.show_vars = {
             name: tk.BooleanVar(value=True)
@@ -959,8 +961,12 @@ class PhdfPlotGui(tk.Tk):
     def choose_dataset(self) -> None:
         """Open another dump series (or the first one) next to those already open."""
         self.pause_playback()
+        entries = self.viewer.datasets
+        if entries:
+            self._last_directory = entries[min(self._active, len(entries) - 1)].path.parent
         filename = filedialog.askopenfilename(
             title="Open a PHDF dump",
+            initialdir=str(existing_directory(self._last_directory or Path.cwd())),
             filetypes=(("PHDF dumps", "*.phdf"), ("All files", "*")),
         )
         if filename:
@@ -1114,6 +1120,8 @@ class PhdfPlotGui(tk.Tk):
         """Rebuild the dataset rows and point the dump selector at the active one."""
         entries = self.viewer.datasets
         self._active = max(0, min(self._active, len(entries) - 1))
+        if entries:  # where the next file dialog should start, even after a close
+            self._last_directory = entries[self._active].path.parent
         for child in self.dataset_rows_frame.winfo_children():
             child.destroy()
         self.dataset_rows_frame.columnconfigure(2, weight=1)

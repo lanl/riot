@@ -56,3 +56,18 @@ def unambiguous_names(paths) -> list[str]:
         seen[name] = seen.get(name, 0) + 1
         unique.append(name if seen[name] == 1 else f"{name} ({seen[name]})")
     return unique
+
+
+def existing_directory(path) -> Path:
+    """``path`` if it is a directory, else its nearest existing parent.
+
+    A series whose files were deleted (and perhaps regenerated) may leave a
+    remembered directory that no longer exists; file dialogs should open in the
+    closest place that does.
+    """
+    candidate = Path(path).expanduser()
+    while not candidate.is_dir():
+        if candidate.parent == candidate:
+            return Path.cwd()
+        candidate = candidate.parent
+    return candidate

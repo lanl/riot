@@ -55,6 +55,18 @@ def canvas(size=(10, 6)):
     return figure
 
 
+class DialogDirectoryTests(unittest.TestCase):
+    def test_a_deleted_directory_falls_back_to_the_nearest_existing_parent(self):
+        from rshowlib.datasets import existing_directory
+
+        with tempfile.TemporaryDirectory() as root:
+            root = Path(root)
+            gone = root / "runs" / "series"
+            self.assertEqual(existing_directory(gone), root)
+            gone.mkdir(parents=True)  # regenerated
+            self.assertEqual(existing_directory(gone), gone)
+
+
 class NameTests(unittest.TestCase):
     def test_unique_series_use_just_the_series_name(self):
         self.assertEqual(
