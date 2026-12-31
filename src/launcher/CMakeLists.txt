@@ -46,4 +46,4 @@ endif()
 
 install(TARGETS riot_launcher
   RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
-  COMPONENT riot_launcher)
+  COMPONENT riot-launcher)

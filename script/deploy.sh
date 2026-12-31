@@ -26,10 +26,10 @@
 # Resulting layout:
 #   <prefix>/bin/riot                         launcher
 #   <prefix>/libexec/riot/riot-<coordinates>  the executables
-#   <prefix>/{lib,include,...}                shared install (from the first coordinate
-#                                             system built; the libraries and headers
-#                                             there are specific to that coordinate
-#                                             system)
+#   <prefix>/riot-env.sh, python/, share/    coordinate-independent riot-bundle (see
+#                                             cmake/RiotInstall.cmake)
+# Only install components are used, so the coordinate-specific libparthenon and headers
+# are not installed.
 
 set -euo pipefail
 
@@ -138,16 +138,17 @@ for c in "${coord_list[@]}"; do
 done
 
 # ---- install ---------------------------------------------------------------------------
-# The first variant installs everything (libraries, headers, python, launcher, ...);
-# the others only add their executable.
+# Only components are installed (never the libraries/headers of any one variant). The
+# first variant installs the coordinate-independent riot-bundle and the launcher; every
+# variant installs its own executable.
 for c in "${coord_list[@]}"; do
   bdir="$build_root/$c"
   echo "==== [$c] install ===="
   if [[ "$c" == "$first" ]]; then
-    cmake --install "$bdir"
-  else
-    cmake --install "$bdir" --component riot_executable
+    cmake --install "$bdir" --component riot-bundle
+    cmake --install "$bdir" --component riot-launcher
   fi
+  cmake --install "$bdir" --component riot-executable
 done
 
 echo
