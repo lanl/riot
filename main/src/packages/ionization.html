@@ -1,0 +1,679 @@
+
+
+<!DOCTYPE html>
+<html class="writer-html5" lang="en" data-content_root="../../">
+<head>
+  <meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" />
+
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Ionization &mdash; riot  documentation</title>
+      <link rel="stylesheet" type="text/css" href="../../_static/pygments.css?v=b86133f3" />
+      <link rel="stylesheet" type="text/css" href="../../_static/css/theme.css?v=9edc463e" />
+      <link rel="stylesheet" type="text/css" href="../../_static/table-wrap.css?v=9e914635" />
+
+  
+      <script src="../../_static/jquery.js?v=5d32c60e"></script>
+      <script src="../../_static/_sphinx_javascript_frameworks_compat.js?v=2cd50e6c"></script>
+      <script src="../../_static/documentation_options.js?v=5929fcd5"></script>
+      <script src="../../_static/doctools.js?v=9bcbadda"></script>
+      <script src="../../_static/sphinx_highlight.js?v=dc90522c"></script>
+      <script async="async" src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js"></script>
+    <script src="../../_static/js/theme.js"></script>
+    <link rel="index" title="Index" href="../../genindex.html" />
+    <link rel="search" title="Search" href="../../search.html" />
+    <link rel="next" title="Laser Ray Tracing" href="laser.html" />
+    <link rel="prev" title="Material Strength" href="strength.html" /> 
+</head>
+
+<body class="wy-body-for-nav"> 
+  <div class="wy-grid-for-nav">
+    <nav data-toggle="wy-nav-shift" class="wy-nav-side">
+      <div class="wy-side-scroll">
+        <div class="wy-side-nav-search" >
+
+          
+          
+          <a href="../../index.html" class="icon icon-home">
+            riot
+          </a>
+<div role="search">
+  <form id="rtd-search-form" class="wy-form" action="../../search.html" method="get">
+    <input type="text" name="q" placeholder="Search docs" aria-label="Search docs" />
+    <input type="hidden" name="check_keywords" value="yes" />
+    <input type="hidden" name="area" value="default" />
+  </form>
+</div>
+        </div><div class="wy-menu wy-menu-vertical" data-spy="affix" role="navigation" aria-label="Navigation menu">
+              <p class="caption" role="heading"><span class="caption-text">Contents:</span></p>
+<ul class="current">
+<li class="toctree-l1"><a class="reference internal" href="../building.html">Building <code class="docutils literal notranslate"><span class="pre">riot</span></code></a></li>
+<li class="toctree-l1"><a class="reference internal" href="materials.html">Materials and Equations of State</a></li>
+<li class="toctree-l1"><a class="reference internal" href="hydro.html">Hydrodynamics</a></li>
+<li class="toctree-l1"><a class="reference internal" href="mhd.html">Magnetohydrodynamics</a></li>
+<li class="toctree-l1"><a class="reference internal" href="strength.html">Material Strength</a></li>
+<li class="toctree-l1 current"><a class="current reference internal" href="#">Ionization</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="#governing-equations">Governing Equations</a><ul>
+<li class="toctree-l3"><a class="reference internal" href="#energy-and-pressure-splitting">Energy and Pressure Splitting</a></li>
+<li class="toctree-l3"><a class="reference internal" href="#electron-energy-transport">Electron Energy Transport</a></li>
+<li class="toctree-l3"><a class="reference internal" href="#electronion-energy-exchange">Electron–Ion Energy Exchange</a></li>
+<li class="toctree-l3"><a class="reference internal" href="#mean-ionization-state">Mean Ionization State</a></li>
+<li class="toctree-l3"><a class="reference internal" href="#thermal-conduction">Thermal Conduction</a><ul>
+<li class="toctree-l4"><a class="reference internal" href="#discretization-and-nonlinear-solve">Discretization and nonlinear solve</a></li>
+<li class="toctree-l4"><a class="reference internal" href="#electron-heat-flux-limiter">Electron heat-flux limiter</a></li>
+<li class="toctree-l4"><a class="reference internal" href="#using-implicit-conduction">Using implicit conduction</a></li>
+</ul>
+</li>
+<li class="toctree-l3"><a class="reference internal" href="#plasma-viscosity">Plasma Viscosity</a></li>
+</ul>
+</li>
+<li class="toctree-l2"><a class="reference internal" href="#input-parameters">Input Parameters</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#registered-fields">Registered Fields</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#example">Example</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="laser.html">Laser Ray Tracing</a></li>
+<li class="toctree-l1"><a class="reference internal" href="levelsets.html">Level Sets</a></li>
+<li class="toctree-l1"><a class="reference internal" href="scalars.html">Passive Scalars</a></li>
+<li class="toctree-l1"><a class="reference internal" href="gravity.html">Gravity</a></li>
+<li class="toctree-l1"><a class="reference internal" href="prescribed_sources.html">Prescribed Sources</a></li>
+<li class="toctree-l1"><a class="reference internal" href="tracers.html">Tracer Particles</a></li>
+<li class="toctree-l1"><a class="reference internal" href="mix.html">Turbulent Mixing (BHR)</a></li>
+<li class="toctree-l1"><a class="reference internal" href="radiation_transport.html">Radiation Transport</a></li>
+<li class="toctree-l1"><a class="reference internal" href="radiation_diffusion.html">Radiation Diffusion (P1)</a></li>
+<li class="toctree-l1"><a class="reference internal" href="tnburn.html">Thermonuclear Burn</a></li>
+<li class="toctree-l1"><a class="reference internal" href="sparse_physics.html">Sparse Physics</a></li>
+<li class="toctree-l1"><a class="reference internal" href="regions.html">Regions</a></li>
+<li class="toctree-l1"><a class="reference internal" href="python_interface.html">The Python Interface</a></li>
+<li class="toctree-l1"><a class="reference internal" href="diagnostics.html">Diagnostics</a></li>
+<li class="toctree-l1"><a class="reference internal" href="visualization.html">Visualization</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../programmer_guide.html">Developer’s guide</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../contributing.html">Contributing</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../rshow.html">Rshow PHDF plot viewer</a></li>
+</ul>
+
+        </div>
+      </div>
+    </nav>
+
+    <section data-toggle="wy-nav-shift" class="wy-nav-content-wrap"><nav class="wy-nav-top" aria-label="Mobile navigation menu" >
+          <i data-toggle="wy-nav-top" class="fa fa-bars"></i>
+          <a href="../../index.html">riot</a>
+      </nav>
+
+      <div class="wy-nav-content">
+        <div class="rst-content">
+          <div role="navigation" aria-label="Page navigation">
+  <ul class="wy-breadcrumbs">
+      <li><a href="../../index.html" class="icon icon-home" aria-label="Home"></a></li>
+      <li class="breadcrumb-item active">Ionization</li>
+      <li class="wy-breadcrumbs-aside">
+            <a href="../../_sources/src/packages/ionization.rst.txt" rel="nofollow"> View page source</a>
+      </li>
+  </ul>
+  <hr/>
+</div>
+          <div role="main" class="document" itemscope="itemscope" itemtype="http://schema.org/Article">
+           <div itemprop="articleBody">
+             
+  <section id="ionization">
+<span id="chap-ionization"></span><h1>Ionization<a class="headerlink" href="#ionization" title="Link to this heading"></a></h1>
+<p>The <code class="docutils literal notranslate"><span class="pre">ionization</span></code> package extends RIOT to partially ionized plasmas with a two-temperature (2T) description in which the ions and free electrons carry separate temperatures and internal energies. Each material must supply a separate electron equation of state.</p>
+<p>Enabling ionization does two distinct things, and the organization of this chapter follows that split. First, it <em>establishes the 2T plasma state</em>: the mean ionization state <span class="math notranslate nohighlight">\(\bar{Z}\)</span>, the free-electron number density <span class="math notranslate nohighlight">\(n_e\)</span>, and a separate electron energy and temperature <span class="math notranslate nohighlight">\(T_e\)</span> alongside the ion temperature <span class="math notranslate nohighlight">\(T_i\)</span>. No other package produces these quantities. Second, it provides a family of optional <em>transport processes defined on that state</em> — electron–ion energy exchange, electron and ion thermal conduction, and ion viscosity. These share a common character: each is an independent physical process with its own governing equation, but each closes on the <em>same</em> plasma variables (<span class="math notranslate nohighlight">\(n_e\)</span>, <span class="math notranslate nohighlight">\(T_e\)</span>, <span class="math notranslate nohighlight">\(T_i\)</span>, <span class="math notranslate nohighlight">\(\bar{Z}\)</span>), which is why they live in one package and one input block rather than in separate packages. Each is turned on by its own switch in the <code class="docutils literal notranslate"><span class="pre">&lt;ionization&gt;</span></code> block and, having no plasma state to act on otherwise, requires ionization to be enabled.</p>
+<p>The subsections below treat the state-defining physics first (energy/pressure splitting and the mean ionization state), then each transport process in turn, each with the specific equation it solves.</p>
+<section id="governing-equations">
+<h2>Governing Equations<a class="headerlink" href="#governing-equations" title="Link to this heading"></a></h2>
+<section id="energy-and-pressure-splitting">
+<h3>Energy and Pressure Splitting<a class="headerlink" href="#energy-and-pressure-splitting" title="Link to this heading"></a></h3>
+<p>Ionization is a <em>per-material</em> property closed on a shared electron temperature. Each material <span class="math notranslate nohighlight">\(m\)</span> carries its own mean ionization state <span class="math notranslate nohighlight">\(\bar{Z}_m\)</span>, electron internal energy <span class="math notranslate nohighlight">\(u_{e,m}\)</span>, and electron pressure <span class="math notranslate nohighlight">\(p_{e,m}\)</span>; these aggregate to bulk electron quantities that split the bulk energy and pressure,</p>
+<div class="math notranslate nohighlight">
+\[E = u_i + u_e + \tfrac{1}{2}\rho|\vec{v}|^2, \qquad
+p = p_i + p_e .\]</div>
+<p>Here <span class="math notranslate nohighlight">\(u_i\)</span>, <span class="math notranslate nohighlight">\(u_e\)</span> are the bulk ion and electron internal-energy densities and <span class="math notranslate nohighlight">\(p_i\)</span>, <span class="math notranslate nohighlight">\(p_e\)</span> the corresponding bulk pressures. Following the aggregation rules of Section <a class="reference internal" href="materials.html#sec-permat-bulk"><span class="std std-ref">Per-Material and Bulk Quantities</span></a>, the bulk electron energy is a cell-averaged sum of per-material electron energy densities while the bulk electron pressure is a volume-fraction-weighted sum,</p>
+<div class="math notranslate nohighlight">
+\[u_e = \sum_m \bar\rho_m\,e_{e,m}(\rho_m, T_e), \qquad
+p_e = \sum_m f_m\,p_{e,m}(\rho_m, T_e),\]</div>
+<p>with each material’s electron specific energy <span class="math notranslate nohighlight">\(e_{e,m}\)</span> and pressure <span class="math notranslate nohighlight">\(p_{e,m}\)</span> supplied by its own electron equation of state.</p>
+<p>Crucially, the electron temperature <span class="math notranslate nohighlight">\(T_e\)</span> is a <em>single bulk</em> quantity shared by all materials: it is found by a root solve enforcing that the per-material electron energies sum to the transported bulk electron energy,</p>
+<div class="math notranslate nohighlight">
+\[u_e = \sum_m \bar\rho_m\,e_{e,m}(\rho_m, T_e),\]</div>
+<p>which is the electron-side analogue of the PTE temperature equilibrium.</p>
+</section>
+<section id="electron-energy-transport">
+<h3>Electron Energy Transport<a class="headerlink" href="#electron-energy-transport" title="Link to this heading"></a></h3>
+<p>By default the electron internal energy is advected with the flow and does <span class="math notranslate nohighlight">\(p\,\mathrm{d}V\)</span> work against the electron pressure,</p>
+<div class="math notranslate nohighlight">
+\[\frac{\partial u_e}{\partial t} + \nabla\!\cdot\!\left(u_e\vec{v}\right) = -\,p_e\,\nabla\!\cdot\!\vec{v} .\]</div>
+<p>Alternatively the package can instead advance a conserved electron <em>entropy</em> density <span class="math notranslate nohighlight">\(s_e\)</span> (which assumes an ideal electron gas and avoids the volumetric work source),</p>
+<div class="math notranslate nohighlight">
+\[\frac{\partial s_e}{\partial t} + \nabla\!\cdot\!\left(s_e\vec{v}\right) = 0 ,\]</div>
+<p>converting between <span class="math notranslate nohighlight">\(s_e\)</span> and <span class="math notranslate nohighlight">\(u_e\)</span> as needed. The choice is controlled by <code class="docutils literal notranslate"><span class="pre">advect_electron_entropy</span></code>.</p>
+</section>
+<section id="electronion-energy-exchange">
+<h3>Electron–Ion Energy Exchange<a class="headerlink" href="#electronion-energy-exchange" title="Link to this heading"></a></h3>
+<p>When <code class="docutils literal notranslate"><span class="pre">electron_ion_coupling</span></code> is enabled, the (bulk) electron and ion temperatures relax toward a common value on a coupling time scale <span class="math notranslate nohighlight">\(\tau_{ei}\)</span>,</p>
+<div class="math notranslate nohighlight">
+\[\begin{split}\rho c_{v,i}\,\frac{\partial T_i}{\partial t} &amp;= \frac{T_e - T_i}{\tau_{ei}}, \\
+\rho c_{v,e}\,\frac{\partial T_e}{\partial t} &amp;= \frac{T_i - T_e}{\tau_{ei}} ,\end{split}\]</div>
+<p>integrated with a first-order exponential (analytic) update so the equilibrium <span class="math notranslate nohighlight">\(T_e = T_i\)</span> is recovered stably for any step size. In a mixed cell the heat capacities <span class="math notranslate nohighlight">\(\rho c_{v,i}\)</span>, <span class="math notranslate nohighlight">\(\rho c_{v,e}\)</span> and the coupling rate are formed as volume-fraction-weighted sums over the per-material contributions (evaluated at <span class="math notranslate nohighlight">\(T_e\)</span>, <span class="math notranslate nohighlight">\(T_i\)</span> and each material’s <span class="math notranslate nohighlight">\(\rho_m\)</span>, <span class="math notranslate nohighlight">\(\bar{Z}_m\)</span>), so a single bulk relaxation represents the whole cell. The coupling time may be a user-supplied constant (<code class="docutils literal notranslate"><span class="pre">tau_ei</span></code>) or the Landau–Spitzer form (Blancard et al., <em>High Energy Density Phys.</em> <strong>9</strong>, 247, 2013),</p>
+<div class="math notranslate nohighlight">
+\[\tau_{ei} = \frac{3\,m_e m_i}{8\sqrt{2\pi}\,n_i \bar{Z}^2 e^4}\,
+            \frac{\left(k_B T_e/m_e + k_B T_i/m_i\right)^{3/2}}{\ln\Lambda} ,\]</div>
+<p>with the Coulomb logarithm <span class="math notranslate nohighlight">\(\ln\Lambda\)</span> selected by <code class="docutils literal notranslate"><span class="pre">coulomb_logarithm</span></code>.</p>
+</section>
+<section id="mean-ionization-state">
+<h3>Mean Ionization State<a class="headerlink" href="#mean-ionization-state" title="Link to this heading"></a></h3>
+<p>The mean ionization state is computed <em>per material</em>: for each material <span class="math notranslate nohighlight">\(m\)</span>, <span class="math notranslate nohighlight">\(\bar{Z}_m\)</span> is evaluated from the Thomas–Fermi statistical model with the fit of More (UCRL-84991, 1981; see Salzmann, <em>Atomic Physics in Hot Plasmas</em>, 1998), using that material’s atomic number <span class="math notranslate nohighlight">\(Z_{\text{nuc},m}\)</span>, atomic mass, and material-averaged density <span class="math notranslate nohighlight">\(\rho_m\)</span>, evaluated at the shared bulk electron temperature <span class="math notranslate nohighlight">\(T_e\)</span>,</p>
+<div class="math notranslate nohighlight">
+\[\bar{Z}_m = Z_{\text{nuc},m}\,f(x_m), \qquad x_m = \alpha\,Q_m^{\beta}.\]</div>
+<p>The per-material ionization states set the free-electron number density <span class="math notranslate nohighlight">\(n_e = \sum_m \bar\rho_m\,\bar{Z}_m/m_{\text{nuc},m}\)</span>. Setting <code class="docutils literal notranslate"><span class="pre">fully_ionized</span></code> forces <span class="math notranslate nohighlight">\(\bar{Z}_m = Z_{\text{nuc},m}\)</span>.</p>
+</section>
+<section id="thermal-conduction">
+<h3>Thermal Conduction<a class="headerlink" href="#thermal-conduction" title="Link to this heading"></a></h3>
+<p>Optionally, electron and/or ion heat conduction are solved as implicit diffusion equations on the shared bulk temperature,</p>
+<div class="math notranslate nohighlight">
+\[\rho c_v\,\frac{\partial T}{\partial t} = \nabla\!\cdot\!\left(\kappa\,\nabla T\right) ,\]</div>
+<p>where <span class="math notranslate nohighlight">\(c_v\)</span> is the specific heat of the conducting species (electrons or ions; see below for the actual discrete form). In a mixed cell the effective electron conductivity combines the per-material conductivities <span class="math notranslate nohighlight">\(\kappa_m\)</span>, each evaluated at the shared bulk temperature with that material’s <span class="math notranslate nohighlight">\(\rho_m\)</span> and <span class="math notranslate nohighlight">\(\bar{Z}_m\)</span>, by one of three averages (<code class="docutils literal notranslate"><span class="pre">electron_conductivity_model</span></code>): the volume-fraction-weighted arithmetic mean (<code class="docutils literal notranslate"><span class="pre">spitzer_volume_average_arithmetic</span></code>, the default), the volume-fraction-weighted harmonic mean (<code class="docutils literal notranslate"><span class="pre">spitzer_volume_average_harmonic</span></code>), or the mean weighted by each material’s share of the free electrons, <span class="math notranslate nohighlight">\(f_m n_{e,m}/n_e\)</span> (<code class="docutils literal notranslate"><span class="pre">spitzer_electron_number_density_average</span></code>). The ion conductivity is the volume-fraction-weighted arithmetic mean. The per-material electron conductivity <span class="math notranslate nohighlight">\(\kappa_{e,m}\)</span> defaults to the Spitzer–Härm form (Molvig, Simakov &amp; Vold, <em>Phys. Plasmas</em> <strong>21</strong>, 092709, 2014),</p>
+<div class="math notranslate nohighlight">
+\[\kappa_{e,m} = \frac{\alpha(\bar{Z}_m)}{\bar{Z}_m}\,\frac{8}{\pi^{3/2}}\,
+           \frac{k_B^{7/2}}{e^4\sqrt{m_e}}\,\frac{T_e^{5/2}}{\ln\Lambda},
+\qquad \alpha(\bar{Z}_m) = \frac{1}{1 + 3.3/\bar{Z}_m},\]</div>
+<p>and the per-material ion conductivity <span class="math notranslate nohighlight">\(\kappa_{i,m}\)</span> to the Braginskii form. Either may instead be set to a constant. The electron heat flux can optionally be limited to a fraction of the free-streaming flux (see <em>Electron heat-flux limiter</em> below).</p>
+<p>The electron and ion equations are solved by separate operator-split steps, in the order hydro, electron–ion coupling, electron conduction, ion conduction. The two paths share the same implementation and differ only in the temperature they act on (<span class="math notranslate nohighlight">\(T_e\)</span> or <span class="math notranslate nohighlight">\(T_i\)</span>), in the energy they update (the electron internal energy, or the ion internal energy, i.e. the total internal energy less the electron internal energy), and in the conductivity model. After each conduction step the derived thermodynamic state (pressures, per-material energies, ionization state, <span class="math notranslate nohighlight">\(T_e\)</span>) is recomputed and exchanged, since conduction changes the conserved energies but not quantities derived from them and the next hydro stage reads those directly.</p>
+<section id="discretization-and-nonlinear-solve">
+<h4>Discretization and nonlinear solve<a class="headerlink" href="#discretization-and-nonlinear-solve" title="Link to this heading"></a></h4>
+<p>Let <span class="math notranslate nohighlight">\(E(T)\)</span> be the energy density of the conducting species at temperature <span class="math notranslate nohighlight">\(T\)</span> from the equation of state (with <span class="math notranslate nohighlight">\(\bar{Z}\)</span> evaluated at that temperature), <span class="math notranslate nohighlight">\(E^*\)</span> its value at the start of the step, and <span class="math notranslate nohighlight">\(\mathbf{F} = -\kappa\nabla T\)</span> the conductive flux, evaluated with face conductivities equal to the arithmetic mean of the adjacent cell values. The backward-Euler update is the nonlinear residual equation</p>
+<div class="math notranslate nohighlight">
+\[R(T) = E(T) - E^* + \Delta t\,\nabla\!\cdot\!\mathbf{F}(T) = 0 .\]</div>
+<p>It is solved by Newton’s method: each iteration solves <span class="math notranslate nohighlight">\(J\,\delta = R\)</span> and updates <span class="math notranslate nohighlight">\(T \leftarrow T - s\,\delta\)</span>, with <span class="math notranslate nohighlight">\(s \le 1\)</span> chosen by a line search. The Jacobian is analytic. Its diagonal contains the local heat capacity <span class="math notranslate nohighlight">\(\partial E/\partial T\)</span> from the equation of state (including the change of <span class="math notranslate nohighlight">\(\bar{Z}\)</span> with temperature), and its flux terms contain both the usual <span class="math notranslate nohighlight">\(\kappa\)</span> stencil and the response of the face conductivity to the temperature change, <span class="math notranslate nohighlight">\(\partial\kappa/\partial T\)</span>. The latter is what gives fast convergence for the strongly nonlinear Spitzer conductivity (<span class="math notranslate nohighlight">\(\kappa\propto T^{5/2}\)</span>). Both temperature derivatives are one-sided finite differences, taken in the direction the temperature has moved since the start of the step, over a step of <span class="math notranslate nohighlight">\(10^{-3}T\)</span> that is shortened (by up to <span class="math notranslate nohighlight">\(4^3\)</span>) where <span class="math notranslate nohighlight">\(\bar{Z}\)</span> changes by more than 10% across it, so that ionization fronts are resolved. The Jacobian is still approximate (<span class="math notranslate nohighlight">\(\bar{Z}\)</span> responses and face averages are linearized), so Newton converges quickly but not quadratically to the tightest tolerances.</p>
+<p>Each linear system is solved with BiCGSTAB preconditioned by geometric multigrid, configured in <code class="docutils literal notranslate"><span class="pre">&lt;ionization/linear_solver_params&gt;</span></code> (see the table below). By default (<code class="docutils literal notranslate"><span class="pre">conduction_linear_forcing</span></code>) the relative tolerance of each linear solve is chosen adaptively (inexact Newton, Eisenstat–Walker choice 2: <span class="math notranslate nohighlight">\(\eta_k = \gamma\,(|R_k|/|R_{k-1}|)^\alpha\)</span>, clipped to <code class="docutils literal notranslate"><span class="pre">[conduction_linear_forcing_min,</span> <span class="pre">conduction_linear_forcing_max]</span></code>), so early Newton iterations are not over-solved.</p>
+<p>The line search (<code class="docutils literal notranslate"><span class="pre">conduction_line_search*</span></code>) backtracks the step <span class="math notranslate nohighlight">\(s\)</span> until the RMS residual decreases sufficiently. Trial temperatures are floored at half the global minimum of the positive start-of-step temperatures (ghost values from boundary conditions included), which keeps them positive. The floor is deliberately below the minimum itself: the unlimited linear prolongation at refinement boundaries does not guarantee a discrete maximum principle, and a cell at the foot of a steep front can legitimately undershoot the start-of-step minimum slightly; a non-finite linear-solve correction is rejected. The solve converges when the RMS of the normalized residual <span class="math notranslate nohighlight">\(R/\max(|E|, |E^*|, |\rho c_v T|)\)</span> falls below <code class="docutils literal notranslate"><span class="pre">conduction_nonlinear_tolerance</span></code>. If it fails to converge, the step is restored to its starting state and retried as <code class="docutils literal notranslate"><span class="pre">conduction_retry_substep_divisor</span></code> equal substeps, recursively up to <code class="docutils literal notranslate"><span class="pre">conduction_retry_max_depth</span></code> levels. If the deepest retry also fails, the run aborts.</p>
+<p>Energy is updated <em>conservatively</em>: once the temperature has converged, the conserved energy is set to <span class="math notranslate nohighlight">\(E^* - \Delta t\,\nabla\!\cdot\!\mathbf{F}(T)\)</span> from the converged fluxes, rather than <span class="math notranslate nohighlight">\(E(T)\)</span> from the equation of state. The two agree to the nonlinear tolerance, but the flux form telescopes exactly, so total energy is conserved to roundoff regardless of the solver tolerances. In a moving fluid only the internal energy of the conducting species is updated; the kinetic energy is not conducted.</p>
+<p>Refinement boundaries. At a coarse/fine boundary the coarse-side face flux is replaced by the sum of the fine fluxes (the flux-correction exchange), for the residual and for the final conservative update. The ghost values of the conducting temperature are filled by unlimited linear prolongation (ion conduction works on a copy of the ion temperature, <code class="docutils literal notranslate"><span class="pre">ion_conduction_temperature</span></code>, so that hydro’s bulk temperature keeps its own prolongation), which keeps the fine-side face gradient second-order accurate and the residual differentiable; they are exchanged at the start of every solve (and after every trial) with this prolongation and floored like the trial temperatures, so every residual of a solve uses the same ghost definition. The Newton correction <span class="math notranslate nohighlight">\(\delta\)</span> is prolongated the same way, so the linearized operator is the exact derivative of the residual at refinement boundaries as well (this prolongation also transfers corrections between multigrid levels). A limited (minmod) prolongation would make the residual non-differentiable there and is a poor fit for an implicit diffusion solve.</p>
+<p>Timestep control. With <code class="docutils literal notranslate"><span class="pre">timestep_control</span> <span class="pre">=</span> <span class="pre">relative</span></code> (the default) the next timestep is chosen so that the electron temperature changes by about <code class="docutils literal notranslate"><span class="pre">fractional_change_scale</span></code> in relative terms per conduction step, based on the change over the previous step (temperatures below <code class="docutils literal notranslate"><span class="pre">T_scale_floor</span></code> are ignored). A step that had to be completed in retry substeps is measured over the whole step, so a retry does not by itself shrink the following timesteps. <code class="docutils literal notranslate"><span class="pre">explicit</span></code> instead limits the step to the hydro <code class="docutils literal notranslate"><span class="pre">cfl</span></code> times the stability limit of explicit diffusion, <span class="math notranslate nohighlight">\(1/(2\chi_e\sum_d \Delta x_d^{-2})\)</span> with the electron thermal diffusivity <span class="math notranslate nohighlight">\(\chi_e = \kappa_e/(\rho c_{v,e})\)</span>. That is much more restrictive than the implicit solve needs, so it is mainly useful for comparisons with explicit schemes. Both act only through electron conduction: ion conduction has no timestep limit of its own and relies on the retry substepping.</p>
+</section>
+<section id="electron-heat-flux-limiter">
+<h4>Electron heat-flux limiter<a class="headerlink" href="#electron-heat-flux-limiter" title="Link to this heading"></a></h4>
+<p>In hot, low-density plasma, such as the corona of a laser-heated target, the Spitzer–Härm flux can exceed what the electrons could carry even by free streaming, which signals the breakdown of local (diffusive) transport. Setting <code class="docutils literal notranslate"><span class="pre">electron_flux_limiter</span> <span class="pre">=</span> <span class="pre">true</span></code> (it is off by default) limits the electron flux through each face harmonically,</p>
+<div class="math notranslate nohighlight">
+\[\mathbf{F} = -\frac{\kappa\,\nabla T_e}{1 + \kappa|\nabla T_e| / (f\,q_{fs})}, \qquad
+q_{fs} = n_e\,k_B T_e \left(\frac{k_B T_e}{m_e}\right)^{1/2},\]</div>
+<p>so it equals the Spitzer–Härm flux where <span class="math notranslate nohighlight">\(\kappa|\nabla T_e| \ll f q_{fs}\)</span> and approaches <span class="math notranslate nohighlight">\(f q_{fs}\)</span> where Spitzer–Härm would exceed it. Here <span class="math notranslate nohighlight">\(f\)</span> is <code class="docutils literal notranslate"><span class="pre">electron_flux_limit_fraction</span></code> (default 0.06), <span class="math notranslate nohighlight">\(n_e\)</span> is formed from the per-material ionization states, and the face value of <span class="math notranslate nohighlight">\(q_{fs}\)</span> is the mean of the two adjacent cells. The limiter applies to electron conduction only; ion conduction and the <code class="docutils literal notranslate"><span class="pre">explicit</span></code> timestep estimate use the unlimited conductivity.</p>
+<p>The flux limiter is a phenomenological stand-in for nonlocal electron transport, so its value is not universal. It also depends on how <span class="math notranslate nohighlight">\(q_{fs}\)</span> is defined and on the form of the limiter: the value above is for this <span class="math notranslate nohighlight">\(q_{fs}\)</span> (with no additional numerical factor) and this harmonic form, <span class="math notranslate nohighlight">\(1/F = 1/F_{SH} + 1/(f q_{fs})\)</span>. The harmonic form always gives a smaller flux than a “sharp cutoff” <span class="math notranslate nohighlight">\(\min(F_{SH}, f q_{fs})\)</span> with the same <span class="math notranslate nohighlight">\(f\)</span> (half of it where <span class="math notranslate nohighlight">\(F_{SH} = f q_{fs}\)</span>), and the difference between the two can be significant (Delettrez, <em>Can. J. Phys.</em> <strong>64</strong>, 932, 1986). Modeling laser–target experiments with this harmonic form gave <span class="math notranslate nohighlight">\(f \approx 0.03\)</span> to 0.1 (Malone, McCrory &amp; Morse, <em>Phys. Rev. Lett.</em> <strong>34</strong>, 721, 1975), and <span class="math notranslate nohighlight">\(f = 0.06\)</span> is the standard value of direct-drive implosion modeling, e.g. in the LILAC code (Craxton et al., “Direct-drive inertial confinement fusion: A review,” <em>Phys. Plasmas</em> <strong>22</strong>, 110501, 2015, which uses the same definition of <span class="math notranslate nohighlight">\(q_{fs}\)</span> and reviews the experimental evidence for values of 0.03 to 0.06). Other regimes may call for a different value. The limiter is off by default, so that conduction is the local Spitzer–Härm transport unless a problem asks for the limiter; problems such as laser-driven targets, whose hot, low-density regions are outside the validity of local transport, should turn it on.</p>
+<p>The limiter is <em>lagged</em>: the face factor <span class="math notranslate nohighlight">\(1/(1 + \kappa|\nabla T_e|/(f q_{fs}))\)</span> is evaluated once per conduction solve, from the start-of-step temperature (at the start of each retry substep too), and held fixed while Newton iterates. Each solve therefore remains a nonlinear diffusion problem for which the analytic Jacobian is exact, and energy is still conserved to roundoff. Evaluating the limiter at the Newton iterate instead makes the saturated flux behave like a nonlinear wave moving at about <span class="math notranslate nohighlight">\(f (k_B T_e/m_e)^{1/2}\)</span>, and Newton then converges very poorly once that front crosses more than about a cell per step: in a laser-driven capsule problem it took an order of magnitude more Newton iterations, with frequent retries, than the lagged limiter. The price of lagging is a first-order (in time) error in the limited flux, largest where the limiter factor changes quickly, i.e. at moving heat fronts. It is controlled by the timestep: in the same problem, at the timestep of <code class="docutils literal notranslate"><span class="pre">fractional_change_scale</span> <span class="pre">=</span> <span class="pre">1</span></code>, lagging roughly doubled the error in <span class="math notranslate nohighlight">\(T_e\)</span> (relative to a time-converged solution) compared with evaluating the limiter at the iterate, while a five times smaller timestep made the lagged result more accurate than the iterated one at the larger step, and still cheaper to compute.</p>
+</section>
+<section id="using-implicit-conduction">
+<h4>Using implicit conduction<a class="headerlink" href="#using-implicit-conduction" title="Link to this heading"></a></h4>
+<p>The defaults are a good starting point. In particular:</p>
+<ul class="simple">
+<li><p>Keep <code class="docutils literal notranslate"><span class="pre">conduction_linear_forcing</span> <span class="pre">=</span> <span class="pre">true</span></code> (the default). The number of Newton iterations is set by the nonlinear tolerance and the Jacobian, not by how accurately each linear system is solved, so a loose, adaptive linear tolerance gives the same converged answer for much less work: on the <code class="docutils literal notranslate"><span class="pre">shafranov</span></code> test, about 3x fewer BiCGSTAB iterations than a tight fixed tolerance, with results identical to the nonlinear tolerance.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">conduction_nonlinear_tolerance</span></code> (default <code class="docutils literal notranslate"><span class="pre">1e-6</span></code>) controls how closely the temperature satisfies the implicit equation, i.e. the consistency between <span class="math notranslate nohighlight">\(T\)</span> and <span class="math notranslate nohighlight">\(E(T)\)</span>. It does not affect energy conservation, which is to roundoff in any case. Tightening it costs a few Newton iterations per order of magnitude.</p></li>
+<li><p>The linear tolerances in <code class="docutils literal notranslate"><span class="pre">&lt;ionization/linear_solver_params&gt;</span></code> are absolute unless <code class="docutils literal notranslate"><span class="pre">relative_residual</span> <span class="pre">=</span> <span class="pre">true</span></code>. <code class="docutils literal notranslate"><span class="pre">residual_tolerance</span></code> is then an absolute bound on the RMS residual of <span class="math notranslate nohighlight">\(J\delta = R\)</span>, in units of energy density (erg cm<span class="math notranslate nohighlight">\(^{-3}\)</span>); with forcing it acts as an additional (absolute) stopping criterion alongside the adaptive relative one, so it should be small compared with typical energy densities. A solve that reaches <code class="docutils literal notranslate"><span class="pre">max_iterations</span></code> stops without an error, and Newton continues from its partial correction.</p></li>
+<li><p>Accuracy in time is controlled by the timestep, not by the solver tolerances. Lower <code class="docutils literal notranslate"><span class="pre">fractional_change_scale</span></code> for a more accurate conductive front; this also reduces the error of the lagged flux limiter. A relative change of order 1 per step (<code class="docutils literal notranslate"><span class="pre">fractional_change_scale</span> <span class="pre">=</span> <span class="pre">1</span></code>) is a large time error.</p></li>
+<li><p>The electron flux limiter is off by default. Turn it on (<code class="docutils literal notranslate"><span class="pre">electron_flux_limiter</span> <span class="pre">=</span> <span class="pre">true</span></code>) where local Spitzer–Härm transport would exceed the free-streaming limit, e.g. in laser-heated coronae; <code class="docutils literal notranslate"><span class="pre">electron_flux_limit_fraction</span> <span class="pre">=</span> <span class="pre">0.06</span></code> (the default) is the standard value for direct-drive laser modeling.</p></li>
+</ul>
+<p>When solves fail, the step is retried with substeps automatically. Frequent retries (<code class="docutils literal notranslate"><span class="pre">Retrying</span> <span class="pre">failed</span> <span class="pre">conduction</span> <span class="pre">solve</span> <span class="pre">...</span></code> messages) indicate a step that is too large for the nonlinearity: lower <code class="docutils literal notranslate"><span class="pre">fractional_change_scale</span></code>, or raise <code class="docutils literal notranslate"><span class="pre">conduction_nonlinear_max_iterations</span></code> or <code class="docutils literal notranslate"><span class="pre">conduction_retry_max_depth</span></code>. Setting <code class="docutils literal notranslate"><span class="pre">conduction_print_nonlinear</span> <span class="pre">=</span> <span class="pre">true</span></code> prints, on rank 0:</p>
+<ul class="simple">
+<li><p><code class="docutils literal notranslate"><span class="pre">Conduction</span> <span class="pre">&lt;species&gt;</span> <span class="pre">attempt</span> <span class="pre">depth</span> <span class="pre">=</span> <span class="pre">d</span> <span class="pre">dt</span> <span class="pre">=</span> <span class="pre">...</span></code>: start of a solve (<code class="docutils literal notranslate"><span class="pre">d</span> <span class="pre">&gt;</span> <span class="pre">0</span></code> for a retry substep);</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">Conduction</span> <span class="pre">linear</span> <span class="pre">forcing</span> <span class="pre">eta</span> <span class="pre">=</span> <span class="pre">...</span></code>: the relative linear tolerance chosen for this Newton iteration;</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">Conduction</span> <span class="pre">Newton</span> <span class="pre">initial</span> <span class="pre">RMS</span> <span class="pre">residual</span> <span class="pre">=</span> <span class="pre">...</span></code>: the normalized residual at the start of a Newton iteration;</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">Conduction</span> <span class="pre">Newton</span> <span class="pre">RMS</span> <span class="pre">correction</span> <span class="pre">=</span> <span class="pre">...</span></code>: the size of the correction <span class="math notranslate nohighlight">\(\delta\)</span> (<code class="docutils literal notranslate"><span class="pre">(rejected)</span></code> if it was not finite);</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">Conduction</span> <span class="pre">Newton</span> <span class="pre">line</span> <span class="pre">search</span> <span class="pre">step</span> <span class="pre">=</span> <span class="pre">s</span> <span class="pre">RMS</span> <span class="pre">residual</span> <span class="pre">=</span> <span class="pre">...</span></code>: each line-search trial, marked <code class="docutils literal notranslate"><span class="pre">(retry)</span></code> when it backtracks and <code class="docutils literal notranslate"><span class="pre">(failed)</span></code> when no acceptable step was found.</p></li>
+</ul>
+<p><code class="docutils literal notranslate"><span class="pre">&lt;ionization/linear_solver_params&gt;</span></code> <code class="docutils literal notranslate"><span class="pre">print_per_step</span> <span class="pre">=</span> <span class="pre">true</span></code> additionally prints the residual of every BiCGSTAB iteration.</p>
+<p>Debug builds only (when <code class="docutils literal notranslate"><span class="pre">NDEBUG</span></code> is not defined), setting <code class="docutils literal notranslate"><span class="pre">ionization/conduction_check_jacobian=true</span></code> compares, at the start of every conduction solve, the analytic Jacobian applied to a rough perturbation of the temperature with the finite-difference directional derivative of the residual, prints the relative difference, and warns if it exceeds <span class="math notranslate nohighlight">\(10^{-3}\)</span> (with an exact Jacobian it is at the finite-difference noise level, about <span class="math notranslate nohighlight">\(10^{-5}\)</span>). The nonlinear solve then proceeds from the unperturbed state. This is intended for validating the derivatives when adding or modifying a conductivity or equation-of-state model.</p>
+</section>
+</section>
+<section id="plasma-viscosity">
+<h3>Plasma Viscosity<a class="headerlink" href="#plasma-viscosity" title="Link to this heading"></a></h3>
+<p>Optionally (<code class="docutils literal notranslate"><span class="pre">plasma_viscosity</span></code>), an ion viscous stress <span class="math notranslate nohighlight">\(\mathsf{\sigma}_{\text{visc}}\)</span> is added to the bulk momentum and total-energy equations of Chapter <a class="reference internal" href="hydro.html#chap-hydro"><span class="std std-ref">Hydrodynamics</span></a> as a divergence source,</p>
+<div class="math notranslate nohighlight">
+\[\begin{split}\frac{\partial \left(\rho\vec{v}\right)}{\partial t}
+  + \nabla\!\cdot\!\left(\rho\vec{v}\otimes\vec{v}+ p\,\mathsf{I}\right)
+  &amp;= \nabla\!\cdot\!\mathsf{\sigma}_{\text{visc}}, \\[2pt]
+\frac{\partial E}{\partial t}
+  + \nabla\!\cdot\!\left[\left(E + p\right)\vec{v}\right]
+  &amp;= \nabla\!\cdot\!\left(\mathsf{\sigma}_{\text{visc}}\!\cdot\!\vec{v}\right),\end{split}\]</div>
+<p>so momentum diffuses and the associated viscous dissipation heats the fluid. The stress is Newtonian in the (bulk) strain rate <span class="math notranslate nohighlight">\(\mathsf{e}\)</span> (Chapter <a class="reference internal" href="strength.html#chap-strength"><span class="std std-ref">Material Strength</span></a>),</p>
+<div class="math notranslate nohighlight">
+\[\mathsf{\sigma}_{\text{visc}} = 2\eta\,\mathsf{e}
+  + \left(\eta_b - \tfrac{2}{3}\eta\right)(\nabla\!\cdot\!\vec{v})\,\mathsf{I},\]</div>
+<p>with <span class="math notranslate nohighlight">\(\eta\)</span> the shear viscosity and <span class="math notranslate nohighlight">\(\eta_b\)</span> the bulk viscosity. The shear viscosity is set by <code class="docutils literal notranslate"><span class="pre">ion_viscosity_model</span></code>: either a user-supplied constant (<code class="docutils literal notranslate"><span class="pre">ion_shear_viscosity</span></code>, <code class="docutils literal notranslate"><span class="pre">ion_bulk_viscosity</span></code>), or the Fokker–Planck–Landau plasma model (Arnault, <em>High Energy Density Phys.</em> <strong>9</strong>, 711, 2013; Vold et al., <em>Phys. Plasmas</em> <strong>24</strong>, 042702, 2017),</p>
+<div class="math notranslate nohighlight">
+\[\eta = \sum_i \frac{\alpha_{ij}\,n_i\,k_B T_i}{\sum_j \nu_{ij}},\]</div>
+<p>where the ion–ion momentum-exchange rates <span class="math notranslate nohighlight">\(\nu_{ij}\)</span> are summed over the ion species in the cell, <span class="math notranslate nohighlight">\(n_i\)</span> is the ion number density, and <span class="math notranslate nohighlight">\(T_i\)</span> the ion temperature. This is a bulk (whole-cell) transport coefficient built from the per-material ion states, in the same spirit as the conductivities above.</p>
+</section>
+</section>
+<section id="input-parameters">
+<h2>Input Parameters<a class="headerlink" href="#input-parameters" title="Link to this heading"></a></h2>
+<p>Ionization is enabled with the <code class="docutils literal notranslate"><span class="pre">ionization</span></code> toggle in the <code class="docutils literal notranslate"><span class="pre">&lt;physics&gt;</span></code> block (Section <a class="reference internal" href="../../index.html#sec-physics-block"><span class="std std-ref">Enabling Physics: the &lt;physics&gt; Block</span></a>). When it is on, every material must provide an <code class="docutils literal notranslate"><span class="pre">electron_eos</span></code> block (Chapter <a class="reference internal" href="materials.html#chap-materials"><span class="std std-ref">Materials and Equations of State</span></a>). The remaining controls live in the <code class="docutils literal notranslate"><span class="pre">&lt;ionization&gt;</span></code> block.</p>
+<table class="wraptable docutils align-default" id="id1">
+<caption><span class="caption-text">Parameters in the <code class="docutils literal notranslate"><span class="pre">&lt;ionization&gt;</span></code> block.</span><a class="headerlink" href="#id1" title="Link to this table"></a></caption>
+<colgroup>
+<col style="width: 25.0%" />
+<col style="width: 12.0%" />
+<col style="width: 18.0%" />
+<col style="width: 45.0%" />
+</colgroup>
+<thead>
+<tr class="row-odd"><th class="head"><p>Parameter</p></th>
+<th class="head"><p>Type</p></th>
+<th class="head"><p>Default</p></th>
+<th class="head"><p>Description</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td><p>fully_ionized</p></td>
+<td><p>bool</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">false</span></code></p></td>
+<td><p>Force <span class="math notranslate nohighlight">\(\bar{Z} = Z_{\text{nuc}}\)</span> (fully ionized).</p></td>
+</tr>
+<tr class="row-odd"><td><p>root_tol</p></td>
+<td><p>Real</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">1e-8</span></code></p></td>
+<td><p>Root-find tolerance for the electron temperature. A failed root find falls back to the ion temperature; failures are counted and reported once per timestep.</p></td>
+</tr>
+<tr class="row-even"><td><p>advect_electron_entropy</p></td>
+<td><p>bool</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">false</span></code></p></td>
+<td><p>Advect electron entropy density instead of solving the electron energy with a <span class="math notranslate nohighlight">\(p\,\mathrm{d}V\)</span> source.</p></td>
+</tr>
+<tr class="row-odd"><td><p>electron_ion_coupling</p></td>
+<td><p>bool</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">false</span></code></p></td>
+<td><p>Relax <span class="math notranslate nohighlight">\(T_e\)</span> and <span class="math notranslate nohighlight">\(T_i\)</span> toward equilibrium.</p></td>
+</tr>
+<tr class="row-even"><td><p>electron_ion_coupling_model</p></td>
+<td><p>string</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">landau_spitzer</span></code></p></td>
+<td><p>Coupling model: <code class="docutils literal notranslate"><span class="pre">constant</span></code> or <code class="docutils literal notranslate"><span class="pre">landau_spitzer</span></code>.</p></td>
+</tr>
+<tr class="row-odd"><td><p>tau_ei</p></td>
+<td><p>Real</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">0.0</span></code></p></td>
+<td><p>Constant coupling time (used when model is <code class="docutils literal notranslate"><span class="pre">constant</span></code>).</p></td>
+</tr>
+<tr class="row-even"><td><p>coulomb_logarithm</p></td>
+<td><p>string</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">brysk</span></code></p></td>
+<td><p><span class="math notranslate nohighlight">\(\ln\Lambda\)</span> model: <code class="docutils literal notranslate"><span class="pre">basic</span></code>, <code class="docutils literal notranslate"><span class="pre">brysk</span></code>, <code class="docutils literal notranslate"><span class="pre">lee_moore</span></code>, or <code class="docutils literal notranslate"><span class="pre">bps</span></code>.</p></td>
+</tr>
+<tr class="row-odd"><td><p>electron_thermal_conduction</p></td>
+<td><p>bool</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">false</span></code></p></td>
+<td><p>Solve electron heat conduction.</p></td>
+</tr>
+<tr class="row-even"><td><p>electron_conductivity_model</p></td>
+<td><p>string</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">spitzer_volume_average_arithmetic</span></code></p></td>
+<td><p>Electron conductivity model: <code class="docutils literal notranslate"><span class="pre">spitzer_volume_average_arithmetic</span></code>, <code class="docutils literal notranslate"><span class="pre">spitzer_volume_average_harmonic</span></code>, <code class="docutils literal notranslate"><span class="pre">spitzer_electron_number_density_average</span></code> (Spitzer–Härm per material, combined as described above), or <code class="docutils literal notranslate"><span class="pre">constant</span></code>.</p></td>
+</tr>
+<tr class="row-odd"><td><p>electron_conductivity</p></td>
+<td><p>Real</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">0.0</span></code></p></td>
+<td><p>Constant electron conductivity (if selected).</p></td>
+</tr>
+<tr class="row-even"><td><p>electron_flux_limiter</p></td>
+<td><p>bool</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">false</span></code></p></td>
+<td><p>Limit the electron heat flux to <code class="docutils literal notranslate"><span class="pre">electron_flux_limit_fraction</span></code> times the free-streaming flux (harmonic, lagged; see <em>Electron heat-flux limiter</em>).</p></td>
+</tr>
+<tr class="row-odd"><td><p>electron_flux_limit_fraction</p></td>
+<td><p>Real</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">0.06</span></code></p></td>
+<td><p>Flux-limiter fraction <span class="math notranslate nohighlight">\(f\)</span> (must be positive).</p></td>
+</tr>
+<tr class="row-even"><td><p>ion_thermal_conduction</p></td>
+<td><p>bool</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">false</span></code></p></td>
+<td><p>Solve ion heat conduction.</p></td>
+</tr>
+<tr class="row-odd"><td><p>ion_conductivity_model</p></td>
+<td><p>string</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">braginskii</span></code></p></td>
+<td><p>Ion conductivity model: <code class="docutils literal notranslate"><span class="pre">braginskii</span></code> or <code class="docutils literal notranslate"><span class="pre">constant</span></code>.</p></td>
+</tr>
+<tr class="row-even"><td><p>ion_conductivity</p></td>
+<td><p>Real</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">0.0</span></code></p></td>
+<td><p>Constant ion conductivity (if selected).</p></td>
+</tr>
+<tr class="row-odd"><td><p>plasma_viscosity</p></td>
+<td><p>bool</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">false</span></code></p></td>
+<td><p>Add the ion viscous stress to the momentum and energy equations.</p></td>
+</tr>
+<tr class="row-even"><td><p>ion_viscosity_model</p></td>
+<td><p>string</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">fokker_planck_landau</span></code></p></td>
+<td><p>Viscosity model: <code class="docutils literal notranslate"><span class="pre">fokker_planck_landau</span></code> or <code class="docutils literal notranslate"><span class="pre">constant</span></code>.</p></td>
+</tr>
+<tr class="row-odd"><td><p>ion_shear_viscosity</p></td>
+<td><p>Real</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">1.0</span></code></p></td>
+<td><p>Constant shear viscosity <span class="math notranslate nohighlight">\(\eta\)</span> (if model is <code class="docutils literal notranslate"><span class="pre">constant</span></code>).</p></td>
+</tr>
+<tr class="row-even"><td><p>ion_bulk_viscosity</p></td>
+<td><p>Real</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">0.0</span></code></p></td>
+<td><p>Constant bulk viscosity <span class="math notranslate nohighlight">\(\eta_b\)</span> (if model is <code class="docutils literal notranslate"><span class="pre">constant</span></code>).</p></td>
+</tr>
+<tr class="row-odd"><td><p>timestep_control</p></td>
+<td><p>string</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">relative</span></code></p></td>
+<td><p>Conduction timestep control (electron conduction only): <code class="docutils literal notranslate"><span class="pre">relative</span></code> or <code class="docutils literal notranslate"><span class="pre">explicit</span></code>.</p></td>
+</tr>
+<tr class="row-even"><td><p>T_scale_floor</p></td>
+<td><p>Real</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">1.0</span></code></p></td>
+<td><p>Temperature-scale floor for <code class="docutils literal notranslate"><span class="pre">relative</span></code> step control.</p></td>
+</tr>
+<tr class="row-odd"><td><p>fractional_change_scale</p></td>
+<td><p>Real</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">0.1</span></code></p></td>
+<td><p>Target relative <span class="math notranslate nohighlight">\(T_e\)</span> change per conduction step (<code class="docutils literal notranslate"><span class="pre">relative</span></code> control).</p></td>
+</tr>
+<tr class="row-even"><td><p>conduction_nonlinear_max_iterations</p></td>
+<td><p>int</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">50</span></code></p></td>
+<td><p>Maximum Newton iterations per conduction solve.</p></td>
+</tr>
+<tr class="row-odd"><td><p>conduction_nonlinear_tolerance</p></td>
+<td><p>Real</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">1e-6</span></code></p></td>
+<td><p>RMS relative-residual tolerance for the nonlinear solve.</p></td>
+</tr>
+<tr class="row-even"><td><p>conduction_print_nonlinear</p></td>
+<td><p>bool</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">false</span></code></p></td>
+<td><p>Print Newton convergence information.</p></td>
+</tr>
+<tr class="row-odd"><td><p>conduction_linear_forcing</p></td>
+<td><p>bool</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">true</span></code></p></td>
+<td><p>Choose the relative linear-solve tolerance of each Newton step adaptively (inexact Newton). The absolute <code class="docutils literal notranslate"><span class="pre">residual_tolerance</span></code> of <code class="docutils literal notranslate"><span class="pre">linear_solver_params</span></code> still applies.</p></td>
+</tr>
+<tr class="row-even"><td><p>conduction_linear_forcing_min, conduction_linear_forcing_max</p></td>
+<td><p>Real</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">1e-4</span></code>, <code class="docutils literal notranslate"><span class="pre">1e-2</span></code></p></td>
+<td><p>Smallest and largest relative linear tolerance chosen by the forcing (the maximum is also used on the first step).</p></td>
+</tr>
+<tr class="row-odd"><td><p>conduction_linear_forcing_gamma, conduction_linear_forcing_exponent</p></td>
+<td><p>Real</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">0.9</span></code>, <code class="docutils literal notranslate"><span class="pre">2.0</span></code></p></td>
+<td><p>Eisenstat–Walker parameters <span class="math notranslate nohighlight">\(\gamma,\alpha\)</span> in <span class="math notranslate nohighlight">\(\eta_k = \gamma\,(|R_k|/|R_{k-1}|)^\alpha\)</span>.</p></td>
+</tr>
+<tr class="row-even"><td><p>conduction_line_search</p></td>
+<td><p>bool</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">true</span></code></p></td>
+<td><p>Backtrack Newton steps on the residual norm.</p></td>
+</tr>
+<tr class="row-odd"><td><p>conduction_line_search_max_backtracks</p></td>
+<td><p>int</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">30</span></code></p></td>
+<td><p>Maximum number of backtracking reductions.</p></td>
+</tr>
+<tr class="row-even"><td><p>conduction_line_search_contraction</p></td>
+<td><p>Real</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">0.5</span></code></p></td>
+<td><p>Step contraction factor per backtrack.</p></td>
+</tr>
+<tr class="row-odd"><td><p>conduction_line_search_sufficient_decrease</p></td>
+<td><p>Real</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">1e-4</span></code></p></td>
+<td><p>Required fractional decrease of the residual norm.</p></td>
+</tr>
+<tr class="row-even"><td><p>conduction_line_search_min_step</p></td>
+<td><p>Real</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">1/64</span></code></p></td>
+<td><p>Smallest damping factor accepted.</p></td>
+</tr>
+<tr class="row-odd"><td><p>conduction_retry_substep_divisor</p></td>
+<td><p>int</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">2</span></code></p></td>
+<td><p>Number of equal substeps used to retry a failed solve (at least 2).</p></td>
+</tr>
+<tr class="row-even"><td><p>conduction_retry_max_depth</p></td>
+<td><p>int</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">4</span></code></p></td>
+<td><p>Maximum recursion depth of failed-solve retries; the run aborts if the deepest retry fails.</p></td>
+</tr>
+<tr class="row-odd"><td><p>conduction_check_jacobian</p></td>
+<td><p>bool</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">false</span></code></p></td>
+<td><p>Debug builds only: check the analytic Jacobian against finite differences (see above).</p></td>
+</tr>
+<tr class="row-even"><td><p>zbar_floor</p></td>
+<td><p>Real</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">1e-6</span></code></p></td>
+<td><p>Floor on <span class="math notranslate nohighlight">\(\bar{Z}\)</span> in microphysics evaluations.</p></td>
+</tr>
+<tr class="row-odd"><td><p>ion_number_density_floor</p></td>
+<td><p>Real</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">1e11</span></code></p></td>
+<td><p>Floor on ion number density (cm<span class="math notranslate nohighlight">\(^{-3}\)</span>).</p></td>
+</tr>
+</tbody>
+</table>
+<p>The Newton linear solves are configured in the <code class="docutils literal notranslate"><span class="pre">&lt;ionization/linear_solver_params&gt;</span></code> block, parsed by Parthenon’s BiCGSTAB and multigrid solvers. The most useful parameters:</p>
+<table class="wraptable docutils align-default" id="id2">
+<caption><span class="caption-text">Parameters in the <code class="docutils literal notranslate"><span class="pre">&lt;ionization/linear_solver_params&gt;</span></code> block.</span><a class="headerlink" href="#id2" title="Link to this table"></a></caption>
+<colgroup>
+<col style="width: 25.0%" />
+<col style="width: 12.0%" />
+<col style="width: 18.0%" />
+<col style="width: 45.0%" />
+</colgroup>
+<thead>
+<tr class="row-odd"><th class="head"><p>Parameter</p></th>
+<th class="head"><p>Type</p></th>
+<th class="head"><p>Default</p></th>
+<th class="head"><p>Description</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td><p>residual_tolerance</p></td>
+<td><p>Real</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">1e-12</span></code></p></td>
+<td><p>Stopping tolerance on the RMS residual. Absolute (energy density, erg cm<span class="math notranslate nohighlight">\(^{-3}\)</span>) unless <code class="docutils literal notranslate"><span class="pre">relative_residual</span> <span class="pre">=</span> <span class="pre">true</span></code>, in which case it is relative to the RMS right-hand side. With <code class="docutils literal notranslate"><span class="pre">conduction_linear_forcing</span></code> it is the absolute criterion and the relative one is set by the forcing.</p></td>
+</tr>
+<tr class="row-odd"><td><p>relative_residual</p></td>
+<td><p>bool</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">false</span></code></p></td>
+<td><p>Interpret <code class="docutils literal notranslate"><span class="pre">residual_tolerance</span></code> as relative to the right-hand side.</p></td>
+</tr>
+<tr class="row-even"><td><p>max_iterations</p></td>
+<td><p>int</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">1000</span></code></p></td>
+<td><p>Maximum BiCGSTAB iterations per linear solve. Reaching it ends the solve without an error.</p></td>
+</tr>
+<tr class="row-odd"><td><p>precondition</p></td>
+<td><p>bool</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">true</span></code></p></td>
+<td><p>Use a preconditioner (<code class="docutils literal notranslate"><span class="pre">preconditioner</span></code>, default <code class="docutils literal notranslate"><span class="pre">Multigrid</span></code>).</p></td>
+</tr>
+<tr class="row-even"><td><p>smoother</p></td>
+<td><p>string</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">SRJ2</span></code></p></td>
+<td><p>Multigrid smoother: <code class="docutils literal notranslate"><span class="pre">SRJ1</span></code>, <code class="docutils literal notranslate"><span class="pre">SRJ2</span></code>, or <code class="docutils literal notranslate"><span class="pre">SRJ3</span></code>.</p></td>
+</tr>
+<tr class="row-odd"><td><p>max_coarsenings</p></td>
+<td><p>int</p></td>
+<td><p>unlimited</p></td>
+<td><p>Maximum number of levels in the multigrid hierarchy.</p></td>
+</tr>
+<tr class="row-even"><td><p>print_per_step</p></td>
+<td><p>bool</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">false</span></code></p></td>
+<td><p>Print the residual of every BiCGSTAB iteration.</p></td>
+</tr>
+</tbody>
+</table>
+</section>
+<section id="registered-fields">
+<h2>Registered Fields<a class="headerlink" href="#registered-fields" title="Link to this heading"></a></h2>
+<p>The ionization package registers the bulk electron fields in the table below, and (through the materials package) the per-material <span class="math notranslate nohighlight">\(\bar{Z}\)</span> and electron-energy fields. The transported electron quantity is either <code class="docutils literal notranslate"><span class="pre">electron_internal_energy</span></code> (the default) or, when <code class="docutils literal notranslate"><span class="pre">advect_electron_entropy</span></code> is set, <code class="docutils literal notranslate"><span class="pre">electron_entropy</span></code>; the remaining bulk electron fields are derived. The implicit conduction solve additionally allocates operator-split auxiliary fields (diffusion coefficients and their temperature responses, Newton residuals and iterates, temperature deltas) that are internal to the solver and omitted here.</p>
+<table class="wraptable docutils align-default" id="tab-ionization-fields">
+<caption><span class="caption-text">Principal fields registered by the ionization package.</span><a class="headerlink" href="#tab-ionization-fields" title="Link to this table"></a></caption>
+<colgroup>
+<col style="width: 30.0%" />
+<col style="width: 14.0%" />
+<col style="width: 16.0%" />
+<col style="width: 40.0%" />
+</colgroup>
+<thead>
+<tr class="row-odd"><th class="head"><p>Field</p></th>
+<th class="head"><p>Symbol</p></th>
+<th class="head"><p>Components</p></th>
+<th class="head"><p>Metadata / description</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td><p>ccbulk::electron_internal_energy</p></td>
+<td><p><span class="math notranslate nohighlight">\(u_e\)</span></p></td>
+<td><p>1</p></td>
+<td><p>Cell, Independent, Intensive, FillGhost, WithFluxes; electron energy density (default transported quantity; its flux is built from the per-material face states, so it is not flagged Advected).</p></td>
+</tr>
+<tr class="row-odd"><td><p>ccbulk::electron_entropy</p></td>
+<td><p><span class="math notranslate nohighlight">\(s_e\)</span></p></td>
+<td><p>1</p></td>
+<td><p>Cell, Independent, Intensive, FillGhost, Advected, WithFluxes, Conserved; electron entropy density (when <code class="docutils literal notranslate"><span class="pre">advect_electron_entropy</span></code>).</p></td>
+</tr>
+<tr class="row-even"><td><p>ccbulk::electron_temperature</p></td>
+<td><p><span class="math notranslate nohighlight">\(T_e\)</span></p></td>
+<td><p>1</p></td>
+<td><p>Cell, Intensive, Derived, OneCopy, FillGhost; electron temperature.</p></td>
+</tr>
+<tr class="row-odd"><td><p>ccbulk::electron_pressure</p></td>
+<td><p><span class="math notranslate nohighlight">\(p_e\)</span></p></td>
+<td><p>1</p></td>
+<td><p>Cell, Intensive, Derived, OneCopy; electron pressure.</p></td>
+</tr>
+<tr class="row-even"><td><p>ccbulk::electron_number_density</p></td>
+<td><p><span class="math notranslate nohighlight">\(n_e\)</span></p></td>
+<td><p>1</p></td>
+<td><p>Cell, Intensive, Derived, OneCopy; free-electron number density.</p></td>
+</tr>
+<tr class="row-odd"><td><p>ccbulk::electron_bulk_modulus</p></td>
+<td><p><span class="math notranslate nohighlight">\(B_e\)</span></p></td>
+<td><p>1</p></td>
+<td><p>Cell, Intensive, Derived, OneCopy; electron bulk modulus.</p></td>
+</tr>
+<tr class="row-even"><td><p>ccbulk::electron_gruneisen_parameter</p></td>
+<td><p><span class="math notranslate nohighlight">\(\Gamma_e\)</span></p></td>
+<td><p>1</p></td>
+<td><p>Cell, Intensive, Derived, OneCopy; electron Grüneisen parameter.</p></td>
+</tr>
+<tr class="row-odd"><td><p>ccbulk::ion_shear_viscosity</p></td>
+<td><p><span class="math notranslate nohighlight">\(\eta\)</span></p></td>
+<td><p>1</p></td>
+<td><p>Cell, Intensive, Derived, OneCopy; ion shear viscosity (when <code class="docutils literal notranslate"><span class="pre">plasma_viscosity</span></code>).</p></td>
+</tr>
+<tr class="row-even"><td><p>cm::ionization_zbar</p></td>
+<td><p><span class="math notranslate nohighlight">\(\bar{Z}\)</span></p></td>
+<td><p>1</p></td>
+<td><p>Cell, Sparse, Derived, OneCopy, FillGhost; per-material mean ionization state.</p></td>
+</tr>
+</tbody>
+</table>
+</section>
+<section id="example">
+<h2>Example<a class="headerlink" href="#example" title="Link to this heading"></a></h2>
+<p>A single ionized material with electron–ion coupling and electron conduction:</p>
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="n">riot</span><span class="o">.</span><span class="n">input</span><span class="p">(</span><span class="s2">"physics"</span><span class="p">,</span> <span class="n">ionization</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+<span class="n">riot</span><span class="o">.</span><span class="n">input</span><span class="p">(</span><span class="s2">"ionization"</span><span class="p">,</span>
+           <span class="n">electron_ion_coupling</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>
+           <span class="n">electron_ion_coupling_model</span><span class="o">=</span><span class="s2">"landau_spitzer"</span><span class="p">,</span>
+           <span class="n">coulomb_logarithm</span><span class="o">=</span><span class="s2">"brysk"</span><span class="p">,</span>
+           <span class="n">electron_thermal_conduction</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+<span class="n">riot</span><span class="o">.</span><span class="n">input</span><span class="p">(</span><span class="s2">"material0"</span><span class="p">,</span> <span class="n">label</span><span class="o">=</span><span class="s2">"plasma"</span><span class="p">,</span>
+           <span class="n">eos_type</span><span class="o">=</span><span class="s2">"IdealGas"</span><span class="p">,</span> <span class="n">Gamma</span><span class="o">=</span><span class="mf">1.66667</span><span class="p">,</span> <span class="n">Cv</span><span class="o">=</span><span class="mf">1.0e12</span><span class="p">,</span>
+           <span class="n">electron_eos</span><span class="o">=</span><span class="s2">"plasma_electrons"</span><span class="p">)</span>
+<span class="n">riot</span><span class="o">.</span><span class="n">input</span><span class="p">(</span><span class="s2">"plasma_electrons"</span><span class="p">,</span> <span class="n">eos_type</span><span class="o">=</span><span class="s2">"IdealElectrons"</span><span class="p">)</span>
+</pre></div>
+</div>
+</section>
+</section>
+
+
+           </div>
+          </div>
+          <footer><div class="rst-footer-buttons" role="navigation" aria-label="Footer">
+        <a href="strength.html" class="btn btn-neutral float-left" title="Material Strength" accesskey="p" rel="prev"><span class="fa fa-arrow-circle-left" aria-hidden="true"></span> Previous</a>
+        <a href="laser.html" class="btn btn-neutral float-right" title="Laser Ray Tracing" accesskey="n" rel="next">Next <span class="fa fa-arrow-circle-right" aria-hidden="true"></span></a>
+    </div>
+
+  <hr/>
+
+  <div role="contentinfo">
+    <p>&#169; Copyright 2019-2026. Triad National Security.</p>
+  </div>
+
+  Built with <a href="https://www.sphinx-doc.org/">Sphinx</a> using a
+    <a href="https://github.com/readthedocs/sphinx_rtd_theme">theme</a>
+    provided by <a href="https://readthedocs.org">Read the Docs</a>.
+   
+
+</footer>
+        </div>
+      </div>
+    </section>
+  </div>
+  
+<div class="rst-versions" data-toggle="rst-versions" role="note" aria-label="versions">
+  <span class="rst-current-version" data-toggle="rst-current-version">
+    <span class="fa fa-book"> Other Versions</span>
+    v: main
+    <span class="fa fa-caret-down"></span>
+  </span>
+  <div class="rst-other-versions">
+    <dl>
+      <dt>Tags</dt>
+      <dd><a href="../../../regression-gold-20260831/index.html">regression-gold-20260831</a></dd>
+      <dd><a href="../../../regression-gold-20261117/src/packages/ionization.html">regression-gold-20261117</a></dd>
+      <dd><a href="../../../regression-gold-20261117b/src/packages/ionization.html">regression-gold-20261117b</a></dd>
+      <dd><a href="../../../regression-gold-20261218/src/packages/ionization.html">regression-gold-20261218</a></dd>
+      <dd><a href="../../../regression-gold-20261229/src/packages/ionization.html">regression-gold-20261229</a></dd>
+      <dd><a href="../../../regression-gold-20261230/src/packages/ionization.html">regression-gold-20261230</a></dd>
+    </dl>
+    <dl>
+      <dt>Branches</dt>
+      <dd><a href="../../../HEAD/src/packages/ionization.html">HEAD</a></dd>
+      <dd><a href="../../../jdolence/build_all/src/packages/ionization.html">jdolence/build_all</a></dd>
+      <dd><a href="../../../jdolence/conduction_playground/src/packages/ionization.html">jdolence/conduction_playground</a></dd>
+      <dd><a href="../../../jdolence/fix_cad/src/packages/ionization.html">jdolence/fix_cad</a></dd>
+      <dd><a href="../../../jmm/alt-materials/src/packages/ionization.html">jmm/alt-materials</a></dd>
+      <dd><a href="../../../jmm/demo/src/packages/ionization.html">jmm/demo</a></dd>
+      <dd><a href="../../../jmm/faster-pte/src/packages/ionization.html">jmm/faster-pte</a></dd>
+      <dd><a href="../../../jmm/fix-jdolence-visualization/src/packages/ionization.html">jmm/fix-jdolence-visualization</a></dd>
+      <dd><a href="../../../jmm/openpmd/src/packages/ionization.html">jmm/openpmd</a></dd>
+      <dd><a href="../../../jmm/sw2lw-nccl/src/packages/ionization.html">jmm/sw2lw-nccl</a></dd>
+      <dd><a href="../../../jmm/try-pgen-mesh/src/packages/ionization.html">jmm/try-pgen-mesh</a></dd>
+      <dd><a href="../../../lfroberts36/diffusion-user-bcs/src/packages/ionization.html">lfroberts36/diffusion-user-bcs</a></dd>
+      <dd><a href="../../../lroberts36/gol-jdolence-port/src/packages/ionization.html">lroberts36/gol-jdolence-port</a></dd>
+      <dd><a href="../../../lroberts36/nonlinear/src/packages/ionization.html">lroberts36/nonlinear</a></dd>
+      <dd><a href="ionization.html">main</a></dd>
+      <dd><a href="../../../pdmullen/closure/src/packages/ionization.html">pdmullen/closure</a></dd>
+      <dd><a href="../../../pdmullen/demo/src/packages/ionization.html">pdmullen/demo</a></dd>
+      <dd><a href="../../../pdmullen/experimental/src/packages/ionization.html">pdmullen/experimental</a></dd>
+      <dd><a href="../../../pdmullen/flux_corr_trt/src/packages/ionization.html">pdmullen/flux_corr_trt</a></dd>
+      <dd><a href="../../../pdmullen/forrest/src/packages/ionization.html">pdmullen/forrest</a></dd>
+      <dd><a href="../../../pdmullen/grav/src/packages/ionization.html">pdmullen/grav</a></dd>
+      <dd><a href="../../../pdmullen/grav-mg-scaling/src/packages/ionization.html">pdmullen/grav-mg-scaling</a></dd>
+      <dd><a href="../../../pdmullen/no-pte/src/packages/ionization.html">pdmullen/no-pte</a></dd>
+      <dd><a href="../../../pdmullen/shared-lim/src/packages/ionization.html">pdmullen/shared-lim</a></dd>
+      <dd><a href="../../../pdmullen/sw2lw/src/packages/ionization.html">pdmullen/sw2lw</a></dd>
+      <dd><a href="../../../pdmullen/sw2lw-luke/src/packages/ionization.html">pdmullen/sw2lw-luke</a></dd>
+      <dd><a href="../../../pdmullen/void-grav/src/packages/ionization.html">pdmullen/void-grav</a></dd>
+      <dd><a href="../../../swjones/isotopic-diffusion/src/packages/ionization.html">swjones/isotopic-diffusion</a></dd>
+      <dd><a href="../../../swjones/rshow-compare/src/packages/ionization.html">swjones/rshow-compare</a></dd>
+      <dd><a href="../../../v2026.10.08-rc/src/packages/ionization.html">v2026.10.08-rc</a></dd>
+    </dl>
+  </div>
+</div><script>
+      jQuery(function () {
+          SphinxRtdTheme.Navigation.enable(true);
+      });
+  </script> 
+
+</body>
+</html>
