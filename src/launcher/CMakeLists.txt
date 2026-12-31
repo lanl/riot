@@ -10,6 +10,7 @@
 #  license in this material to reproduce, prepare derivative works, distribute copies to
 #  the public, perform publicly and display publicly, and to permit others to do so.
 # ========================================================================================
+# This file was made in part with generative AI.
 
 # The launcher is installed as bin/riot and execs
 #   <prefix>/<RIOT_LAUNCHER_LIBEXEC_DIR>/riot-<coordinates>

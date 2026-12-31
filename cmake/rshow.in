@@ -1,4 +1,5 @@
 #!/usr/bin/env sh
+# This file was made in part with generative AI.
 
 # Follow symbolic links to this script, so that it can be linked from another directory
 _rshow_self=$0

@@ -57,16 +57,16 @@ the governing equations, its component count, and its metadata.
 Running RIOT
 ------------
 
-After building RIOT, run the executable from ``build/src``. Supply an input
+After installing RIOT, set up the environment and run ``riot``. Supply an input
 deck with ``-i`` and, optionally, select an output directory with ``-d``:
 
 .. code-block:: bash
 
-   cd build/src
-   ./riot -i input.rin -d /path/to/output/
-   mpiexec -n 4 ./riot -i input.rin -d /path/to/output/
+   source /path/to/install/riot-env.sh
+   riot -i input.rin -d /path/to/output/
+   mpiexec -n 4 riot -i input.rin -d /path/to/output/
 
-The second command runs the same problem using four MPI ranks. See
+The last command runs the same problem using four MPI ranks. See
 :doc:`/src/building` for prerequisites, configuration, and installation details.
 
 .. _`sec:physics-block`:

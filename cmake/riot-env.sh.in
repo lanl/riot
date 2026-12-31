@@ -1,6 +1,7 @@
 # Set up the shell to use this riot installation. Load it into the current shell with
 #   source /path/to/riot-env.sh
 # from Bash or Zsh. `deactivate` undoes it.
+# This file was made in part with generative AI.
 
 _riot_sourced=
 if [ -n "${BASH_VERSION:-}" ]; then

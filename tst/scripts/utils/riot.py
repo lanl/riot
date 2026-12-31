@@ -3,6 +3,7 @@
 #  Copyright(C) 2020 James M. Stone <jmstone@ias.edu> and the Athena code team
 #  Licensed under the 3-clause BSD License, see licenses/bsd_athenak.txt file for details
 # ========================================================================================
+# This file was made in part with generative AI.
 # ========================================================================================
 #  (C) (or copyright) 2023-2026. Triad National Security, LLC. All rights reserved.
 #

@@ -1,3 +1,5 @@
+# This file was made in part with generative AI.
+
 set(RIOT_INSTALL_PYTHONDIR "python" CACHE STRING
   "Directory for Riot's bundled Python modules, relative to the install prefix")
 set(RIOT_INSTALL_SOURCEDIR "${CMAKE_INSTALL_DATADIR}/riot/source" CACHE STRING

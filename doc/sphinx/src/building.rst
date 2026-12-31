@@ -47,38 +47,49 @@ environment keeps Python packages isolated from the system installation:
    . riot_venv/bin/activate
    python -m pip install --upgrade pip
    python -m pip install numpy
-   python -m pip install "pybind11[global]"
 
-Additional Python packages, such as ``scipy`` and ``h5py``, may be installed
-in this virtual environment when needed by an input deck. Do not install them
-into a Conda or Micromamba environment that CMake will use to locate parallel
-HDF5 unless that environment provides a compatible MPI-enabled HDF5 package.
+This environment is only used to build ``riot``. The installation gets its own, with the
+packages that input scripts and ``rshow`` need.
 
-Configure, build, and install
-------------------------------
+Build and install
+-----------------
 
-Create a separate build directory. The following configuration uses the active
-virtual environment for Python and installs ``riot``'s runtime files into it:
+With the virtual environment active, build and install ``riot`` for all coordinate
+systems:
 
 .. code-block:: bash
 
-   cmake -S . -B build \
-     -DCMAKE_BUILD_TYPE=Release \
-     -DPython_ROOT_DIR="$VIRTUAL_ENV" \
-     -DCMAKE_INSTALL_PREFIX="$VIRTUAL_ENV"
-   cmake --build build --parallel 6
-   cmake --install build
+   script/deploy.sh --prefix "$HOME/riot-install"
 
-The executable is built at ``build/src/riot``. To run a Cartesian example:
+This also downloads the Python packages for the installation, which take more than 1 GB.
+See :ref:`deploy-doc` for the options, for example to build fewer coordinate systems or to
+install fewer packages.
+
+Run an example
+--------------
+
+In each new terminal, set up the environment first. Nothing else needs to be activated:
 
 .. code-block:: bash
 
-   cd build/src
-   cp ../../inputs/triple/triple.py .
-   ./riot -i "$(python triple.py)"
-   mpirun -np 4 ./riot -i "$(python triple.py)"
+   source "$HOME/riot-install/riot-env.sh"
 
-The final command runs the example with four MPI ranks.
+Then run the triple point example from any directory:
+
+.. code-block:: bash
+
+   mkdir triple && cd triple
+   riot -i "$(python3 "$RIOT_INPUT_DIR/triple/triple.py")"
+   mpirun -np 4 riot -i "$(python3 "$RIOT_INPUT_DIR/triple/triple.py")"
+
+The Python script writes the input file ``triple.rin`` to the current directory and prints
+its name. The final command runs the example with four MPI ranks. ``riot`` warns that the
+input does not set the coordinate system and uses Cartesian coordinates, which is correct
+for this example.
+
+To develop ``riot`` itself, build one coordinate system with CMake instead, as described
+in the next section. The executable is then ``src/riot`` in the build directory. See
+:ref:`chap:python` for how to make the Python modules available when running from there.
 
 .. _coordinate-systems-doc:
 
@@ -108,6 +119,8 @@ coordinate system it was compiled for. The value is stored in restart files with
 the rest of the input, so a restart uses the coordinate system of the run that
 wrote it. An executable stops with an error if the input requests a different
 coordinate system than the one it was compiled for.
+
+.. _deploy-doc:
 
 Building all coordinate systems
 -------------------------------
@@ -342,29 +355,48 @@ password. Then follow the Ubuntu instructions above inside the Ubuntu terminal.
 Windows drives are available under ``/mnt``; for example, the ``C:`` drive is
 mounted at ``/mnt/c``.
 
-Micromamba alternative
-----------------------
+Installing dependencies with Micromamba
+---------------------------------------
 
-Micromamba can be used instead of a Python virtual environment. After creating
-and activating an environment with MPI-enabled HDF5, configure ``riot`` with its
-prefix:
+Micromamba can provide the compilers, CMake, MPI, parallel HDF5, and Python, without
+administrator rights. It replaces both the system packages and the Python virtual
+environment described above. Install it and create an environment:
 
 .. code-block:: bash
 
    "${SHELL}" <(curl -L micro.mamba.pm/install.sh)
    source ~/.bashrc
-   micromamba create -n riot python=3.12 numpy matplotlib scipy h5py \
-     'hdf5=*=mpi*' zlib cmake cxx-compiler c-compiler pkg-config
-   micromamba activate riot
+   micromamba create -n riot -c conda-forge python=3.12 numpy 'hdf5=*=mpi_openmpi*' \
+     zlib cmake cxx-compiler c-compiler pkg-config
 
-   cmake -S . -B build \
-     -DCMAKE_BUILD_TYPE=Release \
+On macOS, add ``lld`` to the list of packages.
+
+``mpi_openmpi`` selects Open MPI. MPICH (``mpi_mpich``) also works, but was much slower
+on a Mac: the triple point example took 10 times longer with 8 ranks, which is also longer
+than with one rank.
+
+Then build and install ``riot`` with this environment:
+
+.. code-block:: bash
+
+   micromamba activate riot
+   script/deploy.sh --prefix "$HOME/riot-install" \
+     --python "$CONDA_PREFIX/bin/python3" \
      -DCMAKE_PREFIX_PATH="$CONDA_PREFIX" \
      -DHDF5_ROOT="$CONDA_PREFIX" \
      -DHDF5_IS_PARALLEL=ON \
-     -DHDF5_PREFER_PARALLEL=ON \
-     -DPython_ROOT_DIR="$CONDA_PREFIX" \
-     -DCMAKE_INSTALL_PREFIX="$CONDA_PREFIX"
+     -DHDF5_PREFER_PARALLEL=ON
+
+To run ``riot``, activate the Micromamba environment in each new terminal before setting
+up the installation. Otherwise ``mpirun`` may belong to a different MPI than the one
+``riot`` was built with, and parallel runs fail:
+
+.. code-block:: bash
+
+   micromamba activate riot
+   source "$HOME/riot-install/riot-env.sh"
+
+Keep the Micromamba environment, since the installation uses its Python, MPI, and HDF5.
 
 Build options
 -------------
