@@ -87,7 +87,6 @@ def make_input():
 
     riot.input(
         "materials",
-        sparse_init=True,
         sparse_dealloc=True,
     )
 

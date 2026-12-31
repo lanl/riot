@@ -343,17 +343,25 @@ void ComputeIonizationState(const Real &anuc, const Real &znuc, const Real &rho,
                             const Real &tele, Real &zbar, const bool &fully_ionized) {
   using namespace IonizationModelConstants;
   using namespace ThomasFermiMore;
-  constexpr Real fourthirds = 4.0 / 3.0;
   Real tev = tele * kbev;
   Real R = rho / (znuc * anuc) + 1e-15;
-  Real T0 = tev / std::pow(znuc, fourthirds);
+  // Evaluated with shared logarithms and exponentials instead of nine separate pow
+  // calls (this routine dominates the cost of the ionization/conduction kernels):
+  //   znuc^(4/3) = znuc cbrt(znuc),  TF^7 by multiplication,
+  //   R^B R^C and Q1^C from log R and log Q1,
+  //   Q = (R^C + Q1^C)^(1/C)  =>  log Q = log(R^C + Q1^C) / C,  Q^beta = exp(beta log Q).
+  Real T0 = tev / (znuc * std::cbrt(znuc));
   Real TF = T0 / (1.0 + T0);
-  Real A = a1 * std::pow(T0, a2) + a3 * std::pow(T0, a4);
-  Real B = -std::exp(b0 + b1 * TF + b2 * std::pow(TF, 7));
+  const Real logT0 = std::log(T0);
+  Real A = a1 * std::exp(a2 * logT0) + a3 * std::exp(a4 * logT0);
+  const Real TF2 = TF * TF;
+  const Real TF4 = TF2 * TF2;
+  Real B = -std::exp(b0 + b1 * TF + b2 * (TF4 * TF2 * TF));
   Real C = c1 * TF + c2;
-  Real Q1 = A * std::pow(R, B);
-  Real Q = std::pow(std::pow(R, C) + std::pow(Q1, C), 1.0 / C);
-  Real x = alpha * std::pow(Q, beta);
+  const Real logR = std::log(R);
+  Real Q1 = A * std::exp(B * logR);
+  const Real sum = std::exp(C * logR) + std::exp(C * std::log(Q1));
+  Real x = alpha * std::exp(beta * std::log(sum) / C);
   zbar = (rho > 0.) * TFMf(x) * znuc;
   zbar = fully_ionized * znuc + (1.0 - fully_ionized) * zbar;
 

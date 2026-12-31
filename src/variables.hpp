@@ -154,6 +154,7 @@ VARIABLE_SCALAR(c.c, cell_delta, false);
 VARIABLE_SCALAR(c.c.bulk, laser_deposition, false);
 VARIABLE_SCALAR(c.c.bulk, laser_energy_density, false);
 VARIABLE_SCALAR(c.c.bulk, laser_tau_max, false);
+VARIABLE_SCALAR(c.c.bulk, laser_electron_heat_capacity, false);
 // Ideal MHD: cell-centered magnetic field (average of the face field
 // face_variables::face_averaged::bulk::bfield) and its divergence.
 VARIABLE_VECTOR(c.c.bulk, bfield, false, 3);
@@ -273,10 +274,11 @@ namespace laser {
 VARIABLE_SCALAR(p.l, particles, false);
 PARTICLE_VARIABLE(Real, p.l, t);
 PARTICLE_VARIABLE(Real, p.l, energy);
-PARTICLE_VARIABLE(Real, p.l, vx);
-PARTICLE_VARIABLE(Real, p.l, vy);
-PARTICLE_VARIABLE(Real, p.l, vz);
+PARTICLE_VARIABLE(Real, p.l, initial_energy);
+PARTICLE_VARIABLE(Real, p.l, passes);
 PARTICLE_VARIABLE(Real, p.l, wavelength);
+PARTICLE_VARIABLE(Real, p.l, deposit_next_cell);
+PARTICLE_VARIABLE(Real, p.l, refraction_enabled);
 } // namespace laser
 
 namespace ray_tracer {
@@ -341,12 +343,19 @@ VARIABLE_FACE(rmg, DeltaX, false);
 
 namespace Ionization {
 VARIABLE_FACE(ion, D, false);
+VARIABLE_FACE(ion, flux_limiter_factor, false);
 VARIABLE_SCALAR(ion, Dcell, false);
+VARIABLE_SCALAR(ion, Dcell_dT, false);
+VARIABLE_FACE(ion, Dresponse_low, false);
+VARIABLE_FACE(ion, Dresponse_high, false);
 VARIABLE_SCALAR(ion, diag_loc, false);
 VARIABLE_SCALAR(ion, delta, false);
 
-VARIABLE_SCALAR(ion, temperature_old, false);
 VARIABLE_SCALAR(ion, temp_tstep_criterion, false);
+VARIABLE_SCALAR(ion, conduction_temperature_star, false);
+VARIABLE_SCALAR(ion, ion_conduction_temperature, false);
+VARIABLE_SCALAR(ion, conduction_temperature_iterate, false);
+VARIABLE_SCALAR(ion, conduction_nonlinear_residual, false);
 } // namespace Ionization
 
 namespace Levelsets {

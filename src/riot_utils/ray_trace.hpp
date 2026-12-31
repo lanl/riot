@@ -39,9 +39,26 @@ constexpr Real kFaceNudge = 20 * kFaceEps;
 //   kStepOvershoot - relative amount (times min cell size) a step is extended
 //                    past a face so the crossing is unambiguous.
 constexpr Real kStepOvershoot = 1.e-8;
+// The most steps that one ray may take in one call of Trace. A ray crosses a block in at
+// most a few hundred, so reaching it means the ray goes in circles without leaving the
+// block. The integrator is told (step_limit_reached) and the ray stops for this pass.
+constexpr int kMaxStepsPerPass = 100000;
 
 KOKKOS_FORCEINLINE_FUNCTION
 Real sign(const Real val) { return (val > 0) - (val < 0); };
+
+KOKKOS_INLINE_FUNCTION
+Real radial_in(const Real aq, const Real bq, const Real r2, const Real rlo) {
+  const Real disc = bq * bq - aq * (r2 - rlo * rlo);
+  if (bq < 0.0 && disc >= 0.0) return (r2 - rlo * rlo) / (-bq + std::sqrt(disc));
+  return std::numeric_limits<Real>::max();
+}
+
+KOKKOS_INLINE_FUNCTION
+Real radial_out(const Real aq, const Real bq, const Real r2, const Real rhi) {
+  const Real sq = std::sqrt(std::max(bq * bq - aq * (r2 - rhi * rhi), 0.0));
+  return bq > 0.0 ? (rhi * rhi - r2) / (bq + sq) : (sq - bq) / aq;
+}
 
 struct CellInfo {
   KOKKOS_FUNCTION
@@ -103,6 +120,8 @@ class IntegratorBase : public CellInfo {
         context(context) {
     init_cell(xc[0], xc[1], xc[2]);
     x = coord_to_cart(xc[0], xc[1], xc[2]);
+    snap_to_face();
+    init_cell(xc[0], xc[1], xc[2]);
   }
 
   KOKKOS_INLINE_FUNCTION
@@ -177,15 +196,12 @@ class IntegratorBase : public CellInfo {
   // largest Real if it never gets that low.
   KOKKOS_INLINE_FUNCTION
   static Real radial_in(const Real aq, const Real bq, const Real r2, const Real rlo) {
-    const Real disc = bq * bq - aq * (r2 - rlo * rlo);
-    if (bq < 0.0 && disc >= 0.0) return (r2 - rlo * rlo) / (-bq + std::sqrt(disc));
-    return std::numeric_limits<Real>::max();
+    return RayTrace::radial_in(aq, bq, r2, rlo);
   }
   // The distance to where it rises to rhi^2
   KOKKOS_INLINE_FUNCTION
   static Real radial_out(const Real aq, const Real bq, const Real r2, const Real rhi) {
-    const Real sq = std::sqrt(std::max(bq * bq - aq * (r2 - rhi * rhi), 0.0));
-    return bq > 0.0 ? (rhi * rhi - r2) / (bq + sq) : (sq - bq) / aq;
+    return RayTrace::radial_out(aq, bq, r2, rhi);
   }
 
   // The distance along the ray to just past where it leaves the block, or a negative
@@ -234,6 +250,11 @@ class IntegratorBase : public CellInfo {
     const Real h = h1 + kStepOvershoot * min_size();
     return h2 == big ? h : std::min(h, 0.5 * (h1 + h2));
   }
+
+  // Called when the ray has taken kMaxStepsPerPass steps in one pass. The ray goes on in
+  // the next pass unless the integrator retires it.
+  KOKKOS_INLINE_FUNCTION
+  void step_limit_reached() {}
 
   KOKKOS_INLINE_FUNCTION
   bool is_active() const { return context.IsActive(pidx); }
@@ -427,7 +448,12 @@ TaskStatus Trace(SwarmPack_t &ps, VarPack_t &v, Mesh *pm, Args &&...args) {
         if (context.IsActive(n)) {
           Integrator integrator = MakeIntegrator<Integrator>(
               targs, std::index_sequence_for<Args...>{}, v, ps, b, n, ndim, context);
+          int steps = 0;
           while (!integrator.stop()) {
+            if (steps++ == kMaxStepsPerPass) {
+              integrator.step_limit_reached();
+              break;
+            }
             integrator.set_cell();
             integrator.advance();
           }

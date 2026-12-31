@@ -78,7 +78,7 @@ def make_input():
         nx3=1,
     )
 
-    riot.input("materials", sparse_init=True, sparse_dealloc=True)
+    riot.input("materials", sparse_dealloc=True)
 
     riot.input(
         "material0",
