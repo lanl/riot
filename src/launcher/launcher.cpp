@@ -17,16 +17,16 @@
 // executable per coordinate system (riot-cartesian, riot-cylindrical, riot-spherical).
 // This program determines <riot>/coordinates the same way parthenon determines input
 // parameters and then exec's the matching executable:
-//   1. the input embedded in the restart file (-r), if any
+//   1. the input embedded in the restart file (-r or -a), if any
 //   2. overlaid by the input file (-i), if any
 //   3. overlaid by command line overrides of the form block/key=value
-// The default is cartesian. Executables are found relative to the location of this
-// program, never through PATH, so an install tree can be moved freely.
+// If none of these set it, the launcher warns and uses cartesian. Executables are found
+// relative to the location of this program, never through PATH, so an install tree can be
+// moved freely.
 
-#include <algorithm>
+#include <cerrno>
 #include <cstdio>
 #include <cstdlib>
-#include <cerrno>
 #include <cstring>
 #include <fstream>
 #include <map>
@@ -59,10 +59,15 @@ std::string Trim(const std::string &s) {
   return s.substr(b, e - b + 1);
 }
 
-std::string Lower(std::string s) {
-  std::transform(s.begin(), s.end(), s.begin(),
-                 [](unsigned char c) { return std::tolower(c); });
-  return s;
+// Every MPI rank runs its own launcher, before MPI is initialized. Use the environment
+// set by the common MPI launchers so that warnings are only printed once.
+bool IsRootRank() {
+  for (const char *name :
+       {"OMPI_COMM_WORLD_RANK", "PMIX_RANK", "PMI_RANK", "PALS_RANKID", "SLURM_PROCID"}) {
+    const char *rank = std::getenv(name);
+    if (rank != nullptr && std::atoi(rank) != 0) return false;
+  }
+  return true;
 }
 
 // Absolute, symlink-resolved path of this executable
@@ -121,7 +126,8 @@ std::string ReadFile(const std::string &fname) {
 
 std::string ReadRestartInput(const std::string &fname) {
 #ifdef RIOT_LAUNCHER_HAVE_HDF5
-  if (access(fname.c_str(), R_OK) != 0) Die("could not read restart file '" + fname + "'");
+  if (access(fname.c_str(), R_OK) != 0)
+    Die("could not read restart file '" + fname + "'");
   H5Eset_auto(H5E_DEFAULT, nullptr, nullptr); // report errors ourselves
   hid_t file = H5Fopen(fname.c_str(), H5F_ACC_RDONLY, H5P_DEFAULT);
   if (file < 0) Die("could not open restart file '" + fname + "' as HDF5");
@@ -133,7 +139,8 @@ std::string ReadRestartInput(const std::string &fname) {
   if (H5Tis_variable_str(type) > 0) {
     char *str = nullptr;
     // reading with the file's own type avoids ascii/utf-8 conversion problems
-    if (H5Aread(attr, type, &str) < 0) Die("could not read /Input/File in '" + fname + "'");
+    if (H5Aread(attr, type, &str) < 0)
+      Die("could not read /Input/File in '" + fname + "'");
     if (str) result = str;
     H5free_memory(str);
   } else {
@@ -160,7 +167,8 @@ int main(int argc, char *argv[]) {
   std::vector<std::string> overrides;
   for (int i = 1; i < argc; ++i) {
     const std::string arg = argv[i];
-    if ((arg == "-i" || arg == "-r") && i + 1 < argc) {
+    // -a (analyze) also takes a restart file
+    if ((arg == "-i" || arg == "-r" || arg == "-a") && i + 1 < argc) {
       (arg == "-i" ? input_file : restart_file) = argv[++i];
     } else if (!arg.empty() && arg[0] != '-' && arg.find('=') != std::string::npos &&
                arg.find('/') != std::string::npos) {
@@ -179,15 +187,25 @@ int main(int argc, char *argv[]) {
 
   std::string coords = "cartesian";
   auto it = params.find("riot/coordinates");
-  if (it != params.end()) coords = Lower(it->second);
+  if (it != params.end()) {
+    coords = it->second;
+  } else if ((!input_file.empty() || !restart_file.empty()) && IsRootRank()) {
+    std::fprintf(
+        stderr, "riot: warning: <riot>/coordinates is not set, so the cartesian "
+                "executable will be used. Set it to cartesian, cylindrical, or spherical "
+                "to silence this warning.\n");
+  }
   if (coords != "cartesian" && coords != "cylindrical" && coords != "spherical") {
     Die("<riot>/coordinates = '" + coords +
         "' is not one of cartesian, cylindrical, spherical");
   }
 
-  // <prefix>/bin/riot -> <prefix>/<libexec>/riot-<coords>
-  const std::string self = SelfPath();
-  const std::string prefix = DirName(DirName(self));
+  // <prefix>/<bindir>/riot -> <prefix>/<libexec>/riot-<coords>
+  char prefix_buf[PATH_MAX];
+  const std::string to_prefix = DirName(SelfPath()) + "/" RIOT_LAUNCHER_BIN_TO_PREFIX;
+  if (!realpath(to_prefix.c_str(), prefix_buf))
+    Die("could not resolve the install prefix '" + to_prefix + "'");
+  const std::string prefix = prefix_buf;
   const std::string exe = prefix + "/" RIOT_LAUNCHER_LIBEXEC_DIR "/riot-" + coords;
   if (access(exe.c_str(), X_OK) != 0) {
     Die("coordinates = " + coords + " requires '" + exe +

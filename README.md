@@ -68,7 +68,8 @@ The installed tree contains the `riot` and `rshow` executables in `bin`, `riot.p
 `rshow.py`, `rshowlib`, `parthenon_tools`, and the `singularity_eos` extension in
 `python`, and a source snapshot (including inputs, scripts, documentation, and the
 direct Riot, Parthenon, Singularity-EOS, and Singularity-Opac sources) in
-`share/riot/source`. Sourcing
+`share/riot/source`. When installing from a git checkout, the snapshot holds only files
+tracked by git, including local modifications to them. Sourcing
 `riot-env.sh` adds the executable to `PATH`, adds the Python module and script
 directories to `PYTHONPATH`, and defines `RIOT_ROOT`, `RIOT_SOURCE_DIR`,
 `RIOT_INPUT_DIR`, and `RIOT_SCRIPT_DIR`.
@@ -77,13 +78,14 @@ directories to `PYTHONPATH`, and defines `RIOT_ROOT`, `RIOT_SOURCE_DIR`,
 
 The coordinate system is a compile-time choice, so a build produces an executable for
 one coordinate system. The coordinate system of a run is set in the input file with
-`coordinates = cartesian|cylindrical|spherical` in the `<riot>` block (default
-`cartesian`). It is stored in restart files with the rest of the input. An executable
-aborts if this does not match the coordinate system it was built for.
+`coordinates = cartesian|cylindrical|spherical` in the `<riot>` block. If it is not set,
+an executable adds it with the coordinate system it was built for. Either way it is stored
+in restart files with the rest of the input. An executable aborts if the value does not
+match the coordinate system it was built for.
 
 To build and install all three, plus a `riot` launcher that reads `<riot>/coordinates`
-from the restart file (`-r`), the input file (`-i`), and command line overrides, and
-runs the matching executable, use
+from the restart file (`-r` or `-a`), the input file (`-i`), and command line overrides, and
+runs the matching executable (Cartesian, with a warning, if it is not set), use
 
 ```bash
 script/deploy.sh --prefix path_to_install [-DCMAKE_BUILD_TYPE=...] [other cmake args]

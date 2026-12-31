@@ -187,16 +187,20 @@ Packages_t RiotDriver::ProcessPackages(std::unique_ptr<ParameterInput> &pin) {
   riot->AddParam("do_tracers", do_tracers);
   riot->AddParam("do_resistivity", do_resistivity);
 
-  // The coordinate system is fixed at compile time. Make sure the input (or restart
-  // file) agrees with the one this executable was built for.
+  // The coordinate system is fixed at compile time. If the input doesn't specify one, add
+  // the one this executable was built for to the input so that it is recorded in restart
+  // files. Otherwise, make sure the input (or restart file) agrees with this executable.
+  const std::string compiled_coordinates = CompiledCoordinates();
   const std::string coordinates = pin->GetOrAddString(
-      "riot", "coordinates", "cartesian",
-      "Coordinate system: cartesian, cylindrical, or spherical");
+      "riot", "coordinates", compiled_coordinates,
+      "Coordinate system: cartesian, cylindrical, or spherical. Defaults to the one the "
+      "executable was built for.");
   PARTHENON_REQUIRE_THROWS(
-      coordinates == CompiledCoordinates(),
+      coordinates == compiled_coordinates,
       "<riot>/coordinates = " + coordinates + " but this executable was built for " +
-          CompiledCoordinates() + " coordinates. Run via the `riot` launcher, or use "
-          "the matching riot-<coordinates> executable.");
+          compiled_coordinates +
+          " coordinates. Run via the `riot` launcher, or use the matching "
+          "riot-<coordinates> executable.");
   riot->AddParam("coordinates", coordinates);
 
   // determine riot verbosity

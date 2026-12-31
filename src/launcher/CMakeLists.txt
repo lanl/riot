@@ -26,12 +26,17 @@ endif()
 set(RIOT_LAUNCHER_LIBEXEC_DIR "libexec/riot" CACHE STRING
   "Directory, relative to the install prefix, holding the riot-<coordinates> executables")
 
+# Path from the launcher's directory back to the prefix (.. for the default bin)
+riot_install_relative_path(_riot_bin_to_prefix "${CMAKE_INSTALL_BINDIR}" ".")
+
 add_executable(riot_launcher launcher.cpp)
-set_target_properties(riot_launcher PROPERTIES OUTPUT_NAME ${RIOT_LAUNCHER_NAME})
+set_target_properties(riot_launcher PROPERTIES
+  OUTPUT_NAME ${RIOT_LAUNCHER_NAME}
+  INSTALL_RPATH_USE_LINK_PATH TRUE)
 target_compile_features(riot_launcher PRIVATE cxx_std_17)
 target_compile_definitions(riot_launcher PRIVATE
   RIOT_LAUNCHER_LIBEXEC_DIR="${RIOT_LAUNCHER_LIBEXEC_DIR}"
-  RIOT_LAUNCHER_BINDIR="${CMAKE_INSTALL_BINDIR}")
+  RIOT_LAUNCHER_BIN_TO_PREFIX="${_riot_bin_to_prefix}")
 
 if (RIOT_ENABLE_HDF5)
   target_compile_definitions(riot_launcher PRIVATE RIOT_LAUNCHER_HAVE_HDF5

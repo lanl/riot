@@ -85,6 +85,7 @@ option(RIOT_BUILD_LAUNCHER "Build the coordinate-dispatching `riot` launcher" OF
 set(RIOT_EXECUTABLE_NAME riot CACHE STRING "Name of the riot executable")
 set(RIOT_EXECUTABLE_INSTALL_DIR "${CMAKE_INSTALL_BINDIR}" CACHE STRING
   "Install directory (relative to the prefix) of the riot executable")
+include(cmake/RiotInstallPaths.cmake)
 
 # Compile-time limits. These control fixed-size storage (mostly in
 # hydro/calculate_fluxes and the radiation_diffusion package). Note the

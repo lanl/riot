@@ -34,118 +34,60 @@ install(DIRECTORY
   PATTERN "__pycache__" EXCLUDE
   PATTERN "*.pyc" EXCLUDE)
 
-install(PROGRAMS "${PROJECT_SOURCE_DIR}/cmake/rshow"
+# rshow and riot-env.sh find the installed files relative to their own location
+riot_install_relative_path(RIOT_BIN_TO_PYTHON
+  "${CMAKE_INSTALL_BINDIR}" "${RIOT_INSTALL_PYTHONDIR}")
+riot_install_relative_path(RIOT_PREFIX_TO_BIN "." "${CMAKE_INSTALL_BINDIR}")
+riot_install_relative_path(RIOT_PREFIX_TO_PYTHON "." "${RIOT_INSTALL_PYTHONDIR}")
+riot_install_relative_path(RIOT_PREFIX_TO_SOURCE "." "${RIOT_INSTALL_SOURCEDIR}")
+configure_file("${PROJECT_SOURCE_DIR}/cmake/rshow.in"
+  "${PROJECT_BINARY_DIR}/riot-bundle/rshow" @ONLY)
+configure_file("${PROJECT_SOURCE_DIR}/cmake/riot-env.sh.in"
+  "${PROJECT_BINARY_DIR}/riot-bundle/riot-env.sh" @ONLY)
+
+install(PROGRAMS "${PROJECT_BINARY_DIR}/riot-bundle/rshow"
   DESTINATION "${CMAKE_INSTALL_BINDIR}"
   COMPONENT riot-bundle)
 
-set(_riot_source_directories
+# Source snapshot. The list of files is determined when installing.
+set(_riot_snapshot_paths
+  .clang-format
   .github
+  .gitignore
+  .gitlab-ci.yml
+  .gitmodules
+  CMakeLists.txt
+  LICENSE
+  README.md
   cmake
   doc
+  external/parthenon
+  external/singularity-eos
+  external/singularity-opac
   inputs
   licenses
+  riot_kokkos.patch
+  riot_logo.png
   script
   src
   tst)
-
-foreach(_riot_source_directory IN LISTS _riot_source_directories)
-  if(EXISTS "${PROJECT_SOURCE_DIR}/${_riot_source_directory}")
-    install(DIRECTORY "${PROJECT_SOURCE_DIR}/${_riot_source_directory}"
-      DESTINATION "${RIOT_INSTALL_SOURCEDIR}"
-      COMPONENT riot-bundle
-      PATTERN ".git" EXCLUDE
-      PATTERN ".venv*" EXCLUDE
-      PATTERN ".cache" EXCLUDE
-      PATTERN "build" EXCLUDE
-      PATTERN "build-*" EXCLUDE
-      PATTERN "_build" EXCLUDE
-      PATTERN "_build-*" EXCLUDE
-      PATTERN "CMakeFiles" EXCLUDE
-      PATTERN "__pycache__" EXCLUDE
-      PATTERN ".ipynb_checkpoints" EXCLUDE
-      PATTERN "*.pyc" EXCLUDE
-      PATTERN "*.swp" EXCLUDE
-      PATTERN "*~" EXCLUDE)
-  endif()
-endforeach()
-
-set(_riot_external_source_destination "${RIOT_INSTALL_SOURCEDIR}/external")
-
-install(DIRECTORY "${PROJECT_SOURCE_DIR}/external/parthenon"
-  DESTINATION "${_riot_external_source_destination}"
-  COMPONENT riot-bundle
-  PATTERN ".git" EXCLUDE
-  PATTERN ".venv*" EXCLUDE
-  PATTERN ".cache" EXCLUDE
-  PATTERN "build" EXCLUDE
-  PATTERN "build-*" EXCLUDE
-  PATTERN "_build" EXCLUDE
-  PATTERN "_build-*" EXCLUDE
-  PATTERN "CMakeFiles" EXCLUDE
-  PATTERN "__pycache__" EXCLUDE
-  PATTERN ".ipynb_checkpoints" EXCLUDE
-  PATTERN "*.pyc" EXCLUDE
-  PATTERN "*.swp" EXCLUDE
-  PATTERN "*~" EXCLUDE
-  PATTERN "Catch2" EXCLUDE
-  PATTERN "Kokkos" EXCLUDE)
-
-install(DIRECTORY "${PROJECT_SOURCE_DIR}/external/singularity-eos"
-  DESTINATION "${_riot_external_source_destination}"
-  COMPONENT riot-bundle
-  PATTERN ".git" EXCLUDE
-  PATTERN ".venv*" EXCLUDE
-  PATTERN ".cache" EXCLUDE
-  PATTERN "build" EXCLUDE
-  PATTERN "build-*" EXCLUDE
-  PATTERN "_build" EXCLUDE
-  PATTERN "_build-*" EXCLUDE
-  PATTERN "CMakeFiles" EXCLUDE
-  PATTERN "__pycache__" EXCLUDE
-  PATTERN ".ipynb_checkpoints" EXCLUDE
-  PATTERN "*.pyc" EXCLUDE
-  PATTERN "*.swp" EXCLUDE
-  PATTERN "*~" EXCLUDE
-  PATTERN "eigen" EXCLUDE
-  PATTERN "kokkos" EXCLUDE
-  PATTERN "kokkos-kernels" EXCLUDE
-  PATTERN "ports-of-call" EXCLUDE
-  PATTERN "pybind11" EXCLUDE)
-
-install(DIRECTORY "${PROJECT_SOURCE_DIR}/external/singularity-opac"
-  DESTINATION "${_riot_external_source_destination}"
-  COMPONENT riot-bundle
-  PATTERN ".git" EXCLUDE
-  PATTERN ".venv*" EXCLUDE
-  PATTERN ".cache" EXCLUDE
-  PATTERN "build" EXCLUDE
-  PATTERN "build-*" EXCLUDE
-  PATTERN "_build" EXCLUDE
-  PATTERN "_build-*" EXCLUDE
-  PATTERN "CMakeFiles" EXCLUDE
-  PATTERN "__pycache__" EXCLUDE
-  PATTERN ".ipynb_checkpoints" EXCLUDE
-  PATTERN "*.pyc" EXCLUDE
-  PATTERN "*.swp" EXCLUDE
-  PATTERN "*~" EXCLUDE
-  PATTERN "herumi-fmath" EXCLUDE
-  PATTERN "kokkos" EXCLUDE
-  PATTERN "ports-of-call" EXCLUDE)
-
-install(FILES
-  "${PROJECT_SOURCE_DIR}/.clang-format"
-  "${PROJECT_SOURCE_DIR}/.gitignore"
-  "${PROJECT_SOURCE_DIR}/.gitlab-ci.yml"
-  "${PROJECT_SOURCE_DIR}/.gitmodules"
-  "${PROJECT_SOURCE_DIR}/CMakeLists.txt"
-  "${PROJECT_SOURCE_DIR}/LICENSE"
-  "${PROJECT_SOURCE_DIR}/README.md"
-  "${PROJECT_SOURCE_DIR}/riot_kokkos.patch"
-  "${PROJECT_SOURCE_DIR}/riot_logo.png"
-  DESTINATION "${RIOT_INSTALL_SOURCEDIR}"
+find_package(Git QUIET)
+if(IS_ABSOLUTE "${RIOT_INSTALL_SOURCEDIR}")
+  set(_riot_snapshot_destination "${RIOT_INSTALL_SOURCEDIR}")
+else()
+  # the prefix can be changed when installing
+  set(_riot_snapshot_destination "\${CMAKE_INSTALL_PREFIX}/${RIOT_INSTALL_SOURCEDIR}")
+endif()
+install(CODE "
+  set(RIOT_SNAPSHOT_SOURCE_DIR \"${PROJECT_SOURCE_DIR}\")
+  set(RIOT_SNAPSHOT_DESTINATION \"${_riot_snapshot_destination}\")
+  set(RIOT_SNAPSHOT_PATHS \"${_riot_snapshot_paths}\")
+  set(RIOT_SNAPSHOT_GIT \"${GIT_EXECUTABLE}\")"
+  COMPONENT riot-bundle)
+install(SCRIPT "${PROJECT_SOURCE_DIR}/cmake/InstallSourceSnapshot.cmake"
   COMPONENT riot-bundle)
 
-install(PROGRAMS "${PROJECT_SOURCE_DIR}/cmake/riot-env.sh"
+install(PROGRAMS "${PROJECT_BINARY_DIR}/riot-bundle/riot-env.sh"
   DESTINATION .
   COMPONENT riot-bundle)
 

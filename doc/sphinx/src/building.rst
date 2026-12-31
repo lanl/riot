@@ -101,12 +101,13 @@ The coordinate system of a run is declared in the input file with the
 .. code-block:: none
 
    <riot>
-   coordinates = cylindrical   # cartesian (default), cylindrical, or spherical
+   coordinates = cylindrical   # cartesian, cylindrical, or spherical
 
-The value is stored in restart files with the rest of the input, so a restart
-uses the coordinate system of the run that wrote it. An executable stops with an
-error if the input requests a different coordinate system than the one it was
-compiled for. It does not run the wrong geometry.
+If the parameter is not set, the executable adds it to the input with the
+coordinate system it was compiled for. The value is stored in restart files with
+the rest of the input, so a restart uses the coordinate system of the run that
+wrote it. An executable stops with an error if the input requests a different
+coordinate system than the one it was compiled for.
 
 Building all coordinate systems
 -------------------------------
@@ -167,7 +168,9 @@ The installation contains:
    The files that do not depend on the coordinate system: the visualization
    tools, the Python modules (including ``riot.py`` and the ``singularity_eos``
    extension), a snapshot of the source with inputs and scripts, and a script
-   that adds the installation to ``PATH`` and ``PYTHONPATH``.
+   that adds the installation to ``PATH`` and ``PYTHONPATH``. When installing from
+   a git checkout, the snapshot holds only files tracked by git, including local
+   modifications to them.
 
 The libraries and headers of Parthenon and Kokkos are not installed, since they
 differ between coordinate systems.
@@ -182,12 +185,14 @@ including under MPI:
    mpirun -np 4 riot -r problem.out1.00010.rhdf
 
 The launcher determines the coordinate system the way ``riot`` determines its
-input. It starts from the input embedded in the restart file (``-r``), applies the
-input file (``-i``) on top of it, and then applies command line overrides such as
-``riot/coordinates=spherical``. It defaults to Cartesian, and then runs the
-matching executable by replacing itself with it, so all remaining arguments are
-passed on unchanged and the launcher adds no overhead during the run. Reading a
-restart file requires HDF5, which the launcher links to.
+input. It starts from the input embedded in the restart file (``-r`` or ``-a``),
+applies the input file (``-i``) on top of it, and then applies command line
+overrides such as ``riot/coordinates=spherical``. If none of these set
+``coordinates``, the launcher prints a warning and uses the Cartesian executable, so
+inputs for the other coordinate systems must set it to be run through the launcher.
+The launcher then runs the matching executable by replacing itself with it, so all
+remaining arguments are passed on unchanged and the launcher adds no overhead during
+the run. Reading a restart file requires HDF5, which the launcher links to.
 
 The launcher finds the executables relative to its own location, regardless of
 ``PATH`` or symbolic links, so the installation can be moved or copied as a whole.

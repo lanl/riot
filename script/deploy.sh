@@ -61,6 +61,8 @@ while [[ $# -gt 0 ]]; do
     -j[0-9]*)     jobs="${1#-j}"; shift ;;
     -h|--help)    usage; exit 0 ;;
     --)           shift ;;
+    # rewrite `-D VAR=value` as `-DVAR=value` so that the checks below see it
+    -D)           [[ $# -ge 2 ]] || die "-D needs an argument"; set -- "-D$2" "${@:3}" ;;
     -DPARTHENON_COORDINATES*|-DRIOT_EXECUTABLE_NAME*|-DRIOT_EXECUTABLE_INSTALL_DIR*|\
 -DRIOT_LAUNCHER_LIBEXEC_DIR*|-DRIOT_BUILD_LAUNCHER*|-DCMAKE_INSTALL_PREFIX*)
                   die "$1 is set by deploy.sh (use --prefix for the install location)" ;;
@@ -153,5 +155,6 @@ done
 
 echo
 echo "Installed to $prefix"
-echo "  launcher:    $prefix/bin/riot"
+bindir="$(sed -n 's/^CMAKE_INSTALL_BINDIR:[^=]*=//p' "$build_root/$first/CMakeCache.txt")"
+echo "  launcher:    $prefix/${bindir:-bin}/riot"
 for c in "${coord_list[@]}"; do echo "  executable:  $prefix/$libexec_dir/riot-$c"; done

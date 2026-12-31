@@ -1,0 +1,17 @@
+#!/usr/bin/env sh
+
+# Follow symbolic links to this script, so that it can be linked from another directory
+_rshow_self=$0
+while [ -L "${_rshow_self}" ]; do
+  _rshow_link_dir=$(CDPATH= cd -- "$(dirname -- "${_rshow_self}")" && pwd -P)
+  _rshow_self=$(readlink "${_rshow_self}")
+  case "${_rshow_self}" in
+    /*) ;;
+    *) _rshow_self="${_rshow_link_dir}/${_rshow_self}" ;;
+  esac
+done
+
+_rshow_bin_dir=$(CDPATH= cd -- "$(dirname -- "${_rshow_self}")" && pwd -P)
+_rshow_python=${RIOT_PYTHON:-python3}
+
+exec "${_rshow_python}" "${_rshow_bin_dir}/@RIOT_BIN_TO_PYTHON@/rshow.py" "$@"
