@@ -358,6 +358,10 @@ VARIABLE_SCALAR(ion, conduction_temperature_iterate, false);
 VARIABLE_SCALAR(ion, conduction_nonlinear_residual, false);
 } // namespace Ionization
 
+namespace SelfGravity {
+VARIABLE_SCALAR(grav, phi, false);
+}
+
 namespace Levelsets {
 VARIABLE_SCALAR(levelset, levelset, false);
 VARIABLE_SCALAR(levelset, levelset0, false);
